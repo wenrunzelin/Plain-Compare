@@ -1,0 +1,587 @@
+//! 配置模型。
+//!
+//! 判据（见 `docs/CONVENTIONS.md` · 两处落盘）：**人有主意 → config；程序有记性 → state。**
+//! 本文件只管 config：用户决策、低频写、人能读懂、能手改。程序现场（窗口位置、
+//! 上次档位、会话列表）不在这里，那是 `state.json`。
+//!
+//! 四条纪律：
+//!
+//! 1. **判定不碰磁盘**：解析、合并、夹取、损坏判别全是纯函数，用字符串测。
+//!    这样"旧格式读进来对不对"能写成单测，而不是靠手工试（见 `docs/CONVENTIONS.md` · 谁碰磁盘）。
+//! 2. **字段都有默认值**：用户删掉一行不该让整份配置失效。
+//! 3. **超范围夹取而不是拒绝**：改错一个数不该丢掉其它所有设置；
+//!    但要如实报告被夹取的项，不许静默。
+//! 4. **版本靠 `format` 号判断**，不靠"猜哪个键缺了"。
+//!
+//! S3 只登记 12 项：地基要的是「通道 + 默认值 + 校验 + 合并 + 落盘」这五件，
+//! 77 项的完整登记表属于选项窗口（R5/M6），现在填进来只会变成没人读的常量。
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::{Deserialize, Deserializer};
+
+/// 本代码认识的配置版本。文件里的 `format` 比它大，说明是更新版本写的，不猜。
+pub const SUPPORTED_FORMAT: u32 = 1;
+
+/// 一份完整配置。
+///
+/// `#[serde(default)]` 挂在容器上：任何缺失的字段取 `Default` 的对应值，
+/// 所以用户删掉任意一行都不会导致整份配置失效。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// 配置版本。字段增删靠它判断，不靠猜。
+    pub format: u32,
+    pub ui: UiSettings,
+    pub diff: DiffSettings,
+    pub window: WindowSettings,
+    pub log: LogSettings,
+    /// 键位覆盖：命令键 -> 键位字符串。空表 = 全部用内置默认。
+    ///
+    /// 这是**用户决策**（他要改键位），所以归 config 不归 state。
+    pub keymap: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct UiSettings {
+    /// 语言代码（`zh-CN`）。存代码不存文件名，`.lang` 后缀由程序补。
+    pub language: String,
+    /// 主题名（`light` / `dark`）。S4 起生效。
+    pub theme: String,
+    /// 界面字号（逻辑像素）。**接受整数写法**：用户手改 `18` 和 `18.0` 都算对。
+    #[serde(deserialize_with = "lenient_f64")]
+    pub font_ui_size: f64,
+    /// 界面字体族。工具栏、按钮、单行输入这类控件用它。
+    pub font_ui_family: String,
+    /// 内容字体族。
+    pub font_content_family: String,
+    /// 内容字号。与界面字号分开：看数据的人常把内容调大，界面不动。
+    pub font_content_size: f64,
+    /// 界面与内容共用一套字体（族与字号都跟界面走）。
+    ///
+    /// 这是**用户的偷懒开关**，不是程序的推断：勾上之后改界面字号会同时改内容字号。
+    pub font_unified: bool,
+    /// 界面密度：compact / normal / comfortable。只影响疏密，不改字号。
+    pub density: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DiffSettings {
+    /// 比较档位 1/2/3。
+    pub level: u8,
+    /// 大文件采样阈值（MB）。达到即降级为采样。
+    pub crc_sample_mb: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct WindowSettings {
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LogSettings {
+    /// 运行日志留存天数。
+    pub keep_days: u32,
+    /// 日志目录。**空串表示"用 exe 旁的 Logs"**——存绝对路径会让换机器即失效。
+    pub dir: String,
+    /// 哪些来源的记录要写进日志：`模块.控件` -> 门槛级别（含 `off` 表示不记）。
+    ///
+    /// 空表 = 全用内置默认登记表。写了就**逐项覆写**：只改你点名的来源，
+    /// 没写的继续用内置值——与 `[keymap]`、语言包覆盖同一个口径。
+    ///
+    /// 为什么归 config 不归 state：这是**用户的主意**（他要日志多还是少），
+    /// 不是程序的记性。程序记性在 `state.json`（见 `docs/CONVENTIONS.md` · 两处落盘）。
+    pub sources: BTreeMap<String, String>,
+}
+
+// ---------- 默认值 ----------
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            format: SUPPORTED_FORMAT,
+            ui: UiSettings::default(),
+            diff: DiffSettings::default(),
+            window: WindowSettings::default(),
+            log: LogSettings::default(),
+            keymap: BTreeMap::new(),
+        }
+    }
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            language: "zh-CN".to_string(),
+            theme: "light".to_string(),
+            font_ui_size: 18.0,
+            font_ui_family: "Segoe UI".to_string(),
+            font_content_family: "Consolas".to_string(),
+            font_content_size: 14.0,
+            font_unified: false,
+            density: "normal".to_string(),
+        }
+    }
+}
+
+impl Default for DiffSettings {
+    fn default() -> Self {
+        Self {
+            level: 1,
+            crc_sample_mb: 100,
+        }
+    }
+}
+
+impl Default for WindowSettings {
+    fn default() -> Self {
+        Self {
+            width: 900,
+            height: 560,
+            maximized: false,
+        }
+    }
+}
+
+impl Default for LogSettings {
+    fn default() -> Self {
+        Self {
+            keep_days: 7,
+            dir: String::new(),
+            // 默认登记表就在这里定义**一次**：`default_config.toml` 里那份
+            // 必须与它逐项一致（`parse(default_template()) == Settings::default()`
+            // 那条测试盯着）。用户打开配置文件就能看见默认值、直接改。
+            //
+            // 为什么默认不是空表：空表意味着"什么都没登记 = 一条日志都不写"，
+            // 用户第一次找日志会发现文件是空的，还以为程序坏了。
+            sources: BTreeMap::from([
+                ("shell.drop".to_string(), "info".to_string()),
+                ("shell.prompt".to_string(), "info".to_string()),
+            ]),
+        }
+    }
+}
+
+// ---------- 解析与校验 ----------
+
+/// 解析失败的原因。**不含句子**——怎么向用户描述由 ui 决定（见 `error.rs`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    /// TOML 语法错或类型不符。
+    Syntax(String),
+    /// 文件里的 `format` 比本代码支持的更新。
+    UnsupportedFormat(u32),
+}
+
+impl ConfigError {
+    /// 映射到错误码。core 不知道文件路径，由调用方补。
+    pub fn err_code(&self, path: &str) -> crate::ErrCode {
+        crate::ErrCode::ConfigParse {
+            path: path.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Syntax(msg) => write!(f, "syntax: {msg}"),
+            Self::UnsupportedFormat(v) => {
+                write!(f, "unsupported format {v} (supported: {SUPPORTED_FORMAT})")
+            }
+        }
+    }
+}
+
+/// 一处被夹取的项。
+///
+/// 必须被报告出来：夹取是"帮用户纠正"，但用户有权知道自己的设置没生效。
+/// 静默夹取和静默丢配置一样坏。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClampRecord {
+    pub key: &'static str,
+    pub from: String,
+    pub to: String,
+}
+
+/// 解析结果：配置本体 + 被夹取的项。
+#[derive(Debug, Clone)]
+pub struct ParsedConfig {
+    pub settings: Settings,
+    /// 空表示所有值都合法。
+    pub clamps: Vec<ClampRecord>,
+}
+
+/// 从 TOML 文本解析。**不碰磁盘。**
+pub fn parse(text: &str) -> Result<ParsedConfig, ConfigError> {
+    let mut settings: Settings =
+        toml::from_str(text).map_err(|e| ConfigError::Syntax(e.to_string()))?;
+
+    if settings.format > SUPPORTED_FORMAT {
+        return Err(ConfigError::UnsupportedFormat(settings.format));
+    }
+
+    let clamps = settings.clamp();
+    Ok(ParsedConfig { settings, clamps })
+}
+
+impl Settings {
+    /// 把越界值夹回合法范围，并把空字符串还原成默认值。
+    ///
+    /// 返回被改动的项。规则集中在这里，是为了"范围只有一个出处"——
+    /// 分散到各调用方，迟早出现两个地方对同一条规则不一致。
+    pub fn clamp(&mut self) -> Vec<ClampRecord> {
+        let mut rec = Vec::new();
+        let d = Settings::default();
+
+        rec.extend(clamp_u8("diff.level", &mut self.diff.level, 1, 3));
+        rec.extend(clamp_u32("diff.crc_sample_mb", &mut self.diff.crc_sample_mb, 1, 2048));
+        rec.extend(clamp_u32("window.width", &mut self.window.width, 320, 16384));
+        rec.extend(clamp_u32("window.height", &mut self.window.height, 240, 16384));
+        rec.extend(clamp_u32("log.keep_days", &mut self.log.keep_days, 1, 3650));
+
+        if !self.ui.font_ui_size.is_finite() {
+            rec.push(ClampRecord {
+                key: "ui.font_ui_size",
+                from: self.ui.font_ui_size.to_string(),
+                to: d.ui.font_ui_size.to_string(),
+            });
+            self.ui.font_ui_size = d.ui.font_ui_size;
+        } else {
+            let before = self.ui.font_ui_size;
+            self.ui.font_ui_size = before.clamp(9.0, 32.0);
+            if (self.ui.font_ui_size - before).abs() > f64::EPSILON {
+                rec.push(ClampRecord {
+                    key: "ui.font_ui_size",
+                    from: before.to_string(),
+                    to: self.ui.font_ui_size.to_string(),
+                });
+            }
+        }
+
+        // 空字符串在这里等于"没填"。而不是"故意设成空"——
+        // 主题名、语言代码、字体族都没有"空"这个合法值。
+        for (key, field, fallback) in [
+            ("ui.language", &mut self.ui.language, &d.ui.language),
+            ("ui.theme", &mut self.ui.theme, &d.ui.theme),
+            (
+                "ui.font_content_family",
+                &mut self.ui.font_content_family,
+                &d.ui.font_content_family,
+            ),
+        ] {
+            if field.trim().is_empty() {
+                rec.push(ClampRecord {
+                    key,
+                    from: String::new(),
+                    to: fallback.clone(),
+                });
+                *field = fallback.clone();
+            }
+        }
+
+        // 键位：命令名必须认识、键位必须能被 gpui 解析。
+        // 后者尤其要紧——gpui 的 KeyBinding::new 解析失败会 panic，
+        // 而键位来自用户可编辑的配置，那等于"一行写错就打不开"。
+        let old_map = std::mem::take(&mut self.keymap);
+        for (cmd_key, raw) in old_map {
+            if crate::CommandId::from_key(&cmd_key).is_none() {
+                rec.push(ClampRecord {
+                    key: "keymap",
+                    from: format!("{cmd_key}={raw}"),
+                    to: "removed: unknown command".to_string(),
+                });
+                continue;
+            }
+            match crate::command::validate_binding(&raw) {
+                Ok(normalized) => {
+                    self.keymap.insert(cmd_key, normalized);
+                }
+                Err(e) => rec.push(ClampRecord {
+                    key: "keymap",
+                    from: format!("{cmd_key}={raw}"),
+                    to: format!("removed: {}", e.detail()),
+                }),
+            }
+        }
+
+        // 日志来源：键必须是 `模块.控件`，值必须是已知级别或 off。
+        //
+        // 不合法就**丢弃并留痕**，不猜用户想写什么：这里一个字符写错，
+        // 表现是"我明明打开了这个日志却一条都没有"，比直接报错难查得多。
+        let old_sources = std::mem::take(&mut self.log.sources);
+        for (src, raw) in old_sources {
+            let level = raw.trim().to_ascii_lowercase();
+            if !crate::log_reg::is_valid_source_key(&src) {
+                rec.push(ClampRecord {
+                    key: "log.sources",
+                    from: format!("{src}={raw}"),
+                    to: "removed: bad source key".to_string(),
+                });
+                continue;
+            }
+            if !crate::log_reg::is_known_level(&level) {
+                rec.push(ClampRecord {
+                    key: "log.sources",
+                    from: format!("{src}={raw}"),
+                    to: "removed: unknown level".to_string(),
+                });
+                continue;
+            }
+            self.log.sources.insert(src, level);
+        }
+
+        // 密度档只认三个已知值。写错了不是夹到边界而是退回默认：
+        // 它没有大小顺序，夹取没有意义。
+        const DENSITIES: [&str; 3] = ["compact", "normal", "comfortable"];
+        if !DENSITIES.contains(&self.ui.density.as_str()) {
+            rec.push(ClampRecord {
+                key: "ui.density",
+                from: self.ui.density.clone(),
+                to: d.ui.density.clone(),
+            });
+            self.ui.density = d.ui.density.clone();
+        }
+
+        rec
+    }
+
+    /// 拉平成 `(键, 值)` 列表。
+    ///
+    /// 用途只有一个：`--dump-state` 与选项窗口要能遍历全部配置项。
+    /// 键名是**对外接口**（会被脚本断言、会被写进日志），改名按破坏性变更处理。
+    pub fn flatten(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("format", self.format.to_string()),
+            ("ui.language", self.ui.language.clone()),
+            ("ui.theme", self.ui.theme.clone()),
+            ("ui.font_ui_size", self.ui.font_ui_size.to_string()),
+            ("ui.font_ui_family", self.ui.font_ui_family.clone()),
+            (
+                "ui.font_content_family",
+                self.ui.font_content_family.clone(),
+            ),
+            ("ui.font_content_size", self.ui.font_content_size.to_string()),
+            ("ui.font_unified", self.ui.font_unified.to_string()),
+            ("ui.density", self.ui.density.clone()),
+            ("diff.level", self.diff.level.to_string()),
+            ("diff.crc_sample_mb", self.diff.crc_sample_mb.to_string()),
+            ("window.width", self.window.width.to_string()),
+            ("window.height", self.window.height.to_string()),
+            ("window.maximized", self.window.maximized.to_string()),
+            ("log.keep_days", self.log.keep_days.to_string()),
+            ("log.dir", self.log.dir.clone()),
+            (
+                "log.sources",
+                self.log
+                    .sources
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+        ]
+    }
+}
+
+/// 首次运行写出去的默认文件。
+///
+/// **手写模板，不用 `toml::to_string`**：用序列化生成没有注释，而这个文件的
+/// 第一读者是「想手改配置的用户」，注释就是它存在的意义。
+///
+/// 代价是模板与结构体可能漂——所以有一条测试盯着：
+/// `parse(default_template())` 必须等于 `Settings::default()`。
+pub fn default_template() -> String {
+    // 模板放资源文件，不写成字符串字面量，三个原因：
+    // 1. 它是**用户要读要改的文本**，放 .toml 里用户能照着改，写在代码里只有开发者看得见；
+    // 2. G-6 判据是「core 不许含中文字符串」，中文注释写在 .rs 里会破线（实测一次 14 处）；
+    // 3. 资源文件将来可以整体翻译成多语言，字符串字面量只能靠键表逐条拆。
+    //
+    // 与结构体漂移的风险由测试盯着：parse(default_template()) 必须等于 Settings::default()。
+    include_str!("../assets/default_config.toml").to_string()
+}
+
+// ---------- 宽松反序列化 ----------
+
+/// 接受 `18` 与 `18.0` 两种写法的数字。
+///
+/// 不这么做的话，用户手改出 `font_ui_size = 18` 就会让**整份配置**判成损坏——
+/// 为一个无害的写法丢掉所有设置，不合理。
+fn lenient_f64<'de, D>(d: D) -> Result<f64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct NumVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for NumVisitor {
+        type Value = f64;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a number (integer or float)")
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<f64, E> {
+            Ok(v)
+        }
+        fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<f64, E> {
+            Ok(v as f64)
+        }
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<f64, E> {
+            Ok(v as f64)
+        }
+    }
+
+    d.deserialize_any(NumVisitor)
+}
+
+// ---------- 夹取小工具 ----------
+
+fn clamp_u8(key: &'static str, v: &mut u8, lo: u8, hi: u8) -> Option<ClampRecord> {
+    if *v >= lo && *v <= hi {
+        return None;
+    }
+    let from = v.to_string();
+    *v = (*v).clamp(lo, hi);
+    Some(ClampRecord {
+        key,
+        from,
+        to: v.to_string(),
+    })
+}
+
+fn clamp_u32(key: &'static str, v: &mut u32, lo: u32, hi: u32) -> Option<ClampRecord> {
+    if *v >= lo && *v <= hi {
+        return None;
+    }
+    let from = v.to_string();
+    *v = (*v).clamp(lo, hi);
+    Some(ClampRecord {
+        key,
+        from,
+        to: v.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_template_matches_struct_defaults() {
+        // 这条测试是模板与结构体不漂的唯一保证。模板改了忘了改 Default，
+        // 或者反过来，它都会红。
+        let parsed = parse(&default_template()).expect("默认模板必须能被自己解析");
+        assert_eq!(parsed.settings, Settings::default());
+        assert!(parsed.clamps.is_empty(), "默认模板不该产生夹取：{:?}", parsed.clamps);
+    }
+
+    #[test]
+    fn missing_fields_fall_back_to_default() {
+        let parsed = parse("format = 1\n").unwrap();
+        assert_eq!(parsed.settings, Settings::default());
+    }
+
+    #[test]
+    fn empty_file_parses_to_default() {
+        let parsed = parse("").unwrap();
+        assert_eq!(parsed.settings, Settings::default());
+    }
+
+    #[test]
+    fn clamps_out_of_range_values() {
+        let parsed = parse(
+            r#"
+format = 1
+[diff]
+level = 9
+crc_sample_mb = 99999
+[ui]
+font_ui_size = 100.0
+"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.settings.diff.level, 3);
+        assert_eq!(parsed.settings.diff.crc_sample_mb, 2048);
+        assert_eq!(parsed.settings.ui.font_ui_size, 32.0);
+        let keys: Vec<_> = parsed.clamps.iter().map(|c| c.key).collect();
+        assert!(keys.contains(&"diff.level"));
+        assert!(keys.contains(&"diff.crc_sample_mb"));
+        assert!(keys.contains(&"ui.font_ui_size"));
+    }
+
+    #[test]
+    fn accepts_integer_for_float_field() {
+        // 用户手改出 `18` 不该判整份损坏。
+        let parsed = parse("format = 1\n[ui]\nfont_ui_size = 20\n").unwrap();
+        assert_eq!(parsed.settings.ui.font_ui_size, 20.0);
+        assert!(parsed.clamps.is_empty());
+    }
+
+    #[test]
+    fn empty_strings_fall_back() {
+        let parsed = parse(
+            r#"
+format = 1
+[ui]
+language = "  "
+theme = ""
+"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.settings.ui.language, "zh-CN");
+        assert_eq!(parsed.settings.ui.theme, "light");
+        assert_eq!(parsed.clamps.len(), 2);
+    }
+
+    #[test]
+    fn rejects_syntax_error() {
+        let err = parse("format = = 1").unwrap_err();
+        assert!(matches!(err, ConfigError::Syntax(_)));
+    }
+
+    #[test]
+    fn rejects_wrong_type() {
+        let err = parse("format = 1\n[window]\nwidth = \"wide\"\n").unwrap_err();
+        assert!(matches!(err, ConfigError::Syntax(_)));
+    }
+
+    #[test]
+    fn rejects_future_format() {
+        let err = parse("format = 99\n").unwrap_err();
+        assert_eq!(err, ConfigError::UnsupportedFormat(99));
+    }
+
+    #[test]
+    fn unknown_keys_are_ignored_not_fatal() {
+        // 旧版本里被删掉的键、或用户手写错的键，都不该让整份配置失效。
+        let parsed = parse("format = 1\n[ui]\ntheme = \"dark\"\ngone_in_v2 = true\n").unwrap();
+        assert_eq!(parsed.settings.ui.theme, "dark");
+    }
+
+    #[test]
+    fn flatten_covers_every_documented_key() {
+        let flat = Settings::default().flatten();
+        // 17 项：format + ui×8 + diff×2 + window×3 + log×3。
+        assert_eq!(flat.len(), 17, "登记项数变了就同步文档");
+        for (k, _) in &flat {
+            assert!(!k.is_empty());
+        }
+    }
+
+    #[test]
+    fn nan_font_size_falls_back() {
+        // TOML 没有 NaN 字面量，但夹取逻辑要能挡住非有限值（防止别处构造出脏数据）。
+        let mut s = Settings::default();
+        s.ui.font_ui_size = f64::NAN;
+        let rec = s.clamp();
+        assert_eq!(s.ui.font_ui_size, 18.0);
+        assert_eq!(rec.len(), 1);
+    }
+}

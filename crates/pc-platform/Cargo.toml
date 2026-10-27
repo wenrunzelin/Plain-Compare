@@ -1,0 +1,10 @@
+[package]
+name = "pc-platform"
+description = "IO 层：文件系统、路径、日志、回收站、持久化落盘"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pc-core.workspace = true

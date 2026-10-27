@@ -1,0 +1,18 @@
+[package]
+name = "pc-ui"
+description = "像素与控件层：唯一允许 use gpui 的 crate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pc-core.workspace = true
+pc-platform.workspace = true
+
+# 全工程唯一声明 gpui 的地方。其余三个 crate 的依赖表里没有它，
+# 所以"只有界面层依赖框架"是编译器强制的，不是靠约定。
+gpui.workspace = true
+
+# 视图状态快照（`DumpState`）。ui 负责把状态序列化成 JSON，落盘交给 pc-platform。
+serde_json.workspace = true

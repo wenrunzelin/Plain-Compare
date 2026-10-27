@@ -1,0 +1,159 @@
+# Plain Compare · 简体中文文案
+#
+# 格式：`键 = 值`，一行一条，`#` 开头是注释。
+#
+# ⚠ 约定：值里**不放 {占位符}**（见 `docs/CONVENTIONS.md` · 文案）。
+# 需要附带信息（路径、数量、开关状态）时，拆成两条：
+#   主句走键表（这句是完整的话，译者只需翻译它）
+#   附注单独显示（路径、数字本身不需要翻译）
+#
+# 等号后只吃掉一个空格，其余原样保留。
+
+# ---- 应用 ----
+app.title = Plain Compare
+
+# ---- 标签（后面跟值，不用标点，靠间距分隔）----
+label.language = 语言
+label.theme = 主题
+label.level = 档位
+label.font_size = 字号
+label.density = 密度
+label.row_height = 行高
+label.indent = 缩进
+label.gap = 间距
+label.gutter = 行号槽
+label.session = 会话
+label.module = 模块
+
+# ---- 根视图 ----
+root.empty = 还没有会话。打开两个目录或两个文件开始比较。
+
+# ---- 命令 ----
+task.state.idle = 空闲
+task.state.running = 进行中
+task.state.cancelled = 已取消
+task.state.finished = 已完成
+task.start = 跑压力任务（十万次）
+task.cancel = 取消
+task.label = 任务
+
+cmd.title = 命令
+cmd.hint = 点一下执行，也可以按快捷键。键位可以在 config.toml 的 [keymap] 段里改。
+cmd.toggle_theme = 切换主题
+cmd.toggle_language = 切换语言
+cmd.show_prompt = 打开一个提示框
+prompt.ok = 确定
+prompt.cancel = 取消
+prompt.yes = 是
+prompt.no = 否
+prompt.demo.title = 这是提示基座
+prompt.demo.body = 消息、确认、输入三种提示共用一个入口。这里演示的是确认。
+icons.title = 图标（占位）
+drop.hint = 把文件拖到窗口里
+drop.label = 拖放
+log.alt = 日志文件被占用，新记录已写到备用文件。
+log.failed = 日志暂时写不进去。
+
+# ---- 错误 ----
+err.config_parse = 配置文件无法解析，已改用默认设置。
+err.config_write = 配置文件写入失败。
+err.state_corrupt = 状态文件损坏，已备份并重建。
+err.config_out_of_range = 有配置项超出允许范围，已自动纠正。
+err.state_out_of_range = 有界面现场项超出允许范围，已自动纠正。
+err.state_write = 界面现场保存失败，下次启动会回到更早的位置与大小。
+err.lang_missing = 语言包缺失，已退回内置文案。
+err.path_unreadable = 路径无法访问。
+
+# ---- 附注的标签（附注值本身不翻译）----
+detail.path = 文件
+detail.key = 配置项
+
+# ---- 主菜单 ----
+menu.session = 会话
+menu.view = 查看
+menu.tool = 工具
+menu.help = 帮助
+menu.options = 选项…
+
+# ---- 选项界面 ----
+opt.title = 选项
+opt.hint = 改完点「应用」立刻生效，并写回 config.toml。
+opt.apply = 应用
+opt.revert = 撤销改动
+opt.close = 关闭
+opt.changed = 已应用到配置文件。
+opt.unchanged = 没有改动。
+opt.illegal = 这个值不被接受，已恢复原值。
+
+opt.group.appearance = 外观
+opt.group.language = 语言
+opt.group.compare = 比较
+opt.group.window = 窗口
+opt.group.log = 日志
+
+opt.ui.theme = 界面主题
+opt.ui.font_ui_size = 界面字号
+opt.ui.font_content_family = 内容字体
+opt.ui.density = 界面疏密
+opt.ui.language = 界面语言
+opt.diff.level = 比较级别
+opt.diff.crc_sample_mb = 快速比较采样
+opt.window.width = 默认窗口宽
+opt.window.height = 默认窗口高
+opt.window.maximized = 启动时最大化
+opt.log.keep_days = 日志保留天数
+opt.log.dir = 日志目录
+opt.format = 配置版本
+opt.log.sources = 日志来源
+
+opt.theme.light = 浅色
+opt.theme.dark = 深色
+opt.lang.zh = 中文
+opt.lang.en = 英文
+opt.density.compact = 紧凑
+opt.density.normal = 标准
+opt.density.comfortable = 宽松
+opt.level.quick = 快速
+opt.level.normal = 标准
+opt.level.thorough = 彻底
+opt.m6_only = 暂不可改
+cmd.open_options = 选项…
+
+# ---- 选项窗口的八页（选项配置规划 §20.1）----
+page.common = 常用
+page.appearance = 外观
+page.session = 会话
+page.folder = 文件夹比较
+page.text = 文本比较
+page.keys = 快捷键
+page.manage = 配置管理
+page.about = 关于
+
+# ---- 补齐的字体项（规划 20.3：字体按控件类型分）----
+opt.ui.font_ui_family = 界面字体
+opt.ui.font_content_size = 内容字号
+opt.ui.font_unified = 界面与内容共用一套字体
+opt.keys.table = 键位
+
+# ---- 还没做的项：写明缺什么、等哪一版 ----
+opt.pending.m2 = 等 M2 有真实页面后再定
+opt.pending.m6 = 计划在 M6 实现
+opt.pending.done = 已可用
+opt.pending.context_menu = 系统右键菜单注册
+opt.pending.date_format = 日期时间格式
+opt.pending.file_ops = 文件操作（删除方式、复制前备份、覆盖确认）
+opt.pending.session_list = 会话列表（手动保存 / 自动保存两组）
+opt.pending.session_spec = 会话规范（名称、左右路径、描述）
+opt.pending.session_compare = 当前会话的比较项
+opt.pending.session_filter = 当前会话的过滤项
+opt.pending.encoding = 文本编码
+opt.pending.big_file = 超大文件阈值
+opt.pending.ignore_three = 忽略空白 / 大小写 / 行尾
+opt.pending.tab_width = TAB 宽度与分段间距
+opt.pending.rebind = 改键（当前键位只读显示）
+opt.pending.import = 从 JSON 导入配置
+opt.pending.export = 导出配置到 JSON
+opt.pending.reset_all = 恢复全部默认
+opt.pending.version = 版本 0.1.0
+opt.pending.license = 许可与第三方声明
+opt.pending.links = 帮助 / 主页 / 反馈

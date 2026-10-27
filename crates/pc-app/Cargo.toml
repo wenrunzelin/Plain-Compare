@@ -1,0 +1,18 @@
+[package]
+name = "pc-app"
+description = "装配层：读配置 → 建主题 → 注入视图 → 跑事件循环"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "plaincompare"
+path = "src/main.rs"
+
+[dependencies]
+pc-core.workspace = true
+pc-platform.workspace = true
+pc-ui.workspace = true
+# MCP 前端要在 stdio 上说 JSON-RPC；CLI 的输出也要是 JSON。
+serde_json.workspace = true

@@ -1,0 +1,14 @@
+# 依赖源走国内镜像：官方源在国内实测经常下不完。
+# 放工程里而不是只依赖全局配置：换机器、换用户时构建行为要一致。
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[registries.rsproxy]
+index = "sparse+https://rsproxy.cn/index/"
+
+[net]
+retry = 5
+git-fetch-with-cli = true

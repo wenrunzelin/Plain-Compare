@@ -1,0 +1,158 @@
+# Plain Compare — English (US)
+#
+# Format: `key = value`, one per line. Lines starting with `#` are comments.
+#
+# Convention: values contain NO placeholders (see docs/CONVENTIONS.md · writing).
+# When extra information is needed (path, count, on/off state), split it into two parts:
+# the main sentence lives in the table, the detail is rendered separately.
+#
+# Exactly one space after `=` is stripped; the rest is preserved.
+
+# ---- App ----
+app.title = Plain Compare
+
+# ---- Labels (rendered next to a value, no punctuation, separated by spacing) ----
+label.language = Language
+label.theme = Theme
+label.level = Level
+label.font_size = Font size
+label.density = Density
+label.row_height = Row height
+label.indent = Indent
+label.gap = Gap
+label.gutter = Gutter
+label.session = Session
+label.module = Module
+
+# ---- Root view ----
+root.empty = No session yet. Open two folders or two files to start comparing.
+
+# ---- Commands ----
+task.state.idle = Idle
+task.state.running = Running
+task.state.cancelled = Cancelled
+task.state.finished = Finished
+task.start = Run stress task (100k)
+task.cancel = Cancel
+task.label = Task
+
+cmd.title = Commands
+cmd.hint = Click to run, or use the shortcut. Shortcuts can be changed in the [keymap] section of config.toml.
+cmd.toggle_theme = Toggle theme
+cmd.toggle_language = Toggle language
+cmd.show_prompt = Open a prompt
+prompt.ok = OK
+prompt.cancel = Cancel
+prompt.yes = Yes
+prompt.no = No
+prompt.demo.title = This is the prompt base
+prompt.demo.body = Message, confirm and input share one entry point. This one is a confirm.
+icons.title = Icons (placeholders)
+drop.hint = Drop files into the window
+drop.label = Drop
+log.alt = The log file was in use, so new entries went to a fallback file.
+log.failed = The log could not be written right now.
+
+# ---- Errors ----
+err.config_parse = The config file could not be parsed. Defaults are in use.
+err.config_write = The config file could not be written.
+err.state_corrupt = The state file was corrupted; it has been backed up and rebuilt.
+err.config_out_of_range = Some options were out of range and have been corrected.
+err.state_out_of_range = Some saved view settings were out of range and have been corrected.
+err.state_write = The window layout could not be saved; the next start will use an earlier position and size.
+err.lang_missing = The language pack is missing. Built-in text is in use.
+err.path_unreadable = The path cannot be accessed.
+
+# ---- Detail labels (detail values themselves are not translated) ----
+detail.path = File
+detail.key = Option
+
+# ---- main menu ----
+menu.session = Session
+menu.view = View
+menu.tool = Tools
+menu.help = Help
+menu.options = Options...
+
+# ---- options ----
+opt.title = Options
+opt.hint = Apply takes effect immediately and writes back to config.toml.
+opt.apply = Apply
+opt.revert = Revert
+opt.close = Close
+opt.changed = Applied to the config file.
+opt.unchanged = Nothing changed.
+opt.illegal = That value is not accepted; it was restored.
+
+opt.group.appearance = Appearance
+opt.group.language = Language
+opt.group.compare = Comparison
+opt.group.window = Window
+opt.group.log = Logging
+
+opt.ui.theme = Theme
+opt.ui.font_ui_size = UI font size
+opt.ui.font_content_family = Content font
+opt.ui.density = Density
+opt.ui.language = Language
+opt.diff.level = Comparison level
+opt.diff.crc_sample_mb = Quick-compare sample
+opt.window.width = Default width
+opt.window.height = Default height
+opt.window.maximized = Start maximized
+opt.log.keep_days = Keep logs for (days)
+opt.log.dir = Log directory
+opt.format = Config version
+opt.log.sources = Log sources
+
+opt.theme.light = Light
+opt.theme.dark = Dark
+opt.lang.zh = Chinese
+opt.lang.en = English
+opt.density.compact = Compact
+opt.density.normal = Normal
+opt.density.comfortable = Comfortable
+opt.level.quick = Quick
+opt.level.normal = Normal
+opt.level.thorough = Thorough
+opt.m6_only = read-only for now
+cmd.open_options = Options...
+
+# ---- options pages (see plan section 20.1) ----
+page.common = Common
+page.appearance = Appearance
+page.session = Session
+page.folder = Folder compare
+page.text = Text compare
+page.keys = Shortcuts
+page.manage = Config
+page.about = About
+
+# ---- font fields (plan 20.3: fonts are split by control type) ----
+opt.ui.font_ui_family = UI font
+opt.ui.font_content_size = Content size
+opt.ui.font_unified = Use one font set for UI and content
+opt.keys.table = Binding
+
+# ---- not implemented yet: say what is missing and when ----
+opt.pending.m2 = after M2 has real pages
+opt.pending.m6 = planned for M6
+opt.pending.done = available
+opt.pending.context_menu = Register in the system context menu
+opt.pending.date_format = Date and time format
+opt.pending.file_ops = File operations (delete mode, backup, overwrite)
+opt.pending.session_list = Session list (manual / auto-saved)
+opt.pending.session_spec = Session details (name, left and right paths)
+opt.pending.session_compare = Compare options for the current session
+opt.pending.session_filter = Filter options for the current session
+opt.pending.encoding = Text encoding
+opt.pending.big_file = Large file threshold
+opt.pending.ignore_three = Ignore whitespace / case / line endings
+opt.pending.tab_width = Tab width and hunk spacing
+opt.pending.rebind = Rebind keys (current bindings are read-only)
+opt.pending.import = Import config from JSON
+opt.pending.export = Export config to JSON
+opt.pending.reset_all = Reset everything to defaults
+opt.pending.version = Version 0.1.0
+opt.pending.license = License and third-party notices
+opt.pending.links = Help / home page / feedback

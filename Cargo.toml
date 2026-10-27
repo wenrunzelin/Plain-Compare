@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/pc-core",
+    "crates/pc-platform",
+    "crates/pc-ui",
+    "crates/pc-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+pc-core = { path = "crates/pc-core" }
+pc-platform = { path = "crates/pc-platform" }
+pc-ui = { path = "crates/pc-ui" }
+
+# 钉版。只有 pc-ui 声明它（见 crates/pc-ui/Cargo.toml），
+# 其余三层的依赖表里没有，越界即编译失败。
+gpui = "=0.2.2"
+
+# 版本不写死：沿用 Cargo.lock 里已有的 1.0.154 / 1.0.229。
+# 写死反而可能在升级时与整棵依赖树的其它包要求冲突。
+serde_json = "1"
+
+# 配置用 TOML（人能改、能写注释、分组自然），见 docs/CONVENTIONS.md · 两处落盘。
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+# GPUI 在 debug(opt-level=0) 下渲染明显卡顿：依赖用 O3，自己的 crate 用 O1 保编译速度。
+# ⚠ 这两段不是随手调的：依赖的编译产物按 profile 算指纹，改了就等于让整棵依赖树重编一遍。
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

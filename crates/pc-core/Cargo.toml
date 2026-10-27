@@ -1,0 +1,13 @@
+[package]
+name = "pc-core"
+description = "判定层：比较、排序、会话、配置模型、错误码。不碰框架、不碰 Win32、不拼用户句子"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# 只用于结构定义与状态快照（见 `docs/CONVENTIONS.md` · 谁碰磁盘）。
+serde_json.workspace = true
+serde.workspace = true
+toml.workspace = true

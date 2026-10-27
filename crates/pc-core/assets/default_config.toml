@@ -1,0 +1,63 @@
+# Plain Compare 配置
+#
+# 这个文件是给你改的；改完直接重启程序即可生效。
+# 程序现场（窗口位置、上次用的档位、会话列表）不在这里，在 state.json。
+#
+# format 是配置版本号，**不要手动改**：程序靠它判断该按哪套规则读。
+format = 1
+
+[ui]
+# 语言代码。留空或写不认识的值会退回 zh-CN。
+language = "zh-CN"
+# 主题名：light / dark。暗色在 S4 之后可用。
+theme = "light"
+# 界面字体族。工具栏、按钮、单行输入用它。
+font_ui_family = "Segoe UI"
+# 界面字号（逻辑像素）。可写 18 或 18.5，范围 9–32。
+font_ui_size = 18.0
+# 内容（文本比较区）字体族。
+font_content_family = "Consolas"
+# 内容字号。与界面字号分开：看数据的人常把内容调大、界面不动。
+font_content_size = 14.0
+# 界面与内容共用一套字体。勾上后改界面字号会同时改内容字号。
+font_unified = false
+# 界面密度：compact / normal / comfortable。只调疏密，不改字号。
+density = "normal"
+
+[diff]
+# 比较档位：1 快速扫描（时间+大小）/ 2 快速校验（+CRC32）/ 3 加强校验（+MD5）
+level = 1
+# 大文件采样阈值（MB）：文件达到这个大小，二/三档降级为抽样校验
+crc_sample_mb = 100
+
+[window]
+# 首次启动的窗口尺寸。之后的尺寸记在 state.json 里，不覆盖这里。
+width = 900
+height = 560
+maximized = false
+
+[log]
+# 运行日志留存天数
+keep_days = 7
+# 日志目录。留空表示用 exe 旁边的 Logs；
+# 填绝对路径可以让日志落到别处（注意：换机器后绝对路径会失效）。
+dir = ""
+
+[log.sources]
+# 哪些来源的记录写进日志。键是「模块.控件」，值是门槛：
+#   debug / info / warn / error  —— 该级别及以上的才记
+#   off                          —— 不记（留着这一行，方便你以后改回来）
+#
+# 规则：**没列出来的来源一律不写**。想多留一类记录就加一行，
+# 想少留就把值改成 off —— 比删掉这一行更好，下次你还看得见它。
+#
+# 键必须带引号：不加引号的 shell.drop 会被 TOML 理解成嵌套的表。
+"shell.drop" = "info"
+"shell.prompt" = "info"
+
+[keymap]
+# 键位覆盖。格式 ctrl-shift-t / f5 / alt-enter，也接受 ctrl+shift+t。
+# 命令名见程序界面里的命令列表；整段留空即全部使用内置默认。
+# 写错的项会被忽略（不会被当成"打不开"的理由），并在日志里记一条。
+# toggle_theme = "ctrl-shift-t"
+# toggle_language = "ctrl-shift-l"
