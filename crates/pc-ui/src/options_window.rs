@@ -80,6 +80,12 @@ pub struct OptionsWindow {
     editing: Option<&'static str>,
     /// 编辑中的草稿。**不直接改配置**：回车才提交，Esc 丢弃。
     edit_buf: String,
+    /// 字体列表的滚动位置。
+    ///
+    /// 必须自己持一个：不给 `track_scroll` 时 gpui 内部自己管滚动状态，
+    /// 实测展开时列表不从顶部开始（第一项莫名是 Corbel）——
+    /// A/B 开头的字体被滚出视野，用户会以为列表里根本没有 Arial。
+    font_scroll: ScrollHandle,
     /// 系统已安装的字体族（首次渲染时枚举一次）。
     ///
     /// 字体这项**必须给列表让人选**：用户不知道机器上装了什么，
@@ -111,6 +117,7 @@ impl OptionsWindow {
             editing: None,
             edit_buf: String::new(),
             font_list: None,
+            font_scroll: ScrollHandle::new(),
             i18n: I18n::new(lang),
             shell,
             focus_handle,
@@ -491,11 +498,30 @@ impl OptionsWindow {
                   _ev: &MouseDownEvent,
                   _w: &mut Window,
                   cx: &mut Context<OptionsWindow>| {
-                this.open_select = if this.open_select == Some(key) {
-                    None
+                if this.open_select == Some(key) {
+                    this.open_select = None;
                 } else {
-                    Some(key)
-                };
+                    this.open_select = Some(key);
+                    // 展开时滚到当前值：字体列表几百项，当前值按字母序可能排在最后，
+                    // 不滚过去用户得自己翻——他会以为当前值不在列表里。
+                    let cur = this.value(key);
+                    if let Some(idx) = this
+                        .font_list
+                        .as_ref()
+                        .and_then(|v| v.iter().position(|f| f.eq_ignore_ascii_case(&cur)))
+                    {
+                        // 立刻滚没用：这时列表还没布局，`scroll_to_item` 拿不到项的位置。
+                        // 推到下一帧——那一帧列表已经画出来，滚才有目标。
+                        // `defer` 的闭包只拿得到 `App`，所以要带上自己的 entity 句柄。
+                        let me = cx.entity();
+                        cx.defer(move |cx| {
+                            me.update(cx, |this, cx| {
+                                this.font_scroll.scroll_to_item(idx);
+                                cx.notify();
+                            });
+                        });
+                    }
+                }
                 cx.notify();
             },
         );
@@ -544,29 +570,36 @@ impl OptionsWindow {
         );
 
         if is_open {
-            let fonts = self.font_list.as_deref().unwrap_or(&[]);
-            // 不滚动，只显示前 24 项，**当前值一定置顶**。
+            // 限高 + 真滚动：几百个字体必须能翻到底，不能靠"只显示前 24 个"糊弄。
             //
-            // 为什么不用滚动列表：gpui 的 `overflow_y_scroll` 要挂滚动状态，
-            // 实测展开时列表不是从顶部开始（第一项显示成 Corbel，A/B 开头的被滚走了），
-            // 用户会以为列表里没有 Arial。与其跟滚动位置较劲，
-            // 不如把行为做成可预期的：当前值 + 字母序前若干项 + 明说总共有多少个。
-            // 真正的可滚动列表留到 M6 装修时做。
-            let mut shown: Vec<&String> = Vec::new();
-            if let Some(cur) = fonts.iter().find(|f| f.eq_ignore_ascii_case(&value)) {
-                shown.push(cur);
-            }
-            for f in fonts {
-                if shown.len() >= 24 {
-                    break;
-                }
-                if shown.iter().any(|s| *s == f) {
-                    continue;
-                }
-                shown.push(f);
-            }
+            // 滚动位置自己管（`font_scroll`）：不给 `track_scroll` 时 gpui 内部自己记，
+            // 实测展开时第一项莫名是 Corbel —— A/B 开头的字体被滚出视野。
+            let fonts = self.font_list.as_deref().unwrap_or(&[]);
+            let viewport_h = (small * 14.0).max(160.0);
+            let row_h = small * 1.9;
+            let content_h = (fonts.len().max(1) as f32) * row_h;
+            // thumb 高度按"可视/内容"比例，夹在 24 到整个视口之间。
+            let thumb_h = (viewport_h * viewport_h / content_h).clamp(24.0, viewport_h);
+            // `Pixels / Pixels` 直接得 f32（gpui 就这么实现的），不用取内部字段。
+            // `Size` 的纵向叫 height 而不是 y。
+            let max_off = self.font_scroll.max_offset().height;
+            let ratio = if max_off > px(0.0) {
+                (-(self.font_scroll.offset().y / max_off)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let thumb_top = (viewport_h - thumb_h) * ratio;
 
-            let mut list = div().flex().flex_col().gap(px(1.0)).pl(px(small * 1.5));
+            let mut list = div()
+                .id("font-list")
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .pr(px(6.0))
+                .max_h(px(viewport_h))
+                .overflow_y_scroll()
+                .track_scroll(&self.font_scroll);
+
             if fonts.is_empty() {
                 list = list.child(
                     div()
@@ -578,9 +611,8 @@ impl OptionsWindow {
                         .child("(no fonts found)"),
                 );
             }
-            // 先把长度存下来：下面 `for fam in shown` 会把 shown 消费掉。
-            let shown_len = shown.len();
-            for fam in shown {
+
+            for fam in fonts {
                 let selected = value.eq_ignore_ascii_case(fam);
                 let pick_name = fam.clone();
                 let pick = cx.listener(
@@ -612,17 +644,34 @@ impl OptionsWindow {
                 }
                 list = list.child(item);
             }
-            if fonts.len() > shown_len {
-                list = list.child(
+
+            // 滚动条：gpui 没有公开的滚动条元素，自己画一条轨 + 一个 thumb。
+            // M1 只做"看得到、看得出位置"，拖动留到 M6（滚轮已经能翻到底）。
+            let bar = div()
+                .relative()
+                .w(px(4.0))
+                .h(px(viewport_h))
+                .rounded_full()
+                .bg(rgb(theme.color(Role::Divider)))
+                .child(
                     div()
-                        .px_2()
-                        .py_1()
-                        .text_size(px(small))
-                        .text_color(rgb(theme.color(Role::TextDisabled)))
-                        .child(format!("… {} fonts installed", fonts.len())),
+                        .absolute()
+                        .top(px(thumb_top))
+                        .w_full()
+                        .h(px(thumb_h))
+                        .rounded_full()
+                        .bg(rgb(theme.color(Role::TextSecondary))),
                 );
-            }
-            col = col.child(list);
+
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .pl(px(small * 1.5))
+                    .child(div().flex_1().child(list))
+                    .child(bar),
+            );
         }
 
         col.into_any()

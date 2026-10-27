@@ -1303,6 +1303,11 @@ impl Render for Shell {
                     .child(
                         div()
                             .w(px(name_w))
+                            // 列宽是固定的（对齐用），但字体族可换——宋体/雅黑在同字号下
+                            // 比 Segoe UI 宽。不截断的话文字会盖到右边的键位列上。
+                            // 旧栈那次"换英文字体后按钮失控、最后靠缩写"就是这个：
+                            // **固定宽度 + 可变字体度量**。
+                            .text_ellipsis()
                             .text_size(px(content_size))
                             .font_family(content_family.clone())
                             .text_color(rgb(theme.color(Role::Accent)))
