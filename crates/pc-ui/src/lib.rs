@@ -634,10 +634,49 @@ pub struct Shell {
     focus_handle: FocusHandle,
     /// 展开中的菜单组。`None` = 菜单栏收起。
     menu_open: Option<&'static str>,
+    /// 界面字体族。`config.toml` 的 `ui.font_ui_family`，默认跟随系统 UI 字体。
+    ///
+    /// 为什么不放进 `Theme`：字体族是**用户配置**，不是主题令牌——切浅色/深色不该改字体。
+    /// 放 Theme 还会让它失去 `Copy`，牵连十几处传参。
+    ui_family: SharedString,
+    /// 内容字体族（表格、树、多行编辑框）。规划里"内容字体按控件类型分"就是这一项。
+    content_family: SharedString,
+    /// 内容字号。与界面字号分开：看数据的人常把内容调大、界面不动。
+    content_size: f32,
     /// 写回配置的通道（装配层给）。
     save_config: Option<Rc<dyn Fn(&Settings) -> Result<(), String>>>,
     /// 重载语言包的通道（装配层给）。
     load_lang: Option<Rc<dyn Fn(&str) -> LangPack>>,
+}
+
+/// 从配置算出的字体三件套。
+///
+/// `font_unified` 勾上时，内容字体族与内容字号都跟界面走——这是**用户的偷懒开关**，
+/// 不是程序的推断：他要一套字体就一套。
+struct Fonts {
+    ui_family: SharedString,
+    content_family: SharedString,
+    content_size: f32,
+}
+
+impl Fonts {
+    fn from_settings(s: &Settings) -> Self {
+        let ui_family: SharedString = s.ui.font_ui_family.clone().into();
+        let unified = s.ui.font_unified;
+        Self {
+            content_family: if unified {
+                ui_family.clone()
+            } else {
+                s.ui.font_content_family.clone().into()
+            },
+            content_size: if unified {
+                s.ui.font_ui_size as f32
+            } else {
+                s.ui.font_content_size as f32
+            },
+            ui_family,
+        }
+    }
 }
 
 impl Shell {
@@ -699,6 +738,9 @@ impl Shell {
             label_key: keys::DROP_HINT,
         });
 
+        // 字体族与内容字号：一次算好，改配置时重算（见 `refresh_fonts`）。
+        let fonts = Fonts::from_settings(config.effective());
+
         Self {
             theme,
             metrics,
@@ -719,6 +761,9 @@ impl Shell {
             access: None,
             focus_handle,
             menu_open: None,
+            ui_family: fonts.ui_family,
+            content_family: fonts.content_family,
+            content_size: fonts.content_size,
             save_config,
             load_lang,
         }
@@ -1002,6 +1047,12 @@ impl Shell {
             }
         }
 
+        // 字体族要先重算：它不在 `Theme` 里，换主题不会带上它。
+        let fonts = Fonts::from_settings(self.settings());
+        self.ui_family = fonts.ui_family;
+        self.content_family = fonts.content_family;
+        self.content_size = fonts.content_size;
+
         // 主题与度量按新设置重建：与启动路径同一个入口，免得"启动一套、改完另一套"。
         self.theme = Theme::from_settings(self.settings());
         self.metrics = Metrics::new(
@@ -1045,6 +1096,11 @@ impl Render for Shell {
         let metrics = self.metrics;
         let small = theme.font_size(FontRole::Small);
         let mono = theme.font_size(FontRole::Mono);
+        // 字体族与内容字号：界面族挂在根元素（子元素继承），内容族给表格类控件。
+        // 定义在 render 开头——命令列表在 1270 行附近就用到了，放到后面看不见。
+        let ui_family = self.ui_family.clone();
+        let content_family = self.content_family.clone();
+        let content_size = self.content_size;
 
         // 会话与模块：Shell 协调的两项事实，摆在最上面。
         let module_key = self
@@ -1245,7 +1301,8 @@ impl Render for Shell {
                     .child(
                         div()
                             .w(px(name_w))
-                            .text_size(px(small))
+                            .text_size(px(content_size))
+                            .font_family(content_family.clone())
                             .text_color(rgb(theme.color(Role::Accent)))
                             .child(name),
                     )
@@ -1263,6 +1320,7 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
+            .font_family(ui_family)
             .items_center()
             // 纵向从顶部开始：菜单栏必须贴顶。用 `justify_center` 的话
             // 整个内容块（含菜单栏）会被压到窗口中间——实测菜单栏飘到标题正上方居中位置。

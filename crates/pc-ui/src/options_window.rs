@@ -70,6 +70,14 @@ impl OptionsWindow {
         Theme::from_settings(self.config.effective())
     }
 
+    /// 当前工作副本里的界面字体族。
+    ///
+    /// **读工作副本而不是主窗口的**：将来字体项能改时，改一下这里就跟着变，
+    /// 不用等点「应用」。现在字体项是只读的，等于显示配置值。
+    fn ui_family(&self) -> SharedString {
+        self.config.effective().ui.font_ui_family.clone().into()
+    }
+
     fn metrics(&self) -> Metrics {
         Metrics::new(&self.theme(), crate::Density::from_name(&self.config.effective().ui.density))
     }
@@ -636,6 +644,9 @@ impl Render for OptionsWindow {
             .size_full()
             .flex()
             .flex_col()
+            // 选项窗口是**独立渲染树**：主窗口把字体族挂在根元素上，
+            // 这里不挂就还是 gpui 的默认字体——改了界面字体，选项窗口不会跟着变。
+            .font_family(self.ui_family())
             .gap(px(gap))
             .p_4()
             .bg(rgb(theme.color(Role::Surface)))
