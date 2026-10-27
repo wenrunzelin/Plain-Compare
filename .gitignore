@@ -1,0 +1,12 @@
+# 构建产物
+/target
+
+# 旧栈遗留的构建目录。新栈产物在 target/ 下，这里不再写入。
+/output
+
+# 落盘写坏时的留档（config.toml.corrupt-<时间戳>）
+*.corrupt-*
+# 原子写的中间态
+*.tmp
+# 覆盖前的备份（.pcbak_<时间戳>）
+*.pcbak_*

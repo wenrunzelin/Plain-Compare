@@ -1,0 +1,10 @@
+# 行尾统一 LF（工程规范 §二），Windows 上不留 CRLF，避免 diff 噪音与跨平台漂移。
+* text=auto eol=lf
+
+# 二进制
+*.exe binary
+*.pdb binary
+*.dll binary
+*.png binary
+*.jpg binary
+*.ico binary
