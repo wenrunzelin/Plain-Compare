@@ -83,6 +83,11 @@ pub enum Widget {
     Stepper,
     /// 复选框。
     Checkbox,
+    /// 字体下拉：选项来自**系统已安装的字体**，不是让人手打。
+    ///
+    /// 手打字体名的毛病很实在：用户不知道机器上装了什么、拼错了也看不出来
+    /// （写错一个字，系统静默回退到默认字体，界面上"看起来没变"）。
+    FontSelect,
     /// 文本输入框（可编辑）。
     ///
     /// 只收 ASCII：字体名、路径都是英文。中文要等地基补 IME 组字（M6），
@@ -126,7 +131,7 @@ pub const VIEWS: &[OptionView] = &[
         key: "ui.font_ui_family",
         label_key: "opt.ui.font_ui_family",
         page: PAGE_APPEARANCE,
-        widget: Widget::Text,
+        widget: Widget::FontSelect,
     },
     OptionView {
         key: "ui.font_ui_size",
@@ -138,7 +143,7 @@ pub const VIEWS: &[OptionView] = &[
         key: "ui.font_content_family",
         label_key: "opt.ui.font_content_family",
         page: PAGE_APPEARANCE,
-        widget: Widget::Text,
+        widget: Widget::FontSelect,
     },
     OptionView {
         key: "ui.font_content_size",

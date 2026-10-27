@@ -80,6 +80,12 @@ pub struct OptionsWindow {
     editing: Option<&'static str>,
     /// 编辑中的草稿。**不直接改配置**：回车才提交，Esc 丢弃。
     edit_buf: String,
+    /// 系统已安装的字体族（首次渲染时枚举一次）。
+    ///
+    /// 字体这项**必须给列表让人选**：用户不知道机器上装了什么，
+    /// 手打拼错一个字，系统会静默回退到默认字体——界面上"看起来没变"，
+    /// 他会以为是程序的问题。
+    font_list: Option<Vec<String>>,
     i18n: I18n,
     /// 主窗口：点「应用」把新配置交回去。
     ///
@@ -104,6 +110,7 @@ impl OptionsWindow {
             open_select: None,
             editing: None,
             edit_buf: String::new(),
+            font_list: None,
             i18n: I18n::new(lang),
             shell,
             focus_handle,
@@ -466,6 +473,161 @@ impl OptionsWindow {
             .into_any()
     }
 
+    /// 字体下拉：选项来自系统已安装字体。
+    fn font_select_row(
+        &self,
+        cx: &mut Context<Self>,
+        key: &'static str,
+        label: String,
+        theme: Theme,
+        metrics: Metrics,
+        small: f32,
+    ) -> AnyElement {
+        let value = self.value(key);
+        let is_open = self.open_select == Some(key);
+
+        let toggle = cx.listener(
+            move |this: &mut OptionsWindow,
+                  _ev: &MouseDownEvent,
+                  _w: &mut Window,
+                  cx: &mut Context<OptionsWindow>| {
+                this.open_select = if this.open_select == Some(key) {
+                    None
+                } else {
+                    Some(key)
+                };
+                cx.notify();
+            },
+        );
+
+        let mut col = div().flex().flex_col().gap(px(2.0)).w_full();
+        col = col.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(metrics.gap.value()))
+                .child(
+                    div()
+                        .text_size(px(small))
+                        .text_color(rgb(theme.color(Role::TextPrimary)))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px_2()
+                        .py_1()
+                        .min_w(px(180.0))
+                        .rounded_md()
+                        .bg(rgb(theme.color(Role::SurfaceAlt)))
+                        .border_1()
+                        .border_color(rgb(theme.color(Role::Border)))
+                        .text_size(px(small))
+                        .text_color(rgb(theme.color(Role::TextPrimary)))
+                        .child(if value.is_empty() {
+                            "(default)".to_string()
+                        } else {
+                            value.clone()
+                        })
+                        .child(
+                            div()
+                                .text_color(rgb(theme.color(Role::TextSecondary)))
+                                .child(if is_open { "▴" } else { "▾" }),
+                        )
+                        .on_mouse_down(MouseButton::Left, toggle),
+                ),
+        );
+
+        if is_open {
+            let fonts = self.font_list.as_deref().unwrap_or(&[]);
+            // 不滚动，只显示前 24 项，**当前值一定置顶**。
+            //
+            // 为什么不用滚动列表：gpui 的 `overflow_y_scroll` 要挂滚动状态，
+            // 实测展开时列表不是从顶部开始（第一项显示成 Corbel，A/B 开头的被滚走了），
+            // 用户会以为列表里没有 Arial。与其跟滚动位置较劲，
+            // 不如把行为做成可预期的：当前值 + 字母序前若干项 + 明说总共有多少个。
+            // 真正的可滚动列表留到 M6 装修时做。
+            let mut shown: Vec<&String> = Vec::new();
+            if let Some(cur) = fonts.iter().find(|f| f.eq_ignore_ascii_case(&value)) {
+                shown.push(cur);
+            }
+            for f in fonts {
+                if shown.len() >= 24 {
+                    break;
+                }
+                if shown.iter().any(|s| *s == f) {
+                    continue;
+                }
+                shown.push(f);
+            }
+
+            let mut list = div().flex().flex_col().gap(px(1.0)).pl(px(small * 1.5));
+            if fonts.is_empty() {
+                list = list.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(small))
+                        .text_color(rgb(theme.color(Role::TextDisabled)))
+                        // 枚举不到系统字体时说清楚，而不是给个空列表。
+                        .child("(no fonts found)"),
+                );
+            }
+            // 先把长度存下来：下面 `for fam in shown` 会把 shown 消费掉。
+            let shown_len = shown.len();
+            for fam in shown {
+                let selected = value.eq_ignore_ascii_case(fam);
+                let pick_name = fam.clone();
+                let pick = cx.listener(
+                    move |this: &mut OptionsWindow,
+                          _ev: &MouseDownEvent,
+                          _w: &mut Window,
+                          cx: &mut Context<OptionsWindow>| {
+                        this.set_value(key, &pick_name);
+                        this.open_select = None;
+                        cx.notify();
+                    },
+                );
+                let mut item = div()
+                    .px_2()
+                    // 列表项用它**自己的字体**渲染：选之前就能看见长什么样。
+                    .font_family(fam.clone())
+                    .py_1()
+                    .rounded_md()
+                    .text_size(px(small))
+                    .text_color(rgb(theme.color(if selected {
+                        Role::Accent
+                    } else {
+                        Role::TextPrimary
+                    })))
+                    .child(fam.clone())
+                    .on_mouse_down(MouseButton::Left, pick);
+                if selected {
+                    item = item.bg(rgb(theme.color(Role::Selection)));
+                }
+                list = list.child(item);
+            }
+            if fonts.len() > shown_len {
+                list = list.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(small))
+                        .text_color(rgb(theme.color(Role::TextDisabled)))
+                        .child(format!("… {} fonts installed", fonts.len())),
+                );
+            }
+            col = col.child(list);
+        }
+
+        col.into_any()
+    }
+
     /// 文本项：平时是一行值（可点），点了变成输入框。
     ///
     /// 只用键盘的 ASCII 输入：字体名与路径都是英文。中文要等 IME 组字（M6），
@@ -663,6 +825,18 @@ impl OptionsWindow {
 
 impl Render for OptionsWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 字体列表只在首次渲染时枚举一次：枚举系统字体不算便宜，
+        // 而它在一进程里不会变（装字体要重启程序才看得见，这点与其它软件一致）。
+        if self.font_list.is_none() {
+            let mut names = cx.text_system().all_font_names();
+            // 以 `.` 开头的是 gpui / 系统的内部标识（`.SystemUIFont`、`.ZedMono`），
+            // 不是用户能理解的字体名——列出来只会让人困惑，选了也没有意义。
+            names.retain(|n| !n.starts_with('.'));
+            names.sort_by_key(|n| n.to_lowercase());
+            names.dedup();
+            self.font_list = Some(names);
+        }
+
         let theme = self.theme();
         let metrics = self.metrics();
         let small = theme.font_size(FontRole::Small);
@@ -711,7 +885,9 @@ impl Render for OptionsWindow {
                 Widget::Select => self.select_row(cx, v.key, label, theme, metrics, small),
                 Widget::Stepper => self.stepper_row(cx, v.key, label, theme, metrics, small),
                 Widget::Checkbox => self.checkbox_row(cx, v.key, label, theme, metrics, small),
-                Widget::Text => self.text_row(cx, v.key, label, theme, metrics, small),
+                Widget::FontSelect => {
+                    self.font_select_row(cx, v.key, label, theme, metrics, small)
+                }
                 Widget::Text => self.text_row(cx, v.key, label, theme, metrics, small),
                 Widget::ReadOnly => self.readonly_row(v.key, label, theme, metrics, small),
                 Widget::KeyTable => self.key_table(theme, metrics, small),
@@ -899,6 +1075,7 @@ impl DumpState for OptionsWindow {
                         Widget::Select => "select",
                         Widget::Stepper => "stepper",
                         Widget::Checkbox => "checkbox",
+                        Widget::FontSelect => "fontselect",
                         Widget::Text => "text",
                         Widget::ReadOnly => "readonly",
                         Widget::KeyTable => "keytable",
