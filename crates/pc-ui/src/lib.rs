@@ -70,6 +70,8 @@ mod theme;
 use commands::{OpenOptions, ScopeRegistry, ShowPrompt, ToggleLanguage, ToggleTheme};
 pub use commands::CommandTable;
 pub use option_view::Widget;
+// 导出给集成测试：键盘事件在自动化环境里合成不出来，逐键逻辑必须能脱离界面验证。
+pub use options_window::{edit_key, EditAction};
 pub use i18n::I18n;
 pub use metrics::{Density, Metrics};
 pub use theme::Theme;

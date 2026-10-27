@@ -26,6 +26,44 @@ use crate::i18n::I18n;
 use crate::option_view::{self, Widget, PAGES};
 use crate::{Metrics, Shell, Theme};
 
+/// 编辑一格文本时，一个按键该干什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditAction {
+    /// 回车：提交这一格。
+    Commit,
+    /// Esc：放弃这一格。
+    Cancel,
+    /// 草稿变了（打字 / 退格）。
+    Changed,
+    /// 不关心（修饰键、功能键）。
+    Ignored,
+}
+
+/// 处理编辑态下的一个按键。
+///
+/// **抽成纯函数是为了能测**：键盘事件在自动化环境里合成不出来，
+/// 但"按了这些键之后草稿该是什么"完全可以用单测钉死。
+/// "事件到不到得了"由 gpui 负责——它与 Esc/Enter 走同一条路径，那两条已经验过。
+pub fn edit_key(buf: &mut String, key: &str, key_char: Option<&str>) -> EditAction {
+    match key {
+        "enter" => EditAction::Commit,
+        "escape" => EditAction::Cancel,
+        "backspace" => {
+            buf.pop();
+            EditAction::Changed
+        }
+        _ => match key_char {
+            // `key_char` 是"真能打出来的字符"（考虑 Shift 与键盘布局），
+            // `key` 只是键帽上印的字。取前者才不会把 Shift+S 记成 "shift-s"。
+            Some(c) if !c.is_empty() && !c.chars().any(|ch| ch.is_control()) => {
+                buf.push_str(c);
+                EditAction::Changed
+            }
+            _ => EditAction::Ignored,
+        },
+    }
+}
+
 /// 选项窗口的视图。
 pub struct OptionsWindow {
     /// 工作副本：改动先落这里，点「应用」才回到主窗口。
@@ -38,6 +76,10 @@ pub struct OptionsWindow {
     notice: Option<&'static str>,
     /// 哪个下拉展开着。
     open_select: Option<&'static str>,
+    /// 正在编辑哪个文本项（`None` = 没在编辑）。
+    editing: Option<&'static str>,
+    /// 编辑中的草稿。**不直接改配置**：回车才提交，Esc 丢弃。
+    edit_buf: String,
     i18n: I18n,
     /// 主窗口：点「应用」把新配置交回去。
     ///
@@ -60,6 +102,8 @@ impl OptionsWindow {
             page: 0,
             notice: None,
             open_select: None,
+            editing: None,
+            edit_buf: String::new(),
             i18n: I18n::new(lang),
             shell,
             focus_handle,
@@ -422,6 +466,98 @@ impl OptionsWindow {
             .into_any()
     }
 
+    /// 文本项：平时是一行值（可点），点了变成输入框。
+    ///
+    /// 只用键盘的 ASCII 输入：字体名与路径都是英文。中文要等 IME 组字（M6），
+    /// 那时把这里换成真正的输入控件即可，呈现表不用动。
+    fn text_row(
+        &self,
+        cx: &mut Context<Self>,
+        key: &'static str,
+        label: String,
+        theme: Theme,
+        metrics: Metrics,
+        small: f32,
+    ) -> AnyElement {
+        let value = self.value(key);
+        let editing = self.editing == Some(key);
+
+        let start = cx.listener(
+            move |this: &mut OptionsWindow,
+                  _ev: &MouseDownEvent,
+                  _w: &mut Window,
+                  cx: &mut Context<OptionsWindow>| {
+                // 切换到这一项：把当前值灌进草稿，别让上一次的半截字串留着。
+                this.editing = Some(key);
+                this.edit_buf = this.value(key);
+                this.open_select = None;
+                cx.notify();
+            },
+        );
+
+        let right = if editing {
+            // 编辑态：框 + 草稿 + 光标。光标用一个竖线字符，M1 不做闪烁。
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .px_2()
+                .py_1()
+                .min_w(px(180.0))
+                .rounded_md()
+                .bg(rgb(theme.color(Role::Surface)))
+                .border_1()
+                .border_color(rgb(theme.color(Role::Accent)))
+                .text_size(px(small))
+                .text_color(rgb(theme.color(Role::TextPrimary)))
+                .child(self.edit_buf.clone())
+                .child(
+                    div()
+                        .text_color(rgb(theme.color(Role::Accent)))
+                        .child("|"),
+                )
+        } else {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(theme.color(Role::SurfaceAlt)))
+                .border_1()
+                .border_color(rgb(theme.color(Role::Border)))
+                .text_size(px(small))
+                .child(
+                    div()
+                        .text_color(rgb(theme.color(Role::TextPrimary)))
+                        .child(if value.is_empty() {
+                            "—".to_string()
+                        } else {
+                            value
+                        }),
+                )
+                .on_mouse_down(MouseButton::Left, start)
+        };
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(metrics.gap.value()))
+            .child(
+                div()
+                    .text_size(px(small))
+                    .text_color(rgb(theme.color(Role::TextPrimary)))
+                    .child(label),
+            )
+            .child(right)
+            .into_any()
+    }
+
     fn readonly_row(
         &self,
         key: &'static str,
@@ -575,6 +711,8 @@ impl Render for OptionsWindow {
                 Widget::Select => self.select_row(cx, v.key, label, theme, metrics, small),
                 Widget::Stepper => self.stepper_row(cx, v.key, label, theme, metrics, small),
                 Widget::Checkbox => self.checkbox_row(cx, v.key, label, theme, metrics, small),
+                Widget::Text => self.text_row(cx, v.key, label, theme, metrics, small),
+                Widget::Text => self.text_row(cx, v.key, label, theme, metrics, small),
                 Widget::ReadOnly => self.readonly_row(v.key, label, theme, metrics, small),
                 Widget::KeyTable => self.key_table(theme, metrics, small),
                 // 按钮组 M6 才接（导入导出要文件对话框），先按待实现显示。
@@ -656,6 +794,29 @@ impl Render for OptionsWindow {
                  ev: &KeyDownEvent,
                  w: &mut Window,
                  cx: &mut Context<OptionsWindow>| {
+                    // 编辑态优先：这时 Enter 是「提交这一格」，不是「应用全部」，
+                    // Esc 是「放弃这一格」，不是「关窗」——不分开处理会很难用。
+                    if let Some(key) = this.editing {
+                        // 逐键逻辑抽在 `edit_key` 里：纯函数，能单测。
+                        // 键盘事件在自动化环境里合成不出来，所以那部分必须能脱离界面验证。
+                        let action = edit_key(
+                            &mut this.edit_buf,
+                            &ev.keystroke.key,
+                            ev.keystroke.key_char.as_deref(),
+                        );
+                        match action {
+                            EditAction::Commit => {
+                                let draft = this.edit_buf.clone();
+                                this.set_value(key, &draft);
+                                this.editing = None;
+                            }
+                            EditAction::Cancel => this.editing = None,
+                            EditAction::Changed | EditAction::Ignored => {}
+                        }
+                        cx.notify();
+                        return;
+                    }
+
                     if ev.keystroke.key == "escape" {
                         let _ = this;
                         w.remove_window();
@@ -738,6 +899,7 @@ impl DumpState for OptionsWindow {
                         Widget::Select => "select",
                         Widget::Stepper => "stepper",
                         Widget::Checkbox => "checkbox",
+                        Widget::Text => "text",
                         Widget::ReadOnly => "readonly",
                         Widget::KeyTable => "keytable",
                         Widget::Buttons => "buttons",

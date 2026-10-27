@@ -83,7 +83,12 @@ pub enum Widget {
     Stepper,
     /// 复选框。
     Checkbox,
-    /// 只读文本（M1 没有输入框）。
+    /// 文本输入框（可编辑）。
+    ///
+    /// 只收 ASCII：字体名、路径都是英文。中文要等地基补 IME 组字（M6），
+    /// 那时把这里换成真正的输入控件即可——呈现表不用改。
+    Text,
+    /// 只读文本（真的不可改，如版本号、程序维护的项）。
     ReadOnly,
     /// 键位表：一行一个命令，显示动作与当前键。
     KeyTable,
@@ -121,7 +126,7 @@ pub const VIEWS: &[OptionView] = &[
         key: "ui.font_ui_family",
         label_key: "opt.ui.font_ui_family",
         page: PAGE_APPEARANCE,
-        widget: Widget::ReadOnly,
+        widget: Widget::Text,
     },
     OptionView {
         key: "ui.font_ui_size",
@@ -133,7 +138,7 @@ pub const VIEWS: &[OptionView] = &[
         key: "ui.font_content_family",
         label_key: "opt.ui.font_content_family",
         page: PAGE_APPEARANCE,
-        widget: Widget::ReadOnly,
+        widget: Widget::Text,
     },
     OptionView {
         key: "ui.font_content_size",
@@ -184,7 +189,7 @@ pub const VIEWS: &[OptionView] = &[
         key: "log.dir",
         label_key: "opt.log.dir",
         page: PAGE_MANAGE,
-        widget: Widget::ReadOnly,
+        widget: Widget::Text,
     },
 ];
 
