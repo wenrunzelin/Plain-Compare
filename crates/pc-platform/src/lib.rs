@@ -11,14 +11,23 @@
 //! `unsafe` 必须就近写明"为什么这里安全"，不接受整块 `unsafe fn` 包一片逻辑。
 
 pub mod clipboard;
+pub mod session_log;
+pub mod shell_menu;
+pub mod console;
+pub mod disk;
 pub mod clock;
 pub mod config_io;
 pub mod crash;
 pub mod dpi;
 pub mod log;
 pub mod log_sink;
+pub mod modal;
 pub mod monitors;
 pub mod paths;
+pub mod repaint;
+pub mod picker;
+pub mod spawn;
+pub mod text_probe;
 pub mod std_fs;
 
 pub use clock::LocalTime;

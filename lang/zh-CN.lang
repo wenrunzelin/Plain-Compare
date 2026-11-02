@@ -1,0 +1,399 @@
+# Plain Compare 语言文件（初始版：zh-CN）
+# 
+# 用法：改完保存为 <程序目录>/lang/zh-CN.lang，重启程序生效。
+# 规则：
+#   - 一行一条 `键 = 值`；**等号左边不要改**，程序按它取文案；
+#   - 值里不要写 {花括号}、%s、\n 这类占位符——本项目文案不带占位符，
+#     它们不会被替换，会原样显示给用户；
+#   - 只写你要改的那几条也行：没写的键自动用内置值补；
+#   - 程序升级后，这份文件会盖住新的内置文案——升级后请重新导出一份比对。
+# 
+# ---- 以下是当前内置文案 ----
+# Plain Compare · 简体中文文案
+#
+# 格式：`键 = 值`，一行一条，`#` 开头是注释。
+#
+# ⚠ 约定：值里**不放 {占位符}**（见 `docs/CONVENTIONS.md` · 文案）。
+# 需要附带信息（路径、数量、开关状态）时，拆成两条：
+#   主句走键表（这句是完整的话，译者只需翻译它）
+#   附注单独显示（路径、数字本身不需要翻译）
+#
+# 等号后只吃掉一个空格，其余原样保留。
+
+# ---- 应用 ----
+app.title = Plain Compare
+
+# ---- 标签（后面跟值，不用标点，靠间距分隔）----
+label.language = 语言
+label.theme = 主题
+label.level = 档位
+label.font_size = 字号
+label.density = 密度
+label.row_height = 行高
+label.indent = 缩进
+label.gap = 间距
+label.gutter = 行号槽
+label.session = 会话
+label.module = 模块
+
+# ---- 根视图 ----
+root.empty = 还没有会话。打开两个目录或两个文件开始比较。
+
+# ---- 命令 ----
+task.state.idle = 空闲
+task.state.running = 进行中
+task.state.cancelled = 已取消
+task.state.finished = 已完成
+task.start = 跑压力任务（十万次）
+task.cancel = 取消
+task.label = 任务
+
+cmd.title = 命令
+cmd.hint = 点一下执行，也可以按快捷键。键位可以在 config.toml 的 [keymap] 段里改。
+cmd.toggle_theme = 切换主题
+cmd.toggle_language = 切换语言
+cmd.show_prompt = 打开一个提示框
+prompt.ok = 确定
+prompt.cancel = 取消
+prompt.yes = 是
+prompt.no = 否
+prompt.demo.title = 这是提示基座
+prompt.demo.body = 消息、确认、输入三种提示共用一个入口。这里演示的是确认。
+icons.title = 图标（占位）
+drop.hint = 把文件拖到窗口里
+drop.label = 拖放
+log.alt = 日志文件被占用，新记录已写到备用文件。
+log.failed = 日志暂时写不进去。
+
+# ---- 错误 ----
+err.config_parse = 配置文件无法解析，已改用默认设置。
+err.config_write = 配置文件写入失败。
+err.state_corrupt = 状态文件损坏，已备份并重建。
+err.config_out_of_range = 有配置项超出允许范围，已自动纠正。
+err.state_out_of_range = 有界面现场项超出允许范围，已自动纠正。
+err.state_write = 界面现场保存失败，下次启动会回到更早的位置与大小。
+err.lang_missing = 语言包缺失，已退回内置文案。
+err.path_unreadable = 路径无法访问。
+
+# ---- 附注的标签（附注值本身不翻译）----
+detail.path = 文件
+detail.key = 配置项
+
+# ---- 主菜单 ----
+menu.session = 会话
+menu.view = 视图
+menu.operate = 操作
+menu.file = 文件
+menu.edit = 编辑
+menu.search = 搜索
+menu.not_wired = 这一组还没接上（随比较页一起做）
+menu.tool = 工具
+menu.help = 帮助
+menu.options = 选项…
+
+# ---- 选项界面 ----
+opt.title = 选项
+opt.hint = 改完点「应用」立刻生效，并写回 config.toml。
+opt.log.dir_default = 默认：程序目录下的 Logs（现在用的是这个）
+opt.log.dir_bad = 这个位置写不进去，换个目录
+opt.note.log_keep = 每次启动按文件名里的日期清理，只删本程序写的 app-*.log 与 crash-*.txt；目录里别的文件不动。
+opt.reset_page = 恢复本页默认值
+opt.reset_all = 恢复所有选项默认值
+opt.reset_done = 已恢复默认值（还没保存，点「应用」生效）
+opt.keys.click = 点键位可以改；改完点「应用」生效。
+opt.keys.press = 按新键…（Esc 取消）
+opt.keys.conflict = 冲突
+opt.keys.conflict_note = 同一组键给了多条命令：按下去只有一条生效，红色那几行就是。
+opt.keys.taken = 这个键已经给别的命令了（见红色那行）
+opt.keys.bad = 这个键不能用
+opt.keys.custom = 自定义
+opt.keys.builtin = 内置
+
+opt.apply = 应用
+opt.revert = 撤销改动
+opt.close = 关闭
+opt.changed = 已应用到配置文件。
+opt.unchanged = 没有改动。
+opt.illegal = 这个值不被接受，已恢复原值。
+
+opt.group.appearance = 外观
+opt.group.language = 语言
+opt.group.compare = 比较
+opt.group.window = 窗口
+opt.group.log = 日志
+
+opt.ui.theme = 界面主题
+opt.ui.font_ui_size = 界面字号
+opt.ui.font_content_family = 内容字体
+opt.ui.density = 界面疏密
+opt.ui.language = 界面语言
+opt.ui.recent_mode = 最近会话
+opt.diff.level = 比较级别
+opt.diff.crc_sample_mb = CRC32 采样阈值（MB）
+opt.refresh.off = 关闭
+opt.refresh.60 = 1 分钟
+opt.refresh.120 = 2 分钟
+opt.refresh.300 = 5 分钟
+opt.refresh.600 = 10 分钟
+opt.level.1 = 一档
+opt.level.2 = 二档
+opt.level.3 = 三档
+opt.diff.tolerance_sec = 时间容差（秒）
+opt.diff.case_sensitive_sort = 排序区分大小写（配对不受影响）
+opt.diff.auto_refresh_sec = 定时重新比较
+opt.diff.auto_refresh_level = 定时重新比较级别
+opt.diff.exclude_system_files = 排除系统文件
+opt.diff.exclude_system_folders = 排除系统文件夹
+opt.note.tolerance_sec = 两边文件时间差在容差内视为相同；0 = 严格按秒比（复制/同步常带 1~2 秒误差）
+opt.note.auto_refresh_level = 只列出不高于「比较级别」的档位；想选更高的，先提高比较级别。
+opt.note.crc_sample_mb = 文件大小超过这个值后不再整份比，改为抽样比较。
+opt.window.width = 默认窗口宽
+opt.window.height = 默认窗口高
+opt.window.maximized = 启动时最大化
+opt.log.keep_days = 日志保留天数
+opt.log.dir = 日志目录
+opt.format = 配置版本
+opt.log.sources = 日志来源
+
+opt.theme.light = 浅色
+opt.theme.dark = 深色
+opt.density.compact = 紧凑
+opt.density.normal = 标准
+opt.density.comfortable = 宽松
+opt.recent.count = 最多显示 5 个
+opt.recent.days = 只看今天和昨天
+opt.m6_only = 暂不可改
+cmd.open_options = 选项…
+
+# ---- 选项窗口的八页（选项配置规划 §20.1）----
+page.common = 常用
+page.appearance = 外观
+page.session = 会话
+page.text.title = 文本比较默认设置
+page.text.note = 新建文本会话从这里取默认值；已有会话在会话编辑窗里改。文本类型是全局的。
+opt.text.encoding = 编码
+opt.text.huge = 超大文件阈值（MB）
+opt.text.align = 对齐方式
+opt.text.inline = 行内差异
+opt.text.ignore_ws = 忽略空白
+opt.text.ignore_case = 忽略大小写
+opt.text.ignore_eol = 忽略行尾符
+opt.text.exts = 可比较的文本类型
+opt.enc.auto = 自动检测
+opt.enc.utf8 = UTF-8
+opt.enc.utf16 = UTF-16
+opt.enc.ansi = ANSI（系统默认）
+opt.align.diff = 最小编辑脚本（推荐）
+opt.align.strict = 位置对齐（第 N 行对第 N 行）
+opt.inline.token = token 级（推荐）
+opt.inline.char = 字符级
+opt.inline.off = 不做行内高亮
+opt.note.text_huge = 超过即只读，分块载入；上限 20 MB
+opt.note.text_ignore = 三项默认全关：它们会改变"有没有差异"的结论，需要时才打开
+opt.note.text_exts = 一行一个（分号、逗号、空格也认）；不区分大小写；没写点的会自动补；留空 = 用内置默认表
+page.folder = 文件夹比较
+page.folder.title = 文件夹比较默认设置
+page.folder.note = 新建会话从这里取默认值；已有会话各有自己的设置，在会话编辑窗里改。
+page.text = 文本比较
+page.keys = 快捷键
+page.shell = 系统右键菜单
+page.shell.title = 系统右键菜单
+page.shell.note = 注册后，在资源管理器里右键文件或文件夹就能直接比较：第一项把它设为「比较左侧」；之后在另一个同类的对象上右键，才会出现第二项——左侧是文件时是「与"xxx"精确比较」，左侧是文件夹时是「与"xxx"比较」（文件对文件夹不会出现）。只写当前用户，不需要管理员权限。
+opt.shell.state_on = 已注册：右键菜单里会显示「设为 Plain Compare 比较左侧」（指向当前这个程序）
+opt.shell.state_off = 未注册（或注册的是别的路径上的旧程序）
+opt.shell.left_text = 设为 Plain Compare 比较左侧
+opt.shell.with_prefix = 与"
+opt.shell.with_suffix_file = "精确比较
+opt.shell.with_suffix_dir = "比较
+opt.shell.left_state = 已选的左侧：
+opt.shell.register = 注册
+opt.shell.unregister = 注销
+opt.shell.done_on = 已注册
+opt.shell.done_off = 已注销
+opt.shell.failed = 操作失败（详见日志）
+log.panel.title = 日志
+log.panel.empty = 还没有操作记录
+log.diag.line = 诊断用日志行
+log.arch.session = 会话
+log.arch.kind = 类型
+log.arch.kind.folder = 文件夹比较
+log.arch.kind.text = 文本比较
+log.arch.left = 左侧
+log.arch.right = 右侧
+log.arch.closed = 关闭时间
+log.op.created = 新建会话
+log.op.opened = 打开会话
+log.op.saved = 保存到用户保存
+log.op.closed = 关闭会话
+page.manage = 配置管理
+page.about = 关于
+
+# ---- 补齐的字体项（规划 20.3：字体按控件类型分）----
+opt.ui.font_ui_family = 界面字体
+opt.ui.font_content_size = 内容字号
+opt.ui.font_unified = 界面与内容共用一套字体
+opt.keys.table = 键位
+
+# ---- 还没做的项：写明缺什么、等哪一版 ----
+opt.pending.m2 = 等 M2 有真实页面后再定
+opt.pending.m6 = 计划在 M6 实现
+opt.pending.done = 已可用
+opt.pending.context_menu = 系统右键菜单注册
+opt.pending.date_format = 日期时间格式
+opt.pending.file_ops = 文件操作（删除方式、复制前备份、覆盖确认）
+opt.pending.session_list = 会话列表（手动保存 / 自动保存两组）
+opt.pending.session_spec = 会话规范（名称、左右路径、描述）
+opt.pending.session_compare = 当前会话的比较项
+opt.pending.session_filter = 当前会话的过滤项
+opt.pending.tab_width = TAB 宽度与分段间距
+opt.pending.rebind = 改键（当前键位只读显示）
+opt.pending.import = 从 JSON 导入配置
+opt.pending.export = 导出配置到 JSON
+opt.pending.reset_all = 恢复全部默认
+opt.pending.version = 版本 0.1.0
+opt.pending.license = 许可与第三方声明
+opt.pending.links = 帮助 / 主页 / 反馈
+
+# ---- M2 主界面与自检页 ----
+cmd.open_self_test = 地基自检页
+cmd.back_home = 返回主界面
+home.current = 当前会话
+home.left = 左
+home.right = 右
+home.open = 打开
+home.edit = 编辑
+home.drag_hint = 将文件夹或文件拖放到会话图标上
+home.drag_hint2 = 或点击一个会话图标开始：
+home.folder_compare = 文件夹比较
+home.text_compare = 文本比较
+home.back = 返回主界面
+
+# ---- S15b 主菜单：会话 / 视图 / 工具 / 帮助 ----
+cmd.new_folder_compare = 新建文件夹比较
+cmd.new_text_compare = 新建文本比较
+cmd.open_session = 打开会话…
+cmd.save_session = 保存会话
+cmd.close_session = 关闭会话
+cmd.quit_app = 退出
+cmd.toggle_session_tree = 会话树
+cmd.toggle_log_panel = 日志面板
+cmd.register_shell_menu = 系统右键菜单…
+cmd.about = 关于 Plain Compare
+cmd.help_docs = 使用说明
+prompt.planned.title = 还没接上
+prompt.planned.body = 这个功能规划里已经有了，实现还在后面几档。先让它出现在菜单里，是为了让你知道它会有。
+about.title = 关于
+about.body = 文件夹比较工具。界面与文件操作的地基已经打好，比较功能正在分档接入。
+
+prompt.config_failed.title = 改配置失败
+prompt.config_failed.body = 这一项没能写进配置，界面保持原样。原因见附注。
+
+# ---- S16a 会话树 ----
+tree.title = 会话
+tree.new = 新建
+tree.saved = 用户保存
+tree.auto = 自动保存
+tree.today = 今天
+tree.yesterday = 昨天
+tree.days_ago = 天前
+tree.older = 超过 6 天前
+tree.delete = 删除
+tree.to_saved = 保存到「用户保存」
+cmp.title.folder = 文件夹比较
+cmp.title.text = 文本比较
+cmp.no_path = 未选择
+cmp.hint.folder = 把两个文件夹拖到窗口里
+cmp.hint.text = 把两个文件拖到窗口里
+cmp.problem.missing = 这个路径不存在
+cmp.problem.want_dir = 这里要一个文件夹
+cmp.problem.not_text = 这个文件看着不像文本
+cmp.problem.want_file = 这里要一个文件
+cmp.ready = 两侧就绪
+cmp.browse = 浏览…
+cmp.edit.hint = 先选好两侧，再点打开
+cmp.cancel = 取消
+tab.close = 关闭
+tab.close_others = 关闭其它
+tab.close_left = 关闭左侧
+tab.close_right = 关闭右侧
+tab.close_all = 关闭全部
+drop.mismatch.title = 一次只能比同类
+drop.mismatch.body = 拖进来的一个是文件夹、一个是文件。请拖两个文件夹，或两个文件。
+status.ready = 就绪
+status.sessions = 会话
+menu.language = Language
+home.none = 未选择会话
+home.recent = 最近会话
+cmp.save = 保存
+cmp.save_open = 保存并打开
+cmp.swap = 交换左右
+cmp.page.spec = 规范
+cmp.page.compare = 比较
+cmp.page.filter = 过滤
+cmp.rule.name = 会话名称
+cmp.rule.description = 描述
+cmp.rule.level = 比较级别
+cmp.rule.level.1 = 一档：快速扫描（时间 + 大小）
+cmp.rule.level.2 = 二档：快速校验（再比 CRC32）
+cmp.rule.level.3 = 三档：加强校验（再比 MD5）
+cmp.rule.level.short.1 = 一档
+cmp.rule.level.short.2 = 二档
+cmp.rule.level.short.3 = 三档
+cmp.rule.tolerance = 时间容差（秒）
+cmp.rule.crc = CRC32 采样阈值（MB）
+cmp.rule.case_sort = 排序区分大小写（配对不受影响）
+cmp.rule.refresh = 定时重新比较
+cmp.rule.refresh.off = 关闭
+cmp.rule.refresh.60 = 1 分钟
+cmp.rule.refresh.120 = 2 分钟
+cmp.rule.refresh.300 = 5 分钟
+cmp.rule.refresh.600 = 10 分钟
+cmp.rule.refresh.level = 定时重新比较级别
+cmp.rule.include_files = 包含文件
+cmp.rule.exclude_files = 排除文件
+cmp.rule.include_folders = 包含文件夹
+cmp.rule.exclude_folders = 排除文件夹
+cmp.rule.sys_files = 排除系统文件（desktop.ini、Thumbs.db 等）
+cmp.rule.sys_folders = 排除系统文件夹（$RECYCLE.BIN、.git 等）
+cmp.rule.entries_empty = 空 = 不过滤
+cmp.rule.add_entry = 添加
+cmp.rule.add_name = 添加文件名
+cmp.rule.add_path = 添加路径
+cmp.rule.pattern_hint = 分号分隔，支持 * 和 ?；带路径的条目按整条路径匹配，否则按名字；留空 = 不过滤
+cmp.rule.refresh_hint = 档位不高于比较级别；定时关闭时不起作用
+cmp.err.paths = 两侧路径都得是能打开的（不能一空、不能一个文件一个目录、不能指同一个）
+cmp.text.encoding = 编码
+cmp.text.enc.auto = 自动检测
+cmp.text.enc.utf8 = UTF-8
+cmp.text.enc.utf16 = UTF-16
+cmp.text.enc.ansi = ANSI（系统默认）
+cmp.text.huge = 超大文件阈值（MB）
+cmp.text.huge.hint = 超过即只读，分块载入；上限
+cmp.text.align = 对齐方式
+cmp.text.align.diff = 最小编辑脚本（推荐）
+cmp.text.align.strict = 位置对齐（第 N 行对第 N 行）
+cmp.text.inline = 行内差异
+cmp.text.inline.token = token 级（推荐）
+cmp.text.inline.char = 字符级
+cmp.text.inline.off = 不做行内高亮
+cmp.text.ignore = 忽略
+cmp.text.ignore.ws = 忽略空白
+cmp.text.ignore.case = 忽略大小写
+cmp.text.ignore.eol = 忽略行尾符
+cmp.text.ignore.hint = 三项默认全关：它们会改变"有没有差异"的结论，需要时才打开。
+cmp.err.number = 这个数值不合法，已保留原值
+cmp.err.name = 请先填写会话名称
+cmp.err.left = 请先填写左侧路径
+cmp.err.right = 请先填写右侧路径
+cmd.save_as_session = 另存为…
+cmd.edit_session = 编辑会话…
+cmd.close_all_sessions = 关闭所有会话
+prompt.no_target.title = 没有可操作的会话
+prompt.no_target.body = 先在会话树上选中一条会话，或先打开一个比较标签。
+menu.no_sessions = 还没有保存过的会话
+status.no_selection = 未选择
+status.available = 可用
+opt.log.session_keep_days = 会话日志最长保留天数
+opt.log.session_keep_count = 会话日志最多保留条数
+opt.note.session_keep_days = 0 = 不按天数清理；条数未达上限时，超过多少天都不清理
+opt.note.session_keep_count = 0 = 不限条数；达到上限后先裁最旧的，再按天数清理

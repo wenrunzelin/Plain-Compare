@@ -82,6 +82,11 @@ pub struct Metrics {
     /// 固定列宽而不是让文字自然排开：两列要能对齐，且宽度得能被用户改
     /// （存在 `state.json` 的 `views.command_list.columns.name` 里）。
     pub cmd_name_width: LogicalPx,
+    /// 会话树面板宽度。
+    ///
+    /// 它是**用户可改的现场**（以后能拖），所以默认值来自度量、实际值归 `state.json`。
+    /// 放这里而不是页面里写个 px 字面量：字号一放大，这个宽度也得跟着够放。
+    pub tree_width: LogicalPx,
 }
 
 impl Metrics {
@@ -113,6 +118,9 @@ impl Metrics {
             // 12 倍 Small 装得下"切换主题"和 "Toggle language"，
             // 又不至于把键位列推得太远。接文本测量后校准（本文件是唯一改点）。
             cmd_name_width: LogicalPx::new((theme.font_size(FontRole::Small) * 12.0).round()),
+            // 12 倍 Small：装得下"新建文件夹比较"这种 7 字标签，
+            // 又不超过主窗默认宽（1000）的四分之一——再宽就把内容区压得没法看。
+            tree_width: LogicalPx::new((theme.font_size(FontRole::Small) * 12.0 * sp).round()),
         }
     }
 
@@ -127,6 +135,7 @@ impl Metrics {
             ("gutter_width", self.gutter_width.value()),
             ("status_width", self.status_width.value()),
             ("cmd_name_width", self.cmd_name_width.value()),
+            ("tree_width", self.tree_width.value()),
         ]
     }
 }
@@ -136,7 +145,8 @@ mod tests {
     use super::*;
 
     fn theme_with_body(size: f32) -> Theme {
-        Theme::light().with_body_size(size)
+        // 只改正文：这一组测的是"度量跟哪个角色走"，不是"界面字号怎么缩放"。
+        Theme::light().with_font_size(FontRole::Body, size)
     }
 
     #[test]

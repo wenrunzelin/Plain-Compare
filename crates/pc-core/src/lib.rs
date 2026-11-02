@@ -19,37 +19,48 @@ pub mod config_service;
 pub mod dragdrop;
 pub mod dump;
 pub mod error;
+pub mod filter;
+pub mod handoff;
 pub mod icon;
 pub mod integration;
 pub mod intent;
 pub mod lang;
+pub mod log_archive;
 pub mod log_reg;
+pub mod oplog;
+pub mod option_spec;
 pub mod prompt;
 pub mod session;
-pub mod option_spec;
+pub mod session_rules;
+pub mod session_store;
+pub mod text_rules;
 pub mod state;
 pub mod theme;
 pub mod units;
 
 pub use a11y::{AccessNode, AccessRole, AccessState, AccessTree};
-pub use cancel::{CancelToken, TaskOutcome, TaskStatus, DEFAULT_BATCH};
+pub use cancel::{CancelToken, DEFAULT_BATCH, TaskOutcome, TaskStatus};
 pub use command::{BindingError, CommandId, ModuleKind, SessionId};
 pub use config::{ConfigError, ParsedConfig, Settings};
 pub use config_service::{ConfigNote, ConfigService};
 pub use dragdrop::{DropRecord, DropTargetSpec, DropTargets, PayloadKind};
 pub use dump::DumpState;
 pub use error::{DiagEvent, ErrCode, Level};
+pub use filter::{should_include, EntryFacts};
+pub use handoff::Handoff;
 pub use icon::{Icon, IconScale};
 pub use integration::{ClipFormat, ClipboardSnapshot, FileSystem};
-pub use intent::{Args, Intent, INTENTS};
+pub use intent::{Args, INTENTS, Intent};
 pub use lang::{LangPack, LoadReport};
 pub use log_reg::{
-    Actor, EmitOutcome, LogCounters, LogEvent, LogPort, LogRegistry, LogSource,
-    RegistrationView,
+    Actor, EmitOutcome, LogCounters, LogEvent, LogPort, LogRegistry, LogSource, RegistrationView,
 };
+pub use option_spec::{OptionSpec, ValueKind};
 pub use prompt::{PromptButton, PromptKind, PromptRequest, PromptResult};
 pub use session::{SessionChange, SessionTable};
-pub use option_spec::{OptionSpec, ValueKind};
+pub use session_rules::{SessionRules, AUTO_REFRESH_CHOICES};
+pub use session_store::{SessionKind, SessionRecord, SessionStore};
+pub use text_rules::{Encoding, Inline, TextAlign, TextRules};
 pub use state::{Rect, StateDoc, StateRepair, ViewState, WindowState};
 pub use theme::{FontRole, Role};
 pub use units::{LogicalPx, PhysicalPx, ScaleFactor};

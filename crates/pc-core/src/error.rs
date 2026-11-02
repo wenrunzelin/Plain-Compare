@@ -187,7 +187,9 @@ mod tests {
 
     #[test]
     fn display_carries_code_and_args_but_no_sentence() {
-        let e = ErrCode::LangMissing { tag: "en-US".into() };
+        let e = ErrCode::LangMissing {
+            tag: "en-US".into(),
+        };
         assert_eq!(e.to_string(), "PC-E101 tag=en-US");
     }
 
@@ -201,8 +203,11 @@ mod tests {
 
     #[test]
     fn diag_line_is_single_line() {
-        let ev = DiagEvent::new(Level::Error, "open failed errno=2")
-            .with_code(ErrCode::PathUnreadable { path: "D:/x".into() });
+        let ev = DiagEvent::new(Level::Error, "open failed errno=2").with_code(
+            ErrCode::PathUnreadable {
+                path: "D:/x".into(),
+            },
+        );
         let line = ev.to_line();
         assert_eq!(line, "[ERROR] PC-E201 path=D:/x open failed errno=2");
         assert!(!line.contains('\n'));
@@ -213,6 +218,9 @@ mod tests {
         // TOML 的解析错误天然是多行的；不压平的话日志一条会散成四行，
         // 按行 grep 就再也找不到那条带错误码的记录。
         let ev = DiagEvent::new(Level::Error, "invalid string\nexpected `\"`\r\n), parked");
-        assert_eq!(ev.to_line(), "[ERROR] invalid string | expected `\"` | ), parked");
+        assert_eq!(
+            ev.to_line(),
+            "[ERROR] invalid string | expected `\"` | ), parked"
+        );
     }
 }

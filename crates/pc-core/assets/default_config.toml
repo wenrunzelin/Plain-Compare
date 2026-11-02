@@ -23,12 +23,44 @@ font_content_size = 14.0
 font_unified = false
 # 界面密度：compact / normal / comfortable。只调疏密，不改字号。
 density = "normal"
+# 主页右下「最近会话」按什么选：count = 最多 5 个 / days = 只看今天和昨天。
+# 二选一，不是两个都限——两个都限会出现"昨天刚比过、名单里却没有"。
+recent_mode = "count"
 
 [diff]
 # 比较档位：1 快速扫描（时间+大小）/ 2 快速校验（+CRC32）/ 3 加强校验（+MD5）
 level = 1
 # 大文件采样阈值（MB）：文件达到这个大小，二/三档降级为抽样校验
 crc_sample_mb = 100
+# 时间容差（秒）：两边文件时间差在这个范围内视为相同。0 = 严格按秒比。
+tolerance_sec = 2
+# 排序区分大小写（只影响列表排序，不影响配对）
+case_sensitive_sort = false
+# 定时重新比较的间隔（秒）：0 = 关闭；可选 60 / 120 / 300 / 600
+auto_refresh_sec = 0
+# 定时重新比较用哪一档（1/2/3）。高于上面的比较级别会按比较级别算。
+auto_refresh_level = 1
+# 新建会话默认排除系统文件（desktop.ini、Thumbs.db 等）
+exclude_system_files = true
+# 新建会话默认排除系统文件夹（$RECYCLE.BIN、.git 等）
+exclude_system_folders = true
+
+[text]
+# 编码：auto / utf8 / utf16 / ansi。auto = 按 BOM 与严格 UTF-8 嗅探。
+encoding = "auto"
+# 超大文件阈值（MB）：1..20。超过即只读、分块载入；20 是硬线，写更大也只按 20 算。
+huge_file_mb = 5
+# 对齐方式：diff（最小编辑脚本）/ strict（位置对齐，第 N 行对第 N 行）。
+align = "diff"
+# 行内差异粒度：token（对中文友好）/ char / off（只标整行）。
+inline = "token"
+# 三项忽略默认全关。它们会改变"有没有差异"的结论，需要时才开。
+ignore_whitespace = false
+ignore_case = false
+ignore_eol = false
+# 可比较的文本类型：分号分隔（换行、逗号、空格也认），不区分大小写，带点的会自动补。
+# 留空 = 用内置默认表（.txt/.html/... 共 33 项）。
+exts = ".txt;.log;.md;.ini;.cfg;.conf;.json;.xml;.html;.htm;.css;.js;.ts;.pas;.c;.h;.cpp;.hpp;.cs;.java;.py;.sh;.bat;.ps1;.sql;.csv;.yaml;.yml;.toml;.properties;.reg;.diff;.patch"
 
 [window]
 # 首次启动的窗口尺寸。之后的尺寸记在 state.json 里，不覆盖这里。
@@ -37,10 +69,17 @@ height = 560
 maximized = false
 
 [log]
-# 运行日志留存天数
-keep_days = 7
-# 日志目录。留空表示用 exe 旁边的 Logs；
-# 填绝对路径可以让日志落到别处（注意：换机器后绝对路径会失效）。
+# 运行日志留存天数（按文件名里的日期清，只删本程序自己写的 app-*.log / crash-*.txt）
+keep_days = 30
+# 会话日志最长保留天数（0 = 不按天数清）。
+# 两个维度合起来才是一条规则：条数没到上限时，无论多少天都不清理；
+# 到了上限先裁最旧的，再按天数清。天数设成 0 就只剩条数这一条线。
+session_keep_days = 30
+# 会话日志最多保留条数（0 = 不限条数）。
+# 上限到了之后从最旧的开始裁，裁到上限以内为止。
+session_keep_count = 2000
+# 日志目录。留空表示用 exe 旁边的 Logs；界面上用「浏览…」选，不让人手打
+# （手打的路径要额外验证，还容易差一个字符）。换机器后绝对路径会失效。
 dir = ""
 
 [log.sources]

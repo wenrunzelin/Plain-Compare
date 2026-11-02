@@ -35,6 +35,8 @@ pub struct Settings {
     pub format: u32,
     pub ui: UiSettings,
     pub diff: DiffSettings,
+    /// 文本比较的全局默认（选项窗「文本比较」页）。新建文本会话从这里快照。
+    pub text: TextSettings,
     pub window: WindowSettings,
     pub log: LogSettings,
     /// 键位覆盖：命令键 -> 键位字符串。空表 = 全部用内置默认。
@@ -65,6 +67,11 @@ pub struct UiSettings {
     pub font_unified: bool,
     /// 界面密度：compact / normal / comfortable。只影响疏密，不改字号。
     pub density: String,
+    /// 主页「最近会话」按什么选：`count` = 最多 5 个 / `days` = 只看今天和昨天。
+    ///
+    /// 二选一而不是两个都限：两者叠起来会出现"明明昨天刚比过，名单里却没有"
+    /// （昨天条数超过了 5 条），用户读不出规律。
+    pub recent_mode: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -74,6 +81,19 @@ pub struct DiffSettings {
     pub level: u8,
     /// 大文件采样阈值（MB）。达到即降级为采样。
     pub crc_sample_mb: u32,
+    /// 时间容差（秒）。文件时间差在这个范围内视为相同——复制/同步会带 1~2 秒误差，
+    /// 写 0 会把"刚拷过来的同一份文件"全判成不同。
+    pub tolerance_sec: u32,
+    /// 排序区分大小写（只影响列表排序，不影响配对）。
+    pub case_sensitive_sort: bool,
+    /// 定时重新比较的间隔（秒），0 = 关闭。只允许 0/60/120/300/600。
+    pub auto_refresh_sec: u32,
+    /// 定时重新比较用哪一档，不得高于 `level`。
+    pub auto_refresh_level: u8,
+    /// 新建会话默认排除系统文件（desktop.ini / Thumbs.db 等）。
+    pub exclude_system_files: bool,
+    /// 新建会话默认排除系统文件夹（$RECYCLE.BIN / .git 等）。
+    pub exclude_system_folders: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -89,6 +109,13 @@ pub struct WindowSettings {
 pub struct LogSettings {
     /// 运行日志留存天数。
     pub keep_days: u32,
+    /// **会话日志**最长保留天数（0 = 不按天数清）。
+    ///
+    /// 与上面 `keep_days` 分开：那是程序自己的诊断日志，这是"每条会话的日志留多久"。
+    /// 归在同一段是结构上的选择——配置结构只有一层，护栏按「段.字段」逐项对账。
+    pub session_keep_days: u32,
+    /// **会话日志**最多保留条数（0 = 不按条数清）。
+    pub session_keep_count: u32,
     /// 日志目录。**空串表示"用 exe 旁的 Logs"**——存绝对路径会让换机器即失效。
     pub dir: String,
     /// 哪些来源的记录要写进日志：`模块.控件` -> 门槛级别（含 `off` 表示不记）。
@@ -109,6 +136,7 @@ impl Default for Settings {
             format: SUPPORTED_FORMAT,
             ui: UiSettings::default(),
             diff: DiffSettings::default(),
+            text: TextSettings::default(),
             window: WindowSettings::default(),
             log: LogSettings::default(),
             keymap: BTreeMap::new(),
@@ -127,6 +155,7 @@ impl Default for UiSettings {
             font_content_size: 14.0,
             font_unified: false,
             density: "normal".to_string(),
+            recent_mode: "count".to_string(),
         }
     }
 }
@@ -136,6 +165,59 @@ impl Default for DiffSettings {
         Self {
             level: 1,
             crc_sample_mb: 100,
+            // 2 秒是旧栈磨出来的值：复制/同步带来的时间差基本落在 1~2 秒内。
+            tolerance_sec: 2,
+            case_sensitive_sort: false,
+            auto_refresh_sec: 0,
+            auto_refresh_level: 1,
+            // 系统名默认排除：不勾的话每对目录都会冒出 desktop.ini/Thumbs.db 的"不同"。
+            exclude_system_files: true,
+            exclude_system_folders: true,
+        }
+    }
+}
+
+/// 文本比较的**全局默认**。
+///
+/// 与 `DiffSettings` 是两个入口、两种会话：那张页改的是新建**文件夹**会话的起点，
+/// 这张页改的是新建**文本**会话的起点。混成一张页会让用户以为"改一处两类都变"。
+///
+/// `exts`（可比较的文本类型）**不在会话里**：它是全局判定（文件夹页双击、
+/// 会话编辑窗校验都查它），所以只存在这一层。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TextSettings {
+    /// 编码：`auto` / `utf8` / `utf16` / `ansi`。
+    pub encoding: String,
+    /// 超大文件阈值（MB），1..=20（20 是硬线）。
+    pub huge_file_mb: u32,
+    /// 对齐方式：`diff`（最小编辑脚本）/ `strict`（位置对齐）。
+    pub align: String,
+    /// 行内差异粒度：`token` / `char` / `off`。
+    pub inline: String,
+    /// 忽略空白（只影响统计，不改配对）。
+    pub ignore_whitespace: bool,
+    /// 忽略大小写。
+    pub ignore_case: bool,
+    /// 忽略行尾符。
+    pub ignore_eol: bool,
+    /// 可比较的文本类型（规范形：分号分隔、小写、带点）。空 = 用内置默认表。
+    pub exts: String,
+}
+
+impl Default for TextSettings {
+    fn default() -> Self {
+        Self {
+            encoding: "auto".to_string(),
+            // 5 MB：只有真正的日志/导出文件才会撞上。
+            huge_file_mb: crate::text_rules::DEFAULT_HUGE_MB,
+            align: "diff".to_string(),
+            inline: "token".to_string(),
+            // 三项忽略出厂全关，且绝不自动打开：它们改变"有没有差异"的结论。
+            ignore_whitespace: false,
+            ignore_case: false,
+            ignore_eol: false,
+            exts: crate::text_rules::DEFAULT_TEXT_EXTS.to_string(),
         }
     }
 }
@@ -153,7 +235,9 @@ impl Default for WindowSettings {
 impl Default for LogSettings {
     fn default() -> Self {
         Self {
-            keep_days: 7,
+            keep_days: 30,
+            session_keep_days: 30,
+            session_keep_count: 2000,
             dir: String::new(),
             // 默认登记表就在这里定义**一次**：`default_config.toml` 里那份
             // 必须与它逐项一致（`parse(default_template()) == Settings::default()`
@@ -242,10 +326,51 @@ impl Settings {
         let d = Settings::default();
 
         rec.extend(clamp_u8("diff.level", &mut self.diff.level, 1, 3));
-        rec.extend(clamp_u32("diff.crc_sample_mb", &mut self.diff.crc_sample_mb, 1, 2048));
-        rec.extend(clamp_u32("window.width", &mut self.window.width, 320, 16384));
-        rec.extend(clamp_u32("window.height", &mut self.window.height, 240, 16384));
+        rec.extend(clamp_u32(
+            "diff.crc_sample_mb",
+            &mut self.diff.crc_sample_mb,
+            1,
+            2048,
+        ));
+        rec.extend(clamp_u32(
+            "window.width",
+            &mut self.window.width,
+            320,
+            16384,
+        ));
+        rec.extend(clamp_u32(
+            "window.height",
+            &mut self.window.height,
+            240,
+            16384,
+        ));
         rec.extend(clamp_u32("log.keep_days", &mut self.log.keep_days, 1, 3650));
+
+        // 跨字段的两条：手改配置文件时最容易被写坏，而界面只列合法组合，
+        // 一进去就会"显示 3、候选只有 1" —— 那看着像控件坏了。
+        //
+        // ① 定时间隔只允许那五档（与会话规则 `snap_auto_refresh_sec` 同一条，向下对齐：
+        //    写 45 秒的人要的是"差不多半分钟"，向上取到 60 会变得比他想的更频繁）。
+        let before = self.diff.auto_refresh_sec;
+        self.diff.auto_refresh_sec = crate::session_rules::snap_auto_refresh_sec(before);
+        if self.diff.auto_refresh_sec != before {
+            rec.push(ClampRecord {
+                key: "diff.auto_refresh_sec",
+                from: before.to_string(),
+                to: self.diff.auto_refresh_sec.to_string(),
+            });
+        }
+        // ② 定时重新比较级别不得高于比较级别（会话规则里叫 `clamp_auto_refresh_level`）。
+        let before = self.diff.auto_refresh_level;
+        self.diff.auto_refresh_level =
+            crate::session_rules::clamp_auto_refresh_level(before, self.diff.level);
+        if self.diff.auto_refresh_level != before {
+            rec.push(ClampRecord {
+                key: "diff.auto_refresh_level",
+                from: before.to_string(),
+                to: self.diff.auto_refresh_level.to_string(),
+            });
+        }
 
         if !self.ui.font_ui_size.is_finite() {
             rec.push(ClampRecord {
@@ -285,6 +410,38 @@ impl Settings {
                 });
                 *field = fallback.clone();
             }
+        }
+
+        // 文本比较的默认值：阈值夹到硬线内，三个枚举空就落默认，
+        // 扩展名列表过一遍规整（用户在 TOML 里怎么写都行，落盘统一成规范形）。
+        rec.extend(clamp_u32(
+            "text.huge_file_mb",
+            &mut self.text.huge_file_mb,
+            1,
+            crate::text_rules::HUGE_LIMIT_MB,
+        ));
+        for (key, field, fallback) in [
+            ("text.encoding", &mut self.text.encoding, &d.text.encoding),
+            ("text.align", &mut self.text.align, &d.text.align),
+            ("text.inline", &mut self.text.inline, &d.text.inline),
+        ] {
+            if field.trim().is_empty() {
+                rec.push(ClampRecord {
+                    key,
+                    from: String::new(),
+                    to: fallback.clone(),
+                });
+                *field = fallback.clone();
+            }
+        }
+        let before = self.text.exts.clone();
+        self.text.exts = crate::text_rules::normalize_exts(&before);
+        if self.text.exts != before {
+            rec.push(ClampRecord {
+                key: "text.exts",
+                from: before,
+                to: self.text.exts.clone(),
+            });
         }
 
         // 键位：命令名必须认识、键位必须能被 gpui 解析。
@@ -350,6 +507,17 @@ impl Settings {
             self.ui.density = d.ui.density.clone();
         }
 
+        // 最近会话的取法也只认两个已知值（同密度：没有大小顺序，退回默认而不是夹取）。
+        const RECENT_MODES: [&str; 2] = ["count", "days"];
+        if !RECENT_MODES.contains(&self.ui.recent_mode.as_str()) {
+            rec.push(ClampRecord {
+                key: "ui.recent_mode",
+                from: self.ui.recent_mode.clone(),
+                to: d.ui.recent_mode.clone(),
+            });
+            self.ui.recent_mode = d.ui.recent_mode.clone();
+        }
+
         rec
     }
 
@@ -368,14 +536,55 @@ impl Settings {
                 "ui.font_content_family",
                 self.ui.font_content_family.clone(),
             ),
-            ("ui.font_content_size", self.ui.font_content_size.to_string()),
+            (
+                "ui.font_content_size",
+                self.ui.font_content_size.to_string(),
+            ),
             ("ui.font_unified", self.ui.font_unified.to_string()),
             ("ui.density", self.ui.density.clone()),
+            ("ui.recent_mode", self.ui.recent_mode.clone()),
             ("diff.level", self.diff.level.to_string()),
             ("diff.crc_sample_mb", self.diff.crc_sample_mb.to_string()),
+            ("diff.tolerance_sec", self.diff.tolerance_sec.to_string()),
+            (
+                "diff.case_sensitive_sort",
+                self.diff.case_sensitive_sort.to_string(),
+            ),
+            ("diff.auto_refresh_sec", self.diff.auto_refresh_sec.to_string()),
+            (
+                "diff.auto_refresh_level",
+                self.diff.auto_refresh_level.to_string(),
+            ),
+            (
+                "diff.exclude_system_files",
+                self.diff.exclude_system_files.to_string(),
+            ),
+            (
+                "diff.exclude_system_folders",
+                self.diff.exclude_system_folders.to_string(),
+            ),
+            ("text.encoding", self.text.encoding.clone()),
+            ("text.huge_file_mb", self.text.huge_file_mb.to_string()),
+            ("text.align", self.text.align.clone()),
+            ("text.inline", self.text.inline.clone()),
+            (
+                "text.ignore_whitespace",
+                self.text.ignore_whitespace.to_string(),
+            ),
+            ("text.ignore_case", self.text.ignore_case.to_string()),
+            ("text.ignore_eol", self.text.ignore_eol.to_string()),
+            ("text.exts", self.text.exts.clone()),
             ("window.width", self.window.width.to_string()),
             ("window.height", self.window.height.to_string()),
             ("window.maximized", self.window.maximized.to_string()),
+            (
+                "log.session_keep_days",
+                self.log.session_keep_days.to_string(),
+            ),
+            (
+                "log.session_keep_count",
+                self.log.session_keep_count.to_string(),
+            ),
             ("log.keep_days", self.log.keep_days.to_string()),
             ("log.dir", self.log.dir.clone()),
             (
@@ -479,7 +688,41 @@ mod tests {
         // 或者反过来，它都会红。
         let parsed = parse(&default_template()).expect("默认模板必须能被自己解析");
         assert_eq!(parsed.settings, Settings::default());
-        assert!(parsed.clamps.is_empty(), "默认模板不该产生夹取：{:?}", parsed.clamps);
+        assert!(
+            parsed.clamps.is_empty(),
+            "默认模板不该产生夹取：{:?}",
+            parsed.clamps
+        );
+    }
+
+    #[test]
+    fn clamp_pulls_timer_level_down_to_the_comparison_level() {
+        // 手改配置文件最容易写出的组合：级别一档、定时级别三档。
+        // 界面只列到一档，于是"显示 3、候选只有 1"——看着像控件坏了。
+        let parsed = parse("[diff]\nlevel = 1\nauto_refresh_level = 3\n").unwrap();
+        assert_eq!(parsed.settings.diff.auto_refresh_level, 1);
+        assert!(
+            parsed
+                .clamps
+                .iter()
+                .any(|c| c.key == "diff.auto_refresh_level"),
+            "夹取要留记录：{:?}",
+            parsed.clamps
+        );
+    }
+
+    #[test]
+    fn clamp_snaps_the_timer_interval_to_an_allowed_step() {
+        // 只允许 0/60/120/300/600，且**向下**对齐（写 45 秒的人要的是"差不多半分钟"，
+        // 向上取到 60 会变得比他想的更频繁）。
+        let parsed = parse("[diff]\nauto_refresh_sec = 45\n").unwrap();
+        assert_eq!(parsed.settings.diff.auto_refresh_sec, 0);
+        let parsed = parse("[diff]\nauto_refresh_sec = 700\n").unwrap();
+        assert_eq!(parsed.settings.diff.auto_refresh_sec, 600);
+        // 合法值原样留着，不能被"夹"出记录。
+        let parsed = parse("[diff]\nauto_refresh_sec = 300\n").unwrap();
+        assert_eq!(parsed.settings.diff.auto_refresh_sec, 300);
+        assert!(parsed.clamps.is_empty(), "{:?}", parsed.clamps);
     }
 
     #[test]
@@ -568,8 +811,8 @@ theme = ""
     #[test]
     fn flatten_covers_every_documented_key() {
         let flat = Settings::default().flatten();
-        // 17 项：format + ui×8 + diff×2 + window×3 + log×3。
-        assert_eq!(flat.len(), 17, "登记项数变了就同步文档");
+        // 34 项：format + ui×9 + diff×8 + text×8 + window×3 + session×2 + log×3。
+        assert_eq!(flat.len(), 34, "登记项数变了就同步文档");
         for (k, _) in &flat {
             assert!(!k.is_empty());
         }

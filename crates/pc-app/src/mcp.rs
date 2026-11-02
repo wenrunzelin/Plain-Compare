@@ -164,7 +164,7 @@ pub fn dispatch(exe_dir: &Path, name: &str, args: &Args) -> Result<serde_json::V
     let mut cfg = cli::boot_config(exe_dir);
 
     let mut out = if spec.handler == Handler::Host {
-        host_intent(exe_dir, name)?
+        host_intent(exe_dir, name, cfg.effective(), args)?
     } else {
         intent::run(name, args, &mut cfg)?
     };
@@ -182,8 +182,36 @@ pub fn dispatch(exe_dir: &Path, name: &str, args: &Args) -> Result<serde_json::V
 /// 需要碰文件的能力（`get_state`）。
 ///
 /// 放在装配层而不是 core：core 不碰磁盘（见 `docs/CONVENTIONS.md` · 谁碰磁盘）。
-fn host_intent(exe_dir: &Path, name: &str) -> Result<serde_json::Value, String> {
+fn host_intent(
+    exe_dir: &Path,
+    name: &str,
+    settings: &pc_core::Settings,
+    args: &Args,
+) -> Result<serde_json::Value, String> {
     match name {
+        // 导出一份初始语言文件：内置原文 + 用法头。**不放进 lang/**，
+        // 因为放进去就会被程序当成"用户覆盖"，以后内置文案升级全看不见——
+        // 什么时候放进 lang/ 是用户自己的决定（导出结果里写清了放哪）。
+        "export_lang" => {
+            let tag = args
+                .get("tag")
+                .ok_or_else(|| "missing argument: tag".to_string())?;
+            let path = args
+                .get("path")
+                .ok_or_else(|| "missing argument: path".to_string())?;
+            let text = pc_core::lang::export_text(tag)
+                .ok_or_else(|| format!("unknown language tag: {tag}"))?;
+            pc_platform::atomic_write(Path::new(path), &text).map_err(|e| e.to_string())?;
+            let (map, issues) = pc_core::lang::parse(&text);
+            Ok(serde_json::json!({
+                "tag": tag,
+                "path": path,
+                "keys": map.len(),
+                "bytes": text.len(),
+                // 头部注释里带了中文；解析器会跳过注释行，这里报 0 才对。
+                "parse_issues": issues.len(),
+            }))
+        }
         "get_state" => {
             let state_path = exe_dir.join("state.json");
             let summary = match pc_platform::config_io::read(&state_path) {
@@ -207,7 +235,12 @@ fn host_intent(exe_dir: &Path, name: &str) -> Result<serde_json::Value, String> 
                 "exe_dir": exe_dir.display().to_string(),
                 "config_path": exe_dir.join("config.toml").display().to_string(),
                 "state_path": state_path.display().to_string(),
-                "log_dir": exe_dir.join("Logs").display().to_string(),
+                // 报的是**实际在用**的目录（用户改过就是改过的那个）。
+                "log_dir": crate::resolve_log_dir(&settings.log.dir, exe_dir)
+                    .0
+                    .display()
+                    .to_string(),
+                "log_keep_days": settings.log.keep_days,
                 "state": summary,
             }))
         }

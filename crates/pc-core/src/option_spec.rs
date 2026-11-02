@@ -57,12 +57,27 @@ pub const OWNER_SESSION: &str = "session";
 
 /// 主题的可选值。显示名在界面层。
 pub const THEME_VALUES: &[&str] = &["light", "dark"];
+/// 「最近会话」的取法：按条数 / 按日期（二选一）。
+pub const RECENT_MODE_VALUES: &[&str] = &["count", "days"];
+
 /// 界面语言的可选值。
 pub const LANG_VALUES: &[&str] = &["zh-CN", "en-US"];
 /// 界面疏密的可选值。
 pub const DENSITY_VALUES: &[&str] = &["compact", "normal", "comfortable"];
 /// 比较级别的可选值（存的是数字，但语义上是三档）。
 pub const DIFF_LEVEL_VALUES: &[&str] = &["1", "2", "3"];
+/// 文本编码的可选值（会话规则里是枚举，配置里存字符串——手改得动）。
+pub const TEXT_ENCODING_VALUES: &[&str] = &["auto", "utf8", "utf16", "ansi"];
+/// 对齐方式的可选值。
+pub const TEXT_ALIGN_VALUES: &[&str] = &["diff", "strict"];
+/// 行内差异粒度的可选值。
+pub const TEXT_INLINE_VALUES: &[&str] = &["token", "char", "off"];
+
+/// 定时重新比较的可选间隔（秒）。0 = 关闭。
+///
+/// 与 `SessionRules::AUTO_REFRESH_CHOICES` 是同一组数：那边是会话里的值域，
+/// 这边是配置文件的可选值，两边都改才不会出现"存得进读不出"。
+pub const AUTO_REFRESH_VALUES: &[&str] = &["0", "60", "120", "300", "600"];
 
 /// 全部配置项的值规格。
 ///
@@ -114,6 +129,12 @@ pub const SPECS: &[OptionSpec] = &[
         kind: ValueKind::Choice(DENSITY_VALUES),
         owner: OWNER_SHELL,
     },
+    // 主页「最近会话」按什么选：条数 or 今天和昨天。二选一，不是两个都限。
+    OptionSpec {
+        key: "ui.recent_mode",
+        kind: ValueKind::Choice(RECENT_MODE_VALUES),
+        owner: OWNER_SHELL,
+    },
     // ---- 语言 ----
     OptionSpec {
         key: "ui.language",
@@ -130,6 +151,102 @@ pub const SPECS: &[OptionSpec] = &[
         key: "diff.crc_sample_mb",
         kind: ValueKind::Int { min: 1, max: 2048 },
         owner: OWNER_FOLDER,
+    },
+    // 以下六项是**新建会话的默认值**：用户不填时按这些走，填过就按自己的。
+    // 与"某条会话自己的规则"是两回事——那一条存在 state.json 的会话记录里。
+    OptionSpec {
+        key: "diff.tolerance_sec",
+        kind: ValueKind::Int { min: 0, max: 86400 },
+        owner: OWNER_FOLDER,
+    },
+    OptionSpec {
+        key: "diff.case_sensitive_sort",
+        kind: ValueKind::Bool,
+        owner: OWNER_FOLDER,
+    },
+    OptionSpec {
+        key: "diff.auto_refresh_sec",
+        kind: ValueKind::Choice(AUTO_REFRESH_VALUES),
+        owner: OWNER_FOLDER,
+    },
+    OptionSpec {
+        key: "diff.auto_refresh_level",
+        kind: ValueKind::Choice(DIFF_LEVEL_VALUES),
+        owner: OWNER_FOLDER,
+    },
+    OptionSpec {
+        key: "diff.exclude_system_files",
+        kind: ValueKind::Bool,
+        owner: OWNER_FOLDER,
+    },
+    OptionSpec {
+        key: "diff.exclude_system_folders",
+        kind: ValueKind::Bool,
+        owner: OWNER_FOLDER,
+    },
+    // ---- 文本比较的默认值（选项窗「文本比较」页）----
+    OptionSpec {
+        key: "text.encoding",
+        kind: ValueKind::Choice(TEXT_ENCODING_VALUES),
+        owner: OWNER_TEXT,
+    },
+    OptionSpec {
+        key: "text.huge_file_mb",
+        kind: ValueKind::Int {
+            min: 1,
+            max: crate::text_rules::HUGE_LIMIT_MB as i64,
+        },
+        owner: OWNER_TEXT,
+    },
+    OptionSpec {
+        key: "text.align",
+        kind: ValueKind::Choice(TEXT_ALIGN_VALUES),
+        owner: OWNER_TEXT,
+    },
+    OptionSpec {
+        key: "text.inline",
+        kind: ValueKind::Choice(TEXT_INLINE_VALUES),
+        owner: OWNER_TEXT,
+    },
+    OptionSpec {
+        key: "text.ignore_whitespace",
+        kind: ValueKind::Bool,
+        owner: OWNER_TEXT,
+    },
+    OptionSpec {
+        key: "text.ignore_case",
+        kind: ValueKind::Bool,
+        owner: OWNER_TEXT,
+    },
+    OptionSpec {
+        key: "text.ignore_eol",
+        kind: ValueKind::Bool,
+        owner: OWNER_TEXT,
+    },
+    // 扩展名列表：多行编辑框里一行一个，落盘是分号分隔的规范形。
+    // 上限 2000 字符够放三百来个扩展名；再长就该考虑"整名匹配"了。
+    OptionSpec {
+        key: "text.exts",
+        kind: ValueKind::Text { max_len: 2000 },
+        owner: OWNER_TEXT,
+    },
+    // ---- 会话 ----
+    // 会话日志的保留策略：与 `log.keep_days`（程序诊断日志）同一段、不同字段。
+    //
+    // 两个维度合成一条规则（界面上的说明文字就是这两句，别只留在这里）：
+    //   条数没到上限 → 无论多少天都不清理；
+    //   到了上限 → 先裁最旧的，再按天数清。
+    // 天数 0 = 不按天数清；条数 0 = 不限条数。
+    // 消费点随"会话日志"功能落地时接上（现在还没有写会话日志的地方）。
+    OptionSpec {
+        key: "log.session_keep_days",
+        kind: ValueKind::Int { min: 0, max: 3650 },
+        owner: OWNER_SESSION,
+    },
+    OptionSpec {
+        key: "log.session_keep_count",
+        kind: ValueKind::Int { min: 0, max: 100000 },
+        owner: OWNER_SESSION,
     },
     // ---- 窗口 ----
     // 这三项在 `state.json` 里还有一份（那是"程序记性"，见 `docs/CONVENTIONS.md`）。
@@ -205,6 +322,11 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
                 "ui.font_ui_family" => settings.ui.font_ui_family = v.to_string(),
                 "ui.font_content_family" => settings.ui.font_content_family = v.to_string(),
                 "log.dir" => settings.log.dir = v.to_string(),
+                // 扩展名列表**存规范形**：用户在小框里怎么写都行（换行/逗号/分号/空格），
+                // 落盘统一成 `.txt;.html`，读回来再按行显示。
+                "text.exts" => {
+                    settings.text.exts = crate::text_rules::normalize_exts(v);
+                }
                 _ => return Err(format!("no setter: {key}")),
             }
         }
@@ -226,7 +348,16 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
             }
             match key {
                 "diff.crc_sample_mb" => settings.diff.crc_sample_mb = n as u32,
+                "diff.tolerance_sec" => settings.diff.tolerance_sec = n as u32,
+                // 阈值再夹一次：规格里已经限了 1..=20，但命令行/导入也走这里，
+                // 多一道夹取不会出错，少一道就会出现"存得进、用不着"的值。
+                "text.huge_file_mb" => {
+                    settings.text.huge_file_mb =
+                        crate::text_rules::TextRules::clamp_huge(n as u32)
+                }
                 "log.keep_days" => settings.log.keep_days = n as u32,
+                "log.session_keep_days" => settings.log.session_keep_days = n as u32,
+                "log.session_keep_count" => settings.log.session_keep_count = n as u32,
                 _ => return Err(format!("no setter: {key}")),
             }
         }
@@ -238,6 +369,12 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
             };
             match key {
                 "ui.font_unified" => settings.ui.font_unified = b,
+                "diff.case_sensitive_sort" => settings.diff.case_sensitive_sort = b,
+                "diff.exclude_system_files" => settings.diff.exclude_system_files = b,
+                "diff.exclude_system_folders" => settings.diff.exclude_system_folders = b,
+                "text.ignore_whitespace" => settings.text.ignore_whitespace = b,
+                "text.ignore_case" => settings.text.ignore_case = b,
+                "text.ignore_eol" => settings.text.ignore_eol = b,
                 _ => return Err(format!("no setter: {key}")),
             }
         }
@@ -251,13 +388,33 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
                 "ui.theme" => settings.ui.theme = hit.to_string(),
                 "ui.language" => settings.ui.language = hit.to_string(),
                 "ui.density" => settings.ui.density = hit.to_string(),
+                "ui.recent_mode" => settings.ui.recent_mode = hit.to_string(),
                 "diff.level" => {
                     settings.diff.level = hit.parse::<u8>().map_err(|e| e.to_string())?
                 }
+                "diff.auto_refresh_sec" => {
+                    settings.diff.auto_refresh_sec = hit.parse::<u32>().map_err(|e| e.to_string())?
+                }
+                "diff.auto_refresh_level" => {
+                    settings.diff.auto_refresh_level =
+                        hit.parse::<u8>().map_err(|e| e.to_string())?
+                }
+                "text.encoding" => settings.text.encoding = hit.to_string(),
+                "text.align" => settings.text.align = hit.to_string(),
+                "text.inline" => settings.text.inline = hit.to_string(),
                 _ => return Err(format!("no setter: {key}")),
             }
         }
         ValueKind::Hidden => unreachable!("已在上面拦掉"),
+    }
+
+    // 改完把牵连的项一起收窄：**比较级别降下来，定时重新比较级别跟着降**。
+    //
+    // 放在这里而不是界面里，是为了三条路一致：界面点一下、命令行设一次、
+    // MCP 改一项，都得到同一个结果。界面那边只负责"只列出不高于比较级别的档位"
+    // （见 `option_view::level_choices_not_above`），值本身由这里兜。
+    if key == "diff.level" && settings.diff.auto_refresh_level > settings.diff.level {
+        settings.diff.auto_refresh_level = settings.diff.level;
     }
     Ok(())
 }
@@ -285,6 +442,15 @@ fn render_value(kind: ValueKind, v: &str) -> String {
 /// 不直接序列化的理由：`config.toml` 的第一读者是"想手改的用户"，
 /// 注释就是它存在的意义。序列化出来的没有注释，
 /// 用户点一次「应用」就永远失去那份说明。
+///
+/// ## 模板里没有的项要补进去
+///
+/// 只替换已有行有一个致命缺口：**旧版本写出的 `config.toml` 里没有新加的项**，
+/// 用户在界面上改了它、提示也写着"已保存"，但文件里根本没这一行——重启就回到默认值。
+/// 实测就踩了：会话日志保留天数/条数改了、提示成功、重启又是 30 / 2000。
+///
+/// 补的位置是**它自己那一段的末尾**：TOML 不允许同一个表头出现两次，
+/// 所以不能另起一个 `[log]`，只能插进已有段体里。
 pub fn to_toml(settings: &Settings, template: &str) -> String {
     let values = settings.flatten();
     let mut out = String::with_capacity(template.len() + 256);
@@ -325,7 +491,84 @@ pub fn to_toml(settings: &Settings, template: &str) -> String {
         }
         out.push('\n');
     }
+
+    append_missing(&mut out, settings, &values);
     out
+}
+
+/// 把模板里缺失的可见项补进各自那一段的末尾。
+///
+/// 为什么不塞到文件最末尾：`[log]` 段可能不在最后，跟着写在末尾就落进了别的段，
+/// 下次读出来是另一个键（或直接读不懂）。所以必须找"这一段的身体在哪结束"。
+fn append_missing(out: &mut String, settings: &Settings, values: &[(&'static str, String)]) {
+    let missing = missing_in_template(settings, out.as_str());
+    if missing.is_empty() {
+        return;
+    }
+
+    let mut lines: Vec<String> = out.lines().map(|l| l.to_string()).collect();
+
+    // 每段"身体"的最后一行下标（`""` = 顶层）。
+    // 段名可能本身带点（`log.sources` 里的键写成 `log.sources.shell.drop`），
+    // 所以下面按"最长段名匹配"切键，而不是按第一个点切。
+    let mut body_end: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut section = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed[1..trimmed.len() - 1].to_string();
+            continue;
+        }
+        // 注释不算身体：插在注释后面会让下一条注释看起来属于我们补的这行。
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            body_end.insert(section.clone(), i);
+        }
+    }
+
+    let mut by_section: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for key in missing {
+        let sec = body_end
+            .keys()
+            .filter(|s| !s.is_empty() && key.starts_with(&format!("{s}.")))
+            .max_by_key(|s| s.len())
+            .cloned()
+            .unwrap_or_default();
+        let field = if sec.is_empty() {
+            key.to_string()
+        } else {
+            key[sec.len() + 1..].to_string()
+        };
+        let Some((_, v)) = values.iter().find(|(k, _)| *k == key) else {
+            continue;
+        };
+        let Some(sp) = spec(key) else { continue };
+        by_section
+            .entry(sec)
+            .or_default()
+            .push(format!("{field} = {}", render_value(sp.kind, v)));
+    }
+
+    // 从后往前插，先处理靠后的段，前面段的下标就不会失效。
+    let mut inserts: Vec<(usize, Vec<String>)> = Vec::new();
+    for (sec, items) in by_section {
+        let Some(at) = body_end.get(&sec).copied() else {
+            // 整段都不在文件里（用户把段头删了）：硬插会造出一个重复表头，
+            // 那是比"少一行"更坏的结果——留给 `missing_in_template` 去报。
+            continue;
+        };
+        // 不加说明注释：core 层不许写用户可见文案（护栏 G-6），
+        // 而这些项的解释本来就在内置模板的那几行注释里、界面上也写着。
+        inserts.push((at + 1, items));
+    }
+    inserts.sort_by_key(|(i, _)| *i);
+    for (at, block) in inserts.into_iter().rev() {
+        for line in block.into_iter().rev() {
+            lines.insert(at, line);
+        }
+    }
+
+    *out = lines.join("\n");
+    out.push('\n');
 }
 
 /// 诊断：哪些**可见**项在模板里找不到对应的行。
@@ -404,7 +647,11 @@ mod tests {
         let flat = Settings::default().flatten();
         let keys: Vec<&str> = flat.iter().map(|(k, _)| *k).collect();
         for s in SPECS {
-            assert!(keys.contains(&s.key), "规格里的 {} 在 flatten 里不存在", s.key);
+            assert!(
+                keys.contains(&s.key),
+                "规格里的 {} 在 flatten 里不存在",
+                s.key
+            );
         }
     }
 
@@ -427,6 +674,23 @@ mod tests {
         assert!(apply(&mut s, "format", "2").is_err());
         assert!(apply(&mut s, "log.sources", "a=b").is_err());
         assert!(apply(&mut s, "window.width", "800").is_err());
+    }
+
+    #[test]
+    fn lowering_the_level_lowers_the_timer_level() {
+        let mut s = Settings::default();
+        apply(&mut s, "diff.level", "3").unwrap();
+        apply(&mut s, "diff.auto_refresh_level", "3").unwrap();
+        assert_eq!(s.diff.auto_refresh_level, 3);
+
+        // 级别降下来，定时级别必须跟着降：否则界面上"值还是三档、候选只剩一档"，
+        // 用户看到的是一个选不回去的值。
+        apply(&mut s, "diff.level", "1").unwrap();
+        assert_eq!(s.diff.auto_refresh_level, 1);
+
+        // 升回三档**不自动回升**：用户没说要更频繁地比，替他决定就是加负载。
+        apply(&mut s, "diff.level", "3").unwrap();
+        assert_eq!(s.diff.auto_refresh_level, 1);
     }
 
     #[test]
@@ -470,7 +734,38 @@ mod tests {
     #[test]
     fn every_visible_spec_appears_in_the_default_template() {
         let missing = missing_in_template(&Settings::default(), &default_template());
-        assert!(missing.is_empty(), "这些项在 config.toml 里找不到行: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "这些项在 config.toml 里找不到行: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn to_toml_adds_keys_absent_from_an_old_template() {
+        // 旧版本写出的 config.toml 里没有会话日志这两项。只替换已有行的写法
+        // 会把新值静默丢掉：界面提示"已保存"、重启又回默认值（真实反馈）。
+        let mut s = Settings::default();
+        apply(&mut s, "log.session_keep_days", "7").unwrap();
+        let old = "# 老配置\n[log]\nkeep_days = 45\n\n[window]\nwidth = 900\n";
+        let text = to_toml(&s, old);
+
+        assert!(text.contains("session_keep_days = 7"), "缺项要补进文件: {text}");
+        // 不能造出第二个 `[log]`：TOML 不允许重复表头，整份文件会读不出来。
+        assert_eq!(text.matches("[log]").count(), 1, "{text}");
+        // 补的行要落在 `[log]` 段里，不能跑到 `[window]` 下面去。
+        let log_at = text.find("[log]").unwrap();
+        let win_at = text.find("[window]").unwrap();
+        let key_at = text.find("session_keep_days").unwrap();
+        assert!(log_at < key_at && key_at < win_at, "{text}");
+        // 写出去再读回来，值还在（这才是"重启不回默认值"的判据）。
+        assert_eq!(parse(&text).unwrap().settings.log.session_keep_days, 7);
+        // 补进去的这两项从此不再算"模板里没有"。这份老配置本来也缺别的段
+        // （整个 `[ui]` 都没有），那些不归这条测试管。
+        let still = missing_in_template(&s, &text);
+        assert!(
+            !still.iter().any(|k| k.starts_with("log.session_keep")),
+            "{text}\n仍有: {still:?}"
+        );
     }
 
     #[test]

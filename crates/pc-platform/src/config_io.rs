@@ -35,7 +35,48 @@ pub fn park_corrupt(path: &Path) -> io::Result<PathBuf> {
     name.push(format!(".corrupt-{}", clock::now().compact()));
     let dest = path.with_file_name(name);
     fs::rename(path, &dest)?;
+    // 留档也要有上限：配置反复坏（比如用户误改三次）会在程序目录里堆一串
+    // `config.toml.corrupt-*`，而清理日志的规则不认这个名字，永远不会被删。
+    // 保留最近几份足够排障，更早的删掉；失败不影响主流程（留档本身已经成功）。
+    let _ = prune_parked(path, PARK_KEEP);
     Ok(dest)
+}
+
+/// 同一个文件最多留几份损坏档案。
+///
+/// 3 份：够对比"最近一次坏在哪、是不是同一个原因"，又不至于让程序目录
+/// 变成一排同名文件。排障要更早的，用户应当从备份而不是从程序目录找。
+pub const PARK_KEEP: usize = 3;
+
+/// 只留最近 `keep` 份 `<原文件名>.corrupt-*`，返回删掉的份数。
+///
+/// 时间戳是固定宽度的 `YYYYMMDD_HHMMSS`，所以**按文件名排序就是按时间排序**，
+/// 不用去读 mtime（复制过目录的文件 mtime 会变）。
+pub fn prune_parked(path: &Path, keep: usize) -> io::Result<usize> {
+    let Some(base) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
+        return Ok(0);
+    };
+    let prefix = format!("{base}.corrupt-");
+    let Some(dir) = path.parent() else {
+        return Ok(0);
+    };
+    let mut found: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(dir)?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(&prefix) {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    let mut removed = 0usize;
+    if found.len() > keep {
+        for old in &found[..found.len() - keep] {
+            if fs::remove_file(old).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
 }
 
 #[cfg(test)]
@@ -63,6 +104,39 @@ mod tests {
         let p = d.join("config.toml");
         fs::write(&p, "format = 1\n").unwrap();
         assert_eq!(read(&p).unwrap().as_deref(), Some("format = 1\n"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn park_corrupt_keeps_only_the_latest_three() {
+        let d = tmp_dir("park-prune");
+        // 造 5 份旧留档（名字是固定宽度时间戳，字典序 = 时间序）。
+        for stamp in [
+            "20260101_000000",
+            "20260102_000000",
+            "20260103_000000",
+            "20260104_000000",
+            "20260105_000000",
+        ] {
+            fs::write(d.join(format!("config.toml.corrupt-{stamp}")), b"x").unwrap();
+        }
+        // 再坏一次 → 共 6 份，应当只剩最近 3 份（含刚生成的这份之外的 2 份）。
+        let p = d.join("config.toml");
+        fs::write(&p, "broken = = 1\n").unwrap();
+        park_corrupt(&p).unwrap();
+
+        let mut left: Vec<String> = fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with("config.toml.corrupt-"))
+            .collect();
+        left.sort();
+        assert_eq!(left.len(), PARK_KEEP, "实际剩下：{left:?}");
+        assert!(
+            left.iter().all(|n| n.as_str() >= "config.toml.corrupt-20260104_000000"),
+            "被留下的应当是最新的几份：{left:?}"
+        );
         let _ = fs::remove_dir_all(&d);
     }
 

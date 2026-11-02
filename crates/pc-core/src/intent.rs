@@ -82,6 +82,20 @@ const P_VALUE: Param = Param {
     about: "New value; validated by the config module",
 };
 
+const P_TAG: Param = Param {
+    name: "tag",
+    kind: ParamKind::Text,
+    required: true,
+    about: "Language tag, for example zh-CN or en-US",
+};
+
+const P_PATH: Param = Param {
+    name: "path",
+    kind: ParamKind::Text,
+    required: true,
+    about: "Absolute path of the file to write",
+};
+
 const P_JSON: Param = Param {
     name: "json",
     kind: ParamKind::Text,
@@ -141,6 +155,20 @@ pub const INTENTS: &[Intent] = &[
         handler: Handler::Core,
     },
     Intent {
+        name: "audit_lang",
+        about: "Compare the two built-in language packs: keys missing on either side, and placeholder characters inside values.",
+        params: &[],
+        mutates: false,
+        handler: Handler::Core,
+    },
+    Intent {
+        name: "export_lang",
+        about: "Write a starter language file (built-in text plus a how-to header) so it can be edited and dropped into lang/.",
+        params: &[P_TAG, P_PATH],
+        mutates: false,
+        handler: Handler::Host,
+    },
+    Intent {
         name: "get_state",
         about: "Report where config and state live, plus the state file summary. Does not open a window.",
         params: &[],
@@ -175,9 +203,7 @@ pub fn run(name: &str, args: &Args, cfg: &mut ConfigService) -> Result<serde_jso
     match name {
         "get_config" => match args.get("key") {
             Some(k) => {
-                let v = cfg
-                    .get(k)
-                    .ok_or_else(|| format!("unknown key: {k}"))?;
+                let v = cfg.get(k).ok_or_else(|| format!("unknown key: {k}"))?;
                 Ok(serde_json::json!({ "key": k, "value": v }))
             }
             None => Ok(serde_json::json!({
@@ -214,6 +240,24 @@ pub fn run(name: &str, args: &Args, cfg: &mut ConfigService) -> Result<serde_jso
             Ok(serde_json::json!({ "imported": n, "saved": false }))
         }
 
+        "audit_lang" => {
+            let a = crate::lang::audit_builtin()
+                .ok_or_else(|| "built-in language pack missing".to_string())?;
+            Ok(serde_json::json!({
+                "keys_zh": a.keys_zh,
+                "keys_en": a.keys_en,
+                // 两边键集合必须一致：少一条，那句会永远显示另一个语言。
+                "only_in_zh": a.only_zh,
+                "only_in_en": a.only_en,
+                // 值里出现这些字符 = 翻译时粘进了占位符，屏幕上会原样显示。
+                "suspicious": a
+                    .suspicious
+                    .iter()
+                    .map(|(k, c)| serde_json::json!({ "key": k, "char": c.to_string() }))
+                    .collect::<Vec<_>>(),
+                "empty": a.empty,
+            }))
+        }
         "list_commands" => {
             let keymap = &cfg.effective().keymap;
             let rows: Vec<serde_json::Value> = CommandId::ALL
@@ -287,10 +331,7 @@ mod tests {
 
     fn cfg() -> ConfigService {
         let mut c = ConfigService::boot(None);
-        c.register(
-            crate::option_spec::OWNER_SHELL,
-            crate::option_spec::SPECS,
-        );
+        c.register(crate::option_spec::OWNER_SHELL, crate::option_spec::SPECS);
         c
     }
 
@@ -343,7 +384,11 @@ mod tests {
         // 非法值必须被配置模块拦下，而不是原样写进去
         a.insert("value".into(), "neon".into());
         assert!(run("set_config", &a, &mut c).is_err());
-        assert_eq!(c.get("ui.theme").as_deref(), Some("dark"), "失败不能改坏现值");
+        assert_eq!(
+            c.get("ui.theme").as_deref(),
+            Some("dark"),
+            "失败不能改坏现值"
+        );
     }
 
     #[test]
@@ -408,7 +453,10 @@ mod tests {
         let arr = tools["tools"].as_array().unwrap();
         assert_eq!(arr.len(), INTENTS.len(), "tools 数量必须等于能力数");
         for i in INTENTS {
-            let t = arr.iter().find(|v| v["name"] == i.name).expect("能力缺 tools 条目");
+            let t = arr
+                .iter()
+                .find(|v| v["name"] == i.name)
+                .expect("能力缺 tools 条目");
             // 必填参数要如实标出来，否则客户端不会提示用户
             let req: Vec<&str> = t["inputSchema"]["required"]
                 .as_array()
@@ -418,7 +466,12 @@ mod tests {
                 .collect();
             for p in i.params {
                 if p.required {
-                    assert!(req.contains(&p.name), "{} 的必填参数 {} 没标", i.name, p.name);
+                    assert!(
+                        req.contains(&p.name),
+                        "{} 的必填参数 {} 没标",
+                        i.name,
+                        p.name
+                    );
                 }
             }
             assert_eq!(t["annotations"]["readOnlyHint"], !i.mutates);

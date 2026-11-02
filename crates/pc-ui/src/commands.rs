@@ -13,13 +13,33 @@ use std::collections::BTreeMap;
 
 use gpui::{actions, App, Global, KeyBinding, Keystroke};
 
-use pc_core::command::{ActiveScope, CommandId, Scope, SessionId};
+use pc_core::command::{ActiveScope, CommandId, MenuPage, Scope, SessionId};
 
 // gpui 的 action 是无字段结构体，所以一条命令一个类型。
 // 这是唯一需要为"新增命令"改的样板代码，其余都在 `CommandId` 的 match 里。
 actions!(
     plaincompare,
-    [ToggleTheme, ToggleLanguage, ShowPrompt, OpenOptions]
+    [
+        // 只有 **Ready** 的命令需要 action。`Planned` 的点了走提示、不进分发，
+        // 所以这里没有它们——多定义一批空 action 只会让"到底实现了没"更难看清。
+        ToggleTheme,
+        ToggleLanguage,
+        ShowPrompt,
+        OpenSelfTest,
+        BackHome,
+        OpenOptions,
+        QuitApp,
+        About,
+        ToggleSessionTree,
+        ToggleLogPanel,
+        NewFolderCompare,
+        NewTextCompare,
+        CloseSession,
+        CloseAllSessions,
+        SaveSession,
+        SaveAsSession,
+        EditSession
+    ]
 );
 
 /// 活动页登记的全局容器。
@@ -108,24 +128,26 @@ impl CommandTable {
         &self.rows
     }
 
-    /// 按菜单分组，顺序由 `MENU_ORDER` 决定。
+    /// 按菜单分组，组的顺序与取舍由 `MenuPage` 决定（菜单按页各构一份）。
     ///
     /// **菜单由此生成，不手写**：加一条命令、给它一个 `menu()` 归属，
-    /// 这里自动多一项，渲染代码一行不改。
-    /// 返回 `(组键, 该组的命令行)`；没有命令的组不出现（空菜单比没菜单更费解）。
-    pub fn menu_groups(&self) -> Vec<(&'static str, Vec<&CommandRow>)> {
-        let mut out: Vec<(&'static str, Vec<&CommandRow>)> = Vec::new();
-        for group in pc_core::command::MENU_ORDER {
-            let items: Vec<&CommandRow> = self
-                .rows
-                .iter()
-                .filter(|r| r.id.menu() == Some(*group))
-                .collect();
-            if !items.is_empty() {
-                out.push((*group, items));
-            }
-        }
-        out
+    /// 这里自动多一项，渲染代码一行不改；换页只换 `MenuPage`。
+    ///
+    /// 返回 `(组键, 该组的命令行)`——**空组也返回**：菜单栏要按骨架立住
+    /// （比较页的「操作 / 编辑 / 搜索」现在一条命令都没有），由渲染层
+    /// 给空组画一句"还没接上"，而不是让整组消失（那样用户以为菜单就这么多）。
+    pub fn menu_groups(&self, page: MenuPage) -> Vec<(&'static str, Vec<&CommandRow>)> {
+        page.groups()
+            .iter()
+            .map(|group| {
+                let items: Vec<&CommandRow> = self
+                    .rows
+                    .iter()
+                    .filter(|r| r.id.menu() == Some(*group) && r.id.shown_on(page))
+                    .collect();
+                (*group, items)
+            })
+            .collect()
     }
 
     /// 生成给 gpui 的键位绑定。
@@ -151,9 +173,48 @@ impl CommandTable {
                 CommandId::ShowPrompt => {
                     out.push(KeyBinding::new(&row.binding, ShowPrompt, Some(ctx)))
                 }
+                CommandId::OpenSelfTest => {
+                    out.push(KeyBinding::new(&row.binding, OpenSelfTest, Some(ctx)))
+                }
+                CommandId::BackHome => {
+                    out.push(KeyBinding::new(&row.binding, BackHome, Some(ctx)))
+                }
                 CommandId::OpenOptions => {
                     out.push(KeyBinding::new(&row.binding, OpenOptions, Some(ctx)))
                 }
+                CommandId::QuitApp => {
+                    out.push(KeyBinding::new(&row.binding, QuitApp, Some(ctx)))
+                }
+                CommandId::About => {
+                    out.push(KeyBinding::new(&row.binding, About, Some(ctx)))
+                }
+                CommandId::ToggleSessionTree => {
+                    out.push(KeyBinding::new(&row.binding, ToggleSessionTree, Some(ctx)))
+                }
+                CommandId::NewFolderCompare => {
+                    out.push(KeyBinding::new(&row.binding, NewFolderCompare, Some(ctx)))
+                }
+                CommandId::NewTextCompare => {
+                    out.push(KeyBinding::new(&row.binding, NewTextCompare, Some(ctx)))
+                }
+                CommandId::CloseSession => {
+                    out.push(KeyBinding::new(&row.binding, CloseSession, Some(ctx)))
+                }
+                CommandId::SaveSession => {
+                    out.push(KeyBinding::new(&row.binding, SaveSession, Some(ctx)))
+                }
+                CommandId::EditSession => {
+                    out.push(KeyBinding::new(&row.binding, EditSession, Some(ctx)))
+                }
+                // 另存为 / 关闭所有会话**没有键位**：`Keystroke::parse` 收到空串会跳过，
+                // 走不到这里。列出来只为穷尽。
+                CommandId::SaveAsSession | CommandId::CloseAllSessions => {}
+                // `Planned` 的命令键位是空串，上面 `Keystroke::parse` 已经把它挡掉了，
+                // 走不到这里。列出来只为让 match 穷尽——**加命令时不用回来改这里**。
+                CommandId::OpenSession
+                | CommandId::ToggleLogPanel
+                | CommandId::RegisterShellMenu
+                | CommandId::HelpDocs => {}
             }
         }
         out
@@ -165,26 +226,107 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_command_with_a_menu_slot_lands_in_some_group() {
-        // 判据：给命令挂了 `menu()`，就必须能在菜单里找到它。
-        // 漏挂 `MENU_ORDER` 的表现是"命令存在、菜单里没有"，肉眼很难发现。
+    fn every_command_with_a_menu_slot_lands_in_some_page() {
+        // 判据：给命令挂了 `menu()`，就必须**至少在一页**的菜单里找得到它
+        // （单页找不到是正常的：保存/关闭只出现在比较页，会话树只出现在主页）。
+        // 一页都找不到 = "命令存在、菜单里没有"，肉眼很难发现。
         let t = CommandTable::build(&BTreeMap::new());
-        let groups = t.menu_groups();
         for row in t.rows() {
-            if let Some(slot) = row.id.menu() {
-                let found = groups
-                    .iter()
-                    .any(|(g, items)| *g == slot && items.iter().any(|r| r.id == row.id));
-                assert!(found, "命令 {} 有菜单归属却没出现在菜单里", row.id.key());
-            }
+            let Some(slot) = row.id.menu() else { continue };
+            let found = [MenuPage::Home, MenuPage::FolderCompare, MenuPage::TextCompare]
+                .iter()
+                .any(|page| {
+                    t.menu_groups(*page)
+                        .iter()
+                        .any(|(g, items)| g == &slot && items.iter().any(|r| r.id == row.id))
+                });
+            assert!(found, "命令 {} 有菜单归属却没出现在任何一页的菜单里", row.id.key());
         }
     }
 
     #[test]
-    fn empty_groups_are_omitted() {
+    fn menu_layout_differs_by_page() {
+        // 骨架：主页 4 组，两个比较页各 7 组；文件夹页用「操作」，文本页用「文件」。
+        use pc_core::command::MenuPage;
+        use pc_core::lang::keys as k;
         let t = CommandTable::build(&BTreeMap::new());
-        for (group, items) in t.menu_groups() {
-            assert!(!items.is_empty(), "空菜单组不该出现: {group}");
+
+        let keys = |page| {
+            t.menu_groups(page)
+                .iter()
+                .map(|(g, _)| *g)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys(MenuPage::Home),
+            vec![k::MENU_SESSION, k::MENU_VIEW, k::MENU_TOOL, k::MENU_HELP]
+        );
+        let folder = keys(MenuPage::FolderCompare);
+        assert_eq!(folder.len(), 7, "文件夹页应有七组：{folder:?}");
+        assert!(folder.contains(&k::MENU_OPERATE), "文件夹页缺「操作」");
+        assert!(!folder.contains(&k::MENU_FILE), "文件夹页不该有「文件」");
+        let text = keys(MenuPage::TextCompare);
+        assert_eq!(text.len(), 7, "文本页应有七组：{text:?}");
+        assert!(text.contains(&k::MENU_FILE), "文本页缺「文件」");
+        assert!(!text.contains(&k::MENU_OPERATE), "文本页不该有「操作」");
+        // 两个比较页的组名不同，但「会话」都得排第一。
+        assert_eq!(folder.first(), Some(&k::MENU_SESSION));
+        assert_eq!(text.first(), Some(&k::MENU_SESSION));
+    }
+
+    #[test]
+    fn home_page_hides_session_commands_that_need_a_target() {
+        // 主页没有活动会话：保存 / 另存为 / 关闭 / 关闭全部 / 回到主页列出来只会
+        // 弹"没有作用对象"，所以**不列**。比较页要列。
+        use pc_core::command::MenuPage;
+        let t = CommandTable::build(&BTreeMap::new());
+        let home: Vec<&str> = t
+            .menu_groups(MenuPage::Home)
+            .iter()
+            .flat_map(|(_, items)| items.iter().map(|r| r.id.key()))
+            .collect();
+        for gone in [
+            "save_session",
+            "save_as_session",
+            "close_session",
+            "close_all_sessions",
+            "back_home",
+        ] {
+            assert!(!home.contains(&gone), "主页菜单不该有 {gone}");
+        }
+        let folder: Vec<&str> = t
+            .menu_groups(MenuPage::FolderCompare)
+            .iter()
+            .flat_map(|(_, items)| items.iter().map(|r| r.id.key()))
+            .collect();
+        for want in ["save_session", "close_session", "back_home"] {
+            assert!(folder.contains(&want), "比较页菜单该有 {want}");
+        }
+    }
+
+    #[test]
+    fn empty_groups_are_kept_on_compare_pages() {
+        // 比较页的「操作 / 编辑 / 搜索」现在一条命令都没有，但**组要在**
+        // （菜单栏按骨架立住，展开显示"还没接上"）。主页没有这三组。
+        use pc_core::command::MenuPage;
+        let t = CommandTable::build(&BTreeMap::new());
+        let empty: Vec<&str> = t
+            .menu_groups(MenuPage::FolderCompare)
+            .into_iter()
+            .filter(|(_, items)| items.is_empty())
+            .map(|(g, _)| g)
+            .collect();
+        assert!(
+            !empty.is_empty(),
+            "比较页应该有空组（骨架）——如果这里为空，说明有人把空组过滤掉了"
+        );
+        for (group, _) in t.menu_groups(MenuPage::Home) {
+            assert!(
+                t.menu_groups(MenuPage::Home)
+                    .iter()
+                    .any(|(g, items)| g == &group && !items.is_empty()),
+                "主页的空组没有意义（主页没有待接的骨架）: {group}"
+            );
         }
     }
 

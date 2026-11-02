@@ -33,6 +33,15 @@ pub const MAX_SESSIONS: usize = 100;
 /// 视图条数上限。视图由页面决定，但文件大小不该被它无限撑大。
 pub const MAX_VIEWS: usize = 32;
 
+/// 会话树宽度的取值范围（逻辑像素）。
+///
+/// 下限比旧栈的 150 再低会连"用户保存"四个字都放不下；上限不让它超过窗口
+/// 六成（窗口宽未知时按 640 封顶），否则一拖就把右侧内容挤没。
+pub const TREE_WIDTH_RANGE: (f64, f64) = (150.0, 640.0);
+
+/// 首次运行时的树宽（与 `Metrics::tree_width` 的默认值一致）。
+pub const DEFAULT_TREE_WIDTH: f64 = 250.0;
+
 /// 列宽取值范围（逻辑像素）。下限是"再窄就连字头都看不见"，上限是"再宽屏幕放不下"。
 pub const COLUMN_WIDTH_RANGE: (f64, f64) = (16.0, 2000.0);
 
@@ -206,12 +215,28 @@ impl WindowState {
 #[serde(default)]
 pub struct SavedSession {
     pub module: String,
+    /// 会话类型（`folder` / `text`）。旧文件没有这一项，空串表示"按 module 推"。
+    #[serde(default)]
+    pub kind: String,
+    /// 比较的两侧。**存下来是为了让恢复出来的会话有页面**——
+    /// 只存 `module` 的话，恢复出来是一堆"在栈里、但界面上看不见"的会话。
+    #[serde(default)]
+    pub left: String,
+    #[serde(default)]
+    pub right: String,
+    /// 上次的会话名。名字不参与身份，只用来在标签与树上显示。
+    #[serde(default)]
+    pub name: String,
 }
 
 impl Default for SavedSession {
     fn default() -> Self {
         Self {
             module: ModuleKind::Empty.key().to_string(),
+            kind: String::new(),
+            left: String::new(),
+            right: String::new(),
+            name: String::new(),
         }
     }
 }
@@ -228,14 +253,41 @@ pub struct ViewState {
     pub columns: BTreeMap<String, f64>,
 }
 
+/// 界面现场（不属于哪一条会话的那部分）。
+///
+/// 归 `state` 不归 `config`：用户拖宽会话树时并不认为自己在"设默认值"，
+/// 只是把这一块拉到他顺眼的位置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiState {
+    /// 会话树宽度（逻辑像素）。用户拖过分隔线就是他的值，没拖过是默认值。
+    pub tree_width: f64,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            tree_width: DEFAULT_TREE_WIDTH,
+        }
+    }
+}
+
 /// 整份 `state.json`。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StateDoc {
     pub format: u32,
     pub window: WindowState,
+    /// 界面现场：树宽这类"没有会话也存在的"东西。
+    pub ui: UiState,
     /// 会话栈，由底到顶。空 = 停在主页。
     pub sessions: Vec<SavedSession>,
+    /// 会话历史（用户保存）。条目自带两侧路径与时间，恢复后树上直接可用。
+    #[serde(default)]
+    pub history_saved: Vec<crate::session_store::SessionRecord>,
+    /// 会话历史（自动保存）。
+    #[serde(default)]
+    pub history_auto: Vec<crate::session_store::SessionRecord>,
     /// 视图 id → 现场。
     pub views: BTreeMap<String, ViewState>,
 }
@@ -245,8 +297,11 @@ impl Default for StateDoc {
         Self {
             format: SUPPORTED_FORMAT,
             window: WindowState::default(),
+            ui: UiState::default(),
             // 空栈 = 停在主页。首次运行本就该是主页，不该凭空造一个空会话出来。
             sessions: Vec::new(),
+            history_saved: Vec::new(),
+            history_auto: Vec::new(),
             views: BTreeMap::new(),
         }
     }
@@ -328,6 +383,24 @@ impl StateDoc {
     pub fn clamp(&mut self) -> Vec<StateRepair> {
         let mut rep = Vec::new();
 
+        // 树宽：非有限值 / 越界一律夹回范围。夹而不是丢——树宽有默认值，
+        // 丢成 0 会让会话树按"零宽"渲染，用户以为树没了。
+        {
+            let (lo, hi) = TREE_WIDTH_RANGE;
+            let w = self.ui.tree_width;
+            let fixed = if !w.is_finite() { DEFAULT_TREE_WIDTH } else { w.clamp(lo, hi) };
+            // 用 `!=` 而不是差值比较：`w` 是 NaN 时 `(fixed - w).abs() > 0.01` 也是 false，
+            // 于是 NaN 会被原样留下——而 NaN 写进 JSON 会变成 null，下次读出来是 0。
+            if fixed != w {
+                rep.push(StateRepair {
+                    key: "ui.tree_width".to_string(),
+                    from: format!("{w}"),
+                    to: format!("{fixed}"),
+                });
+                self.ui.tree_width = fixed;
+            }
+        }
+
         // 会话：只留最近的 MAX_SESSIONS 个。栈是"最近的在上"，
         // 所以要保的是**尾部**，从头部丢。
         if self.sessions.len() > MAX_SESSIONS {
@@ -343,7 +416,8 @@ impl StateDoc {
         // 会话的模块名必须认识。不认识的丢掉而不是退回空态：
         // 退回空态会让用户看到一个自己没开过的会话，比少一个更困惑。
         let before = self.sessions.len();
-        self.sessions.retain(|s| ModuleKind::from_key(&s.module).is_some());
+        self.sessions
+            .retain(|s| ModuleKind::from_key(&s.module).is_some());
         if self.sessions.len() != before {
             rep.push(StateRepair {
                 key: "sessions".to_string(),
@@ -435,6 +509,7 @@ mod tests {
         let mut doc = StateDoc::default();
         doc.sessions.push(SavedSession {
             module: "folder".to_string(),
+            ..Default::default()
         });
         let mut v = ViewState::default();
         v.columns.insert("name".to_string(), 260.0);
@@ -453,9 +528,11 @@ mod tests {
         let mut doc = StateDoc::default();
         doc.sessions.push(SavedSession {
             module: "folder".to_string(),
+            ..Default::default()
         });
         doc.sessions.push(SavedSession {
             module: "nonsense".to_string(),
+            ..Default::default()
         });
         let rep = doc.clamp();
         assert_eq!(doc.sessions.len(), 1);
@@ -473,6 +550,7 @@ mod tests {
                 } else {
                     "empty".to_string()
                 },
+                ..Default::default()
             });
         }
         doc.clamp();
@@ -594,6 +672,27 @@ mod tests {
         let (fixed, rep) = w.corrected(&[]);
         assert_eq!(fixed.x, 50_000.0, "拿不到屏幕信息时不该凭猜挪窗口");
         assert!(rep.is_empty());
+    }
+
+    #[test]
+    fn tree_width_is_clamped_not_dropped() {
+        // 手改出来的 0 或巨大值要夹回范围；正常值不许动。
+        let mut doc = StateDoc::default();
+        doc.ui.tree_width = 0.0;
+        let rep = doc.clamp();
+        assert_eq!(doc.ui.tree_width, TREE_WIDTH_RANGE.0);
+        assert!(rep.iter().any(|r| r.key == "ui.tree_width"), "要报告修正过");
+
+        doc.ui.tree_width = 300.0;
+        assert!(
+            !doc.clamp().iter().any(|r| r.key == "ui.tree_width"),
+            "合法宽度不该被改"
+        );
+        assert_eq!(doc.ui.tree_width, 300.0);
+
+        doc.ui.tree_width = f64::NAN;
+        doc.clamp();
+        assert_eq!(doc.ui.tree_width, DEFAULT_TREE_WIDTH, "非有限值回到默认");
     }
 
     #[test]

@@ -11,8 +11,8 @@
 //! - `TaskOutcome`：只描述"怎么结束的"。取消时带回已完成的数量，
 //!   这样界面能说"已取消，完成了 3/10"，而不是一句干巴巴的"已取消"。
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 取消信号。
 ///
@@ -45,10 +45,19 @@ impl CancelToken {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
     Idle,
-    Running { done: u64, total: u64 },
+    Running {
+        done: u64,
+        total: u64,
+    },
     /// 用户取消。带回已完成的数量——界面要说"完成了多少"，不是只说"取消了"。
-    Cancelled { done: u64, total: u64 },
-    Finished { done: u64, total: u64 },
+    Cancelled {
+        done: u64,
+        total: u64,
+    },
+    Finished {
+        done: u64,
+        total: u64,
+    },
 }
 
 impl TaskStatus {
@@ -114,7 +123,10 @@ impl TaskStatus {
 pub enum TaskOutcome<T> {
     Finished(T),
     /// 取消时带回已完成数，供界面如实汇报。
-    Cancelled { done: u64, total: u64 },
+    Cancelled {
+        done: u64,
+        total: u64,
+    },
 }
 
 impl<T> TaskOutcome<T> {
@@ -180,16 +192,17 @@ mod tests {
     fn percent_handles_zero_total() {
         // 总量 0 是"没法算"，不是"0%"。混在一起进度条会卡在 0%。
         assert_eq!(TaskStatus::Idle.percent(), None);
-        assert_eq!(
-            TaskStatus::Running { done: 0, total: 0 }.percent(),
-            None
-        );
+        assert_eq!(TaskStatus::Running { done: 0, total: 0 }.percent(), None);
     }
 
     #[test]
     fn percent_is_clamped_and_exact() {
         assert_eq!(
-            TaskStatus::Running { done: 50, total: 200 }.percent(),
+            TaskStatus::Running {
+                done: 50,
+                total: 200
+            }
+            .percent(),
             Some(25)
         );
         assert_eq!(
@@ -213,7 +226,10 @@ mod tests {
 
     #[test]
     fn cancelled_keeps_how_much_was_done() {
-        let s = TaskStatus::Cancelled { done: 300, total: 1000 };
+        let s = TaskStatus::Cancelled {
+            done: 300,
+            total: 1000,
+        };
         assert!(s.is_done());
         assert!(!s.is_running());
         assert_eq!(s.done(), 300);
@@ -224,7 +240,10 @@ mod tests {
     fn status_keys_are_stable() {
         assert_eq!(TaskStatus::Idle.key(), "idle");
         assert_eq!(TaskStatus::Running { done: 1, total: 2 }.key(), "running");
-        assert_eq!(TaskStatus::Cancelled { done: 1, total: 2 }.key(), "cancelled");
+        assert_eq!(
+            TaskStatus::Cancelled { done: 1, total: 2 }.key(),
+            "cancelled"
+        );
         assert_eq!(TaskStatus::Finished { done: 2, total: 2 }.key(), "finished");
     }
 

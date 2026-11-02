@@ -134,12 +134,7 @@ impl DropRecord {
     }
 
     pub fn key(&self) -> String {
-        format!(
-            "{}:{}:{}",
-            self.target,
-            self.kind.key(),
-            self.count
-        )
+        format!("{}:{}:{}", self.target, self.kind.key(), self.count)
     }
 }
 

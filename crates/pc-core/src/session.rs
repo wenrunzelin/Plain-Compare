@@ -23,7 +23,7 @@
 //! 本文件是**纯数据**：不碰 gpui、不碰文件、不碰命令模块。
 //! 「改状态」与「通知命令模块」故意分开——前者能单测，后者要 App。
 
-use crate::command::{ModuleKind, Scope, SessionId, SCOPE_ROOT};
+use crate::command::{ModuleKind, SCOPE_ROOT, Scope, SessionId};
 
 /// 主页的固定标识。
 ///
@@ -85,8 +85,14 @@ impl SessionChange {
 /// 会话栈。
 #[derive(Debug, Default)]
 pub struct SessionTable {
-    /// 不含主页。栈顶是活动会话。
+    /// 标签顺序（不含主页）。**只表示显示顺序，不表示"谁在前谁活动"**。
+    ///
+    /// 这两件事必须分开：合成"栈顶=活动"会带来两个后果——
+    /// 用户点几次标签后顺序一直在变，记不住自己在哪条；拖拽只能从非活动标签
+    /// 拖到活动标签（反过来目标被"激活"顶走了）。
     stack: Vec<SessionEntry>,
+    /// 当前活动会话。`None` = 停在主页。
+    active: Option<SessionId>,
     next: u64,
 }
 
@@ -94,6 +100,7 @@ impl SessionTable {
     pub fn new() -> Self {
         Self {
             stack: Vec::new(),
+            active: None,
             next: 1,
         }
     }
@@ -108,20 +115,23 @@ impl SessionTable {
     /// 返回值恒有效——这样界面不必处理"没有任何活动会话"这种状态，
     /// 那种状态只会让每处调用都要写一层 None 分支。
     pub fn active(&self) -> SessionId {
-        self.stack.last().map(|e| e.id).unwrap_or(HOME)
+        self.active
+            .filter(|id| self.stack.iter().any(|e| e.id == *id))
+            .unwrap_or(HOME)
     }
 
     /// 活动会话的模块；停在主页时是空态。
     pub fn active_module(&self) -> ModuleKind {
         self.stack
-            .last()
+            .iter()
+            .find(|e| e.id == self.active())
             .map(|e| e.module)
             .unwrap_or(ModuleKind::Empty)
     }
 
     /// 活动会话的条目；停在主页时 `None`（主页不是会话）。
     pub fn active_entry(&self) -> Option<SessionEntry> {
-        self.stack.last().copied()
+        self.stack.iter().find(|e| e.id == self.active()).copied()
     }
 
     /// 是否停在主页（栈空）。
@@ -149,6 +159,7 @@ impl SessionTable {
         let id = SessionId(self.next);
         self.next += 1;
         self.stack.push(SessionEntry { id, module });
+        self.active = Some(id);
 
         let change = (module != ModuleKind::Empty).then(|| SessionChange::Registered {
             id,
@@ -162,8 +173,11 @@ impl SessionTable {
     /// 只弹栈顶是刻意的——栈语义下"关掉中间那个"没有意义，
     /// 想关别的先激活它（激活即移到栈顶）。
     pub fn pop(&mut self) -> Option<(SessionId, SessionChange)> {
-        let entry = self.stack.pop()?;
-        Some((entry.id, SessionChange::Forgotten { id: entry.id }))
+        // "弹出"现在是"关掉当前活动会话"：活动会话可能在标签栏中间，
+        // 从末尾弹出会关错人（这就是"点几次标签后搞不清目标"的一半来源）。
+        let id = self.active?;
+        let change = self.close(id)?;
+        Some((id, change))
     }
 
     /// 关闭指定会话（销毁）。主页永远关不掉。
@@ -176,6 +190,14 @@ impl SessionTable {
         }
         let pos = self.stack.iter().position(|e| e.id == id)?;
         self.stack.remove(pos);
+        if self.active == Some(id) {
+            // 活动会话被关掉：接替它的是**左邻居**（关完还在原地附近，不乱跳）。
+            self.active = pos
+                .checked_sub(1)
+                .and_then(|i| self.stack.get(i))
+                .or_else(|| self.stack.get(pos))
+                .map(|e| e.id);
+        }
         Some(SessionChange::Forgotten { id })
     }
 
@@ -189,6 +211,13 @@ impl SessionTable {
         }
         let pos = self.stack.iter().position(|e| e.id == id)?;
         let entry = self.stack.remove(pos);
+        if self.active == Some(id) {
+            self.active = pos
+                .checked_sub(1)
+                .and_then(|i| self.stack.get(i))
+                .or_else(|| self.stack.get(pos))
+                .map(|e| e.id);
+        }
         Some((entry, SessionChange::Forgotten { id }))
     }
 
@@ -199,6 +228,7 @@ impl SessionTable {
             return None;
         }
         self.stack.push(entry);
+        self.active = Some(entry.id);
         (entry.module != ModuleKind::Empty).then(|| SessionChange::Registered {
             id: entry.id,
             scope: entry.module.scope(),
@@ -216,11 +246,25 @@ impl SessionTable {
             // 否则栈里会留下看不见的会话。要回主页请逐个关闭。
             return false;
         }
-        let Some(pos) = self.stack.iter().position(|e| e.id == id) else {
+        if !self.stack.iter().any(|e| e.id == id) {
             return false;
-        };
-        let entry = self.stack.remove(pos);
-        self.stack.push(entry);
+        }
+        // **原地激活**：只改"谁是活动"，不动标签顺序。
+        self.active = Some(id);
+        true
+    }
+
+    /// 把栈里第 `from` 个会话移到第 `to` 个位置（标签拖拽重排）。
+    ///
+    /// **只动顺序，不动"谁是活动会话"**：活动会话是栈顶，重排若把栈顶挪走，
+    /// 活动会话就变了——那不是拖拽的语义。所以重排后活动会话仍然是原来那一个，
+    /// 由调用方决定要不要顺带激活拖过去的那条。
+    pub fn reorder(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.stack.len() || to >= self.stack.len() || from == to {
+            return false;
+        }
+        let entry = self.stack.remove(from);
+        self.stack.insert(to, entry);
         true
     }
 
@@ -361,15 +405,27 @@ mod tests {
     }
 
     #[test]
-    fn activate_moves_to_top() {
-        // 栈语义：激活中间那个 = 移到栈顶，而不是"跳过去但栈不变"。
+    fn activate_keeps_the_tag_where_it_is() {
+        // 激活 ≠ 移到末尾。标签顺序是**显示顺序**，用户点几次不该让标签跳位置；
+        // 顺序变了会带来两个真问题：记不住自己在哪条、拖拽只能单向拖。
         let mut t = SessionTable::new();
         let (a, _) = t.push(ModuleKind::Folder);
         let (b, _) = t.push(ModuleKind::Text);
         assert!(t.activate(a));
         assert_eq!(t.active(), a);
         let ids: Vec<_> = t.stack().iter().map(|e| e.id).collect();
-        assert_eq!(ids, vec![b, a], "被激活的移到栈顶");
+        assert_eq!(ids, vec![a, b], "激活不许改动显示顺序");
+    }
+
+    #[test]
+    fn closing_active_hands_over_to_the_left_neighbour() {
+        let mut t = SessionTable::new();
+        let (a, _) = t.push(ModuleKind::Folder);
+        let (b, _) = t.push(ModuleKind::Text);
+        let (_c, _) = t.push(ModuleKind::Folder);
+        t.activate(b);
+        t.close(b);
+        assert_eq!(t.active(), a, "关掉活动会话后应当落到左邻居上");
     }
 
     #[test]

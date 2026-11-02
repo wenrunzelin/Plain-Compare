@@ -52,6 +52,47 @@ impl LocalTime {
     }
 }
 
+/// 当前 UTC 秒（Unix 纪元）。
+///
+/// 时钟回拨到 1970 前不会发生，真发生了取 0——返回负数会让"分组差值"变成天文数字。
+pub fn unix_now() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 本地时区相对 UTC 的偏移（秒）。东八区 = 28800。
+///
+/// 算法：把本地墙钟时间**当成 UTC** 换算成秒，与真正的 UTC 秒相减。
+/// 不用 `GetTimeZoneInformation`：那套要处理标准时/夏令时两种状态和偏差字段，
+/// 而这里只关心"此刻差多少"，相减一步到位。
+/// 取整到分钟：两次取时间之间有亚秒偏差，不取整会抖出 ±1 秒。
+pub fn utc_offset_secs() -> i32 {
+    let t = now();
+    let local_as_utc = days_from_civil(t.year as i32, t.month as u32, t.day as u32) * 86_400
+        + (t.hour as i64) * 3600
+        + (t.minute as i64) * 60
+        + t.second as i64;
+    let raw = local_as_utc - unix_now();
+    ((raw as f64 / 60.0).round() as i32) * 60
+}
+
+/// 公历日期 → 距 1970-01-01 的天数（Howard Hinnant 的 `days_from_civil`）。
+///
+/// 自己算而不是引日期库：整个工程只用得到"相差几天"，
+/// 而一天的边界必须按**本地**自然日算（见 `pc_core::session_store::time_group`）。
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y } as i64;
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400; // [0, 399]
+    let mp = (m as i64 + 9) % 12; // 3 月为 0
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1; // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    era * 146_097 + doe - 719_468
+}
+
 /// 取当前本地时间。
 pub fn now() -> LocalTime {
     let mut raw = SystemTimeRaw::default();
@@ -92,5 +133,28 @@ mod tests {
         assert!(t.year >= 2024, "年份不合理：{}", t.year);
         assert!((1..=12).contains(&t.month));
         assert!((1..=31).contains(&t.day));
+    }
+
+    #[test]
+    fn civil_days_match_known_anchors() {
+        // 纪元原点与两个手算得出、可以查证的日期。
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 1, 1), 10_957);
+        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+        // 闰日：2024-02-29 存在，且比 03-01 早一天。
+        assert_eq!(
+            days_from_civil(2024, 3, 1) - days_from_civil(2024, 2, 29),
+            1
+        );
+    }
+
+    #[test]
+    fn utc_offset_is_a_whole_minute_within_a_plausible_range() {
+        let off = utc_offset_secs();
+        assert_eq!(off % 60, 0, "偏移应当取整到分钟：{off}");
+        assert!(
+            (-12 * 3600..=14 * 3600).contains(&off),
+            "偏移超出地球范围：{off}"
+        );
     }
 }

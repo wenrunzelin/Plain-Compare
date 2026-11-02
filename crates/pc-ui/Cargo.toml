@@ -16,3 +16,6 @@ gpui.workspace = true
 
 # 视图状态快照（`DumpState`）。ui 负责把状态序列化成 JSON，落盘交给 pc-platform。
 serde_json.workspace = true
+
+# 取窗口原生句柄：选项窗要做成主窗的**系统级模态子窗**（见 `pc_platform::modal`）。
+raw-window-handle.workspace = true

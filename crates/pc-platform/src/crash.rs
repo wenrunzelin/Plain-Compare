@@ -23,14 +23,31 @@ const MAX_REPORT_BYTES: usize = 64 * 1024;
 
 const CRASH_PREFIX: &str = "crash-";
 
+/// 崩溃报告写到哪里。**可改**：启动早期还不知道用户选的日志目录，
+/// 先落在 exe 旁边保证"打不开也有记录"，读完配置再 `install` 一次把目录换过去。
+static DIR: std::sync::OnceLock<std::sync::Mutex<PathBuf>> = std::sync::OnceLock::new();
+static HOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// 装 panic hook：写崩溃报告，然后照常交给默认 hook。
 ///
 /// 默认 hook 不能省：开发时还想在控制台看到那一屏，而 hook 是唯一的观察点。
+///
+/// **可以调多次**：hook 只装一次，之后再调只是换目录——否则第二次装会把上一次
+/// 的 hook 套在里面，一次崩溃写两份报告。
 pub fn install(log_dir: PathBuf) {
+    let slot = DIR.get_or_init(|| std::sync::Mutex::new(log_dir.clone()));
+    if let Ok(mut d) = slot.lock() {
+        *d = log_dir;
+    }
+    if HOOKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // ⚠ 在 hook 里 panic 会直接 abort，所以这里绝不能再 unwrap。
-        let _ = write_report(&log_dir, info);
+        if let Some(dir) = DIR.get().and_then(|m| m.lock().ok().map(|d| d.clone())) {
+            let _ = write_report(&dir, info);
+        }
         default_hook(info);
     }));
 }

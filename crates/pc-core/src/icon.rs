@@ -193,7 +193,10 @@ mod tests {
     #[test]
     fn scale_thresholds() {
         assert_eq!(IconScale::from_scale(ScaleFactor::new(1.0)), IconScale::S1);
-        assert_eq!(IconScale::from_scale(ScaleFactor::new(1.25)), IconScale::S15);
+        assert_eq!(
+            IconScale::from_scale(ScaleFactor::new(1.25)),
+            IconScale::S15
+        );
         assert_eq!(IconScale::from_scale(ScaleFactor::new(1.5)), IconScale::S15);
         assert_eq!(IconScale::from_scale(ScaleFactor::new(1.75)), IconScale::S2);
         assert_eq!(IconScale::from_scale(ScaleFactor::new(2.0)), IconScale::S2);

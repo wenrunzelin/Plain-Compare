@@ -171,6 +171,63 @@ impl ConfigService {
         Ok(pairs.len())
     }
 
+    /// 把**若干项**恢复成出厂值，返回真正改动的条数。
+    ///
+    /// 给选项窗的「恢复本页默认值」用：一页一页地回，不必把别的页也清掉。
+    /// 只碰调用方点名的键——键位不在其中（那是 [`Self::reset_keymap`] 的事）。
+    ///
+    /// 走 `set` 而不是直接改结构体：一页里也有跨字段规则（自动刷新档位不得高于
+    /// 比较档位），绕过校验会把界面置成一个选不出来的组合。
+    pub fn reset_keys(&mut self, keys: &[&str]) -> usize {
+        let defaults = Settings::default().flatten();
+        let mut changed = 0usize;
+        for key in keys {
+            let Some((_, want)) = defaults.iter().find(|(k, _)| k == key) else {
+                continue;
+            };
+            if self.get(key).as_deref() != Some(want.as_str()) && self.set(key, want).is_ok() {
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// 改一条键位（`binding` 为空 = 删掉这条覆盖，回到内置键位）。
+    ///
+    /// 校验三关与载入时同一套：命令名得认识、键位得过 [`validate_binding`]。
+    /// **冲突不在这里拦**——那是界面的判断（同一组键给两条命令，按下去只有一条生效，
+    /// 界面要看得到、用户要知道是哪两条），core 只保证"存进来的是合法键位"。
+    pub fn set_keymap(&mut self, command: &str, binding: &str) -> Result<(), String> {
+        if crate::CommandId::from_key(command).is_none() {
+            return Err(format!("unknown command: {command}"));
+        }
+        if binding.trim().is_empty() {
+            self.effective.keymap.remove(command);
+            return Ok(());
+        }
+        let normalized = crate::command::validate_binding(binding).map_err(|e| e.detail())?;
+        self.effective.keymap.insert(command.to_string(), normalized);
+        Ok(())
+    }
+
+    /// 键位表回出厂（= 清空覆盖，全部用内置键位）。
+    pub fn reset_keymap(&mut self) {
+        self.effective.keymap.clear();
+        self.notes.push(ConfigNote::new("reset-keymap", "all built-in"));
+    }
+
+    /// 恢复**所有选项**默认值，**连键位一起**。
+    ///
+    /// 与 [`Self::reset_to_defaults`] 的差别只有一句：那个保留用户键位（那是历史行为），
+    /// 这个不保留——界面上「恢复所有选项默认值」按字面就是这个意思，
+    /// 搭档也明确要它作为"测试前清成出厂"的那一下。
+    /// 两者都只动工作副本，落盘仍要按「应用」。
+    pub fn reset_all_options(&mut self) {
+        self.effective = Settings::default();
+        self.notes
+            .push(ConfigNote::new("reset-all", "keymap cleared"));
+    }
+
     /// 恢复全部默认。**不动键位表**——那是用户的肌肉记忆，不在"恢复默认"的语义里。
     pub fn reset_to_defaults(&mut self) {
         let keymap = std::mem::take(&mut self.effective.keymap);
@@ -329,10 +386,7 @@ mod tests {
 
         let mut fresh = ConfigService::boot(None);
         let n = fresh.import_json(&json).expect("导出的东西必须能导回来");
-        let editable = SPECS
-            .iter()
-            .filter(|s| s.kind != ValueKind::Hidden)
-            .count();
+        let editable = SPECS.iter().filter(|s| s.kind != ValueKind::Hidden).count();
         assert_eq!(n, editable, "可编辑项应当全部导入");
         assert_eq!(fresh.get("ui.theme").as_deref(), Some("dark"));
         assert_eq!(fresh.get("log.keep_days").as_deref(), Some("30"));
@@ -345,6 +399,54 @@ mod tests {
         let bad = r#"{"ui.theme":"dark","ui.font_ui_size":"999"}"#;
         assert!(c.import_json(bad).is_err());
         assert_eq!(c.effective(), &before, "失败时一项都不许变");
+    }
+
+    #[test]
+    fn set_keymap_normalizes_and_rejects_junk() {
+        let mut c = ConfigService::boot(None);
+        // 用户写 `Ctrl+Shift+K` 也认，存成短横线形。
+        c.set_keymap("toggle_theme", "Ctrl+Shift+K").unwrap();
+        assert_eq!(
+            c.effective().keymap.get("toggle_theme").map(|s| s.as_str()),
+            Some("ctrl-shift-k")
+        );
+        // 不认识的命令、残缺的键位都拒绝。
+        assert!(c.set_keymap("no_such_command", "ctrl-k").is_err());
+        assert!(c.set_keymap("toggle_theme", "ctrl-").is_err());
+        // 空串 = 删掉覆盖，回到内置。
+        c.set_keymap("toggle_theme", "").unwrap();
+        assert!(c.effective().keymap.is_empty());
+    }
+
+    #[test]
+    fn reset_keys_only_touches_the_page_and_keeps_keymap() {
+        let mut c = ConfigService::boot(None);
+        c.set("ui.theme", "dark").unwrap();
+        c.set("ui.font_ui_size", "24").unwrap();
+        c.set("diff.level", "3").unwrap();
+        c.set_keymap("toggle_theme", "ctrl-shift-k").unwrap();
+
+        assert_eq!(c.reset_keys(&["ui.theme", "ui.font_ui_size"]), 2);
+        assert_eq!(c.get("ui.theme").as_deref(), Some("light"));
+        assert_eq!(c.get("ui.font_ui_size").as_deref(), Some("18"));
+        assert_eq!(c.get("diff.level").as_deref(), Some("3"), "别的页不该被动");
+        assert_eq!(
+            c.effective().keymap.get("toggle_theme").map(|s| s.as_str()),
+            Some("ctrl-shift-k"),
+            "恢复某页不该动键位"
+        );
+        // 已经是默认值的那一项不算"改动"。
+        assert_eq!(c.reset_keys(&["ui.theme"]), 0);
+    }
+
+    #[test]
+    fn reset_all_options_clears_everything_including_keys() {
+        let mut c = ConfigService::boot(None);
+        c.set("ui.theme", "dark").unwrap();
+        c.set_keymap("toggle_theme", "ctrl-shift-k").unwrap();
+        c.reset_all_options();
+        assert_eq!(c.get("ui.theme").as_deref(), Some("light"));
+        assert!(c.effective().keymap.is_empty(), "全部恢复要连键位一起");
     }
 
     #[test]

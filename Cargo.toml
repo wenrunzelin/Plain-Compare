@@ -18,6 +18,10 @@ pc-core = { path = "crates/pc-core" }
 pc-platform = { path = "crates/pc-platform" }
 pc-ui = { path = "crates/pc-ui" }
 
+# 取窗口原生句柄（Windows 上就是 HWND）。pc-ui 用它把选项窗设成主窗的模态子窗。
+# 版本跟着 gpui 走（gpui 0.2.2 用 0.6），否则两个 trait 实现对不上、`window_handle()` 用不了。
+raw-window-handle = "0.6"
+
 # 钉版。只有 pc-ui 声明它（见 crates/pc-ui/Cargo.toml），
 # 其余三层的依赖表里没有，越界即编译失败。
 gpui = "=0.2.2"

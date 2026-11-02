@@ -350,8 +350,17 @@ mod tests {
         // 这条是撞出来的：`LogEvent::to_line` 与 `DiagEvent::to_line` 各加一次级别，
         // 日志行变成 `[INFO ] [INFO ] shell.drop ...`。
         let ev = LogEvent::new(DROP, Actor::User, Level::Info, "x");
-        assert!(!ev.body().contains("[INFO"), "正文不该带级别: {}", ev.body());
-        assert_eq!(ev.to_line().matches("[INFO ]").count(), 1, "{}", ev.to_line());
+        assert!(
+            !ev.body().contains("[INFO"),
+            "正文不该带级别: {}",
+            ev.body()
+        );
+        assert_eq!(
+            ev.to_line().matches("[INFO ]").count(),
+            1,
+            "{}",
+            ev.to_line()
+        );
     }
 
     #[test]
@@ -403,7 +412,10 @@ mod tests {
         if let Some(lv) = level_from_key("off") {
             reg.register(DROP, lv);
         }
-        assert!(!reg.allows(&ev(DROP, Level::Error)), "off 不该让人以为打开了");
+        assert!(
+            !reg.allows(&ev(DROP, Level::Error)),
+            "off 不该让人以为打开了"
+        );
     }
 
     #[test]

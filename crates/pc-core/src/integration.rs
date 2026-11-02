@@ -45,6 +45,18 @@ pub trait FileSystem {
     /// 排序放在实现里而不是调用方：不同实现的目录枚举顺序不同，
     /// 让调用方各自排一次，就会出现"两边排序规则不一致"导致的假差异。
     fn list_names(&self, path: &str) -> Vec<String>;
+
+    /// 这一侧是目录吗？不存在或读不了返回 `None`。
+    ///
+    /// 默认实现用 `size` 反推：**目录没有字节数，文件有**。
+    /// 之所以给默认实现而不是强制每层重写：这条判据只用于"路径类型对不对"，
+    /// 各实现的差异（符号链接、网络盘）不该在这一层放大成三份代码。
+    fn is_dir(&self, path: &str) -> Option<bool> {
+        if !self.exists(path) {
+            return None;
+        }
+        Some(self.size(path).is_none())
+    }
 }
 
 /// 剪贴板格式。

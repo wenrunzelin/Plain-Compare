@@ -12,6 +12,15 @@
 
 use pc_core::{FontRole, Role, Settings};
 
+/// 界面角色之间的**内置比例**（都以正文字号为 1）。
+///
+/// 取值就是内置那套 18 / 13 / 24 / 14。用户改「界面字号」时，其余角色按这个比例
+/// 一起缩放——不缩放的话，界面上绝大多数文字（几乎全是 `Small`）纹丝不动，
+/// 用户看到的就是"有的字变大了、有的字不变"。
+const SMALL_RATIO: f32 = 13.0 / 18.0;
+const HEADING_RATIO: f32 = 24.0 / 18.0;
+const MONO_RATIO: f32 = 14.0 / 18.0;
+
 /// 一套主题取值。
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -104,10 +113,11 @@ impl Theme {
     /// 由配置建主题。
     ///
     /// 优先级：用户覆盖（`config.toml` 的字号）> 主题包 > 内置默认。
-    /// 所以先取主题包，再用配置里的字号覆盖 `Body`。
+    /// 用户那一项是**界面基准字号**，其余界面角色按 `SMALL_RATIO` 等比例跟上
+    /// ——见 [`Self::set_ui_size`]。
     pub fn from_settings(s: &Settings) -> Self {
         let mut t = Self::by_name(&s.ui.theme);
-        t.fonts[FontRole::Body as usize] = s.ui.font_ui_size as f32;
+        t.set_ui_size(s.ui.font_ui_size as f32);
         t
     }
 
@@ -121,12 +131,35 @@ impl Theme {
         self.fonts[role as usize]
     }
 
-    /// 覆盖正文字号（配置里的 `font_ui_size`）。
-    pub fn with_body_size(self, size: f32) -> Self {
-        self.with_font_size(FontRole::Body, size)
+    /// 把「界面字号」落到**所有界面角色**上（按内置比例）。
+    ///
+    /// 为什么不是"只改正文"：界面上绝大多数文字用的是 `Small`
+    /// （选项窗每一行标签、状态栏、树行、按钮、工具栏），
+    /// 只改 `Body` 的结果是"有的字变大了、有的字纹丝不动"——
+    /// 用户看到的不是"比例不同"，而是**这个设置没生效**。
+    ///
+    /// 取整到整数：字号档位本身是整数，半像素字号在 125% 缩放下会发虚。
+    /// 非法值（NaN / 0 / 负数）直接忽略，保留主题包原值——配置写坏不该让界面排崩。
+    pub fn set_ui_size(&mut self, body: f32) {
+        if !body.is_finite() || body < 1.0 {
+            return;
+        }
+        self.fonts[FontRole::Body as usize] = body;
+        self.fonts[FontRole::Small as usize] = (body * SMALL_RATIO).round();
+        self.fonts[FontRole::Heading as usize] = (body * HEADING_RATIO).round();
+        self.fonts[FontRole::Mono as usize] = (body * MONO_RATIO).round();
     }
 
-    /// 覆盖任意角色的字号。
+    /// 同上，链式版本。
+    pub fn with_ui_size(mut self, body: f32) -> Self {
+        self.set_ui_size(body);
+        self
+    }
+
+    /// 覆盖任意**单个**角色的字号。
+    ///
+    /// 只给测试与特例用（比如量"行号槽跟 Mono 走"）。真要让界面整体变大变小，
+    /// 用 [`Self::with_ui_size`]——单角色覆盖会让界面出现两种字号比例。
     pub fn with_font_size(mut self, role: FontRole, size: f32) -> Self {
         self.fonts[role as usize] = size;
         self
@@ -210,12 +243,57 @@ mod tests {
     }
 
     #[test]
-    fn settings_override_body_size_only() {
+    fn settings_move_every_ui_role_together() {
+        // 「界面字号」是**界面基准字号**：小字 / 标题 / 等宽都要跟着走。
+        // 只改正文的话，界面上占绝大多数的 Small 文字纹丝不动——那就是用户报的
+        // "有的字变大了、有的字一直没变"。
         let mut s = Settings::default();
         s.ui.font_ui_size = 26.0;
         let t = Theme::from_settings(&s);
         assert_eq!(t.font_size(FontRole::Body), 26.0);
-        assert_eq!(t.font_size(FontRole::Small), 13.0, "不该动别的字号");
+        assert_eq!(t.font_size(FontRole::Small), 19.0, "13/18 × 26 = 18.8 → 19");
+        assert_eq!(t.font_size(FontRole::Heading), 35.0, "24/18 × 26 = 34.7 → 35");
+        assert_eq!(t.font_size(FontRole::Mono), 20.0, "14/18 × 26 = 20.2 → 20");
+    }
+
+    #[test]
+    fn default_ui_size_reproduces_the_builtin_table() {
+        // 默认 18 必须原样还原内置那套，否则一启动就跟设计稿对不上。
+        let t = Theme::from_settings(&Settings::default());
+        assert_eq!(t.font_size(FontRole::Body), 18.0);
+        assert_eq!(t.font_size(FontRole::Small), 13.0);
+        assert_eq!(t.font_size(FontRole::Heading), 24.0);
+        assert_eq!(t.font_size(FontRole::Mono), 14.0);
+    }
+
+    #[test]
+    fn ui_size_keeps_the_order_and_the_ratios() {
+        // 任何档位下都得保持 Heading > Body > Mono ≈ Small，且全是整数。
+        for body in [9.0f32, 12.0, 18.0, 24.0, 32.0] {
+            let t = Theme::light().with_ui_size(body);
+            let (b, s_, h, m) = (
+                t.font_size(FontRole::Body),
+                t.font_size(FontRole::Small),
+                t.font_size(FontRole::Heading),
+                t.font_size(FontRole::Mono),
+            );
+            assert!(h > b, "标题必须大于正文：{body} → {h} vs {b}");
+            assert!(b > s_, "正文必须大于小字：{body} → {b} vs {s_}");
+            assert!(b > m, "正文必须大于等宽：{body} → {b} vs {m}");
+            for v in [b, s_, h, m] {
+                assert_eq!(v.fract(), 0.0, "字号必须是整数，实际 {v}（body={body}）");
+                assert!(v >= 6.0, "字号小到看不清了：{v}（body={body}）");
+            }
+        }
+    }
+
+    #[test]
+    fn ui_size_ignores_garbage() {
+        // 坏值不许把界面排崩：保留主题包原值。
+        let t = Theme::light().with_ui_size(f32::NAN);
+        assert_eq!(t.font_size(FontRole::Body), 18.0);
+        let t = Theme::light().with_ui_size(0.0);
+        assert_eq!(t.font_size(FontRole::Small), 13.0);
     }
 
     #[test]

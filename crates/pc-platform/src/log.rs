@@ -122,6 +122,95 @@ impl AppLog {
     }
 }
 
+// ---------- 留存天数：按文件名里的日期清理 ----------
+
+/// 把 `y-m-d` 换算成"1970-01-01 起第几天"。
+///
+/// 用 Howard Hinnant 的 `days_from_civil`：十来行、没有查表、不用 `chrono`。
+/// 日期比较要比"几个月几个月的进位"，自己写必然出错。
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y } as i64;
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = ((m as i64) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// 从文件名里读日期。**只认本程序自己写的两种名字**，别的一律 `None`。
+///
+/// - `app-2026-10-31.log`、`app-2026-10-31.alt1.log`
+/// - `crash-20261031_101530.txt`
+///
+/// 为什么必须这么保守：日志目录是**用户能改的**（可能指到一个满是文件的目录）。
+/// "把三天前的文件都删了"在这里等于删用户的数据——只碰自己写的那两个前缀。
+fn date_of_name(name: &str) -> Option<(i32, u32, u32)> {
+    if let Some(rest) = name.strip_prefix("app-") {
+        // 后缀也要对得上：`app-2026-10-29.bak` 不是我们写的，别删。
+        if !name.ends_with(".log") {
+            return None;
+        }
+        let mut it = rest.split('-');
+        let y = it.next()?.parse().ok()?;
+        let m = it.next()?.parse().ok()?;
+        // 第三段是 `31.log` / `31.alt1.log`：只取前两位数字。
+        let d = it.next()?.chars().take(2).collect::<String>().parse().ok()?;
+        return Some((y, m, d));
+    }
+    if let Some(rest) = name.strip_prefix("crash-") {
+        if !name.ends_with(".txt") {
+            return None;
+        }
+        // `20261031_101530`
+        let y = rest.get(0..4)?.parse().ok()?;
+        let m = rest.get(4..6)?.parse().ok()?;
+        let d = rest.get(6..8)?.parse().ok()?;
+        return Some((y, m, d));
+    }
+    None
+}
+
+/// 按留存天数清理旧日志，返回删掉几个文件。
+///
+/// `keep_days` 是**保留的天数（含今天）**：留 30 天 = 今天往前数 30 天都留下，
+/// 第 31 天及更早的删掉。`today` 由调用方给（时钟只在一处读，测试也好写）。
+///
+/// 三条防守：目录不存在不算错（还没写过日志）；`keep_days == 0` 不清（配置下限
+/// 已经是 1，这里再守一道）；**不认识的文件名一个都不碰**。
+pub fn purge_old_logs(dir: &Path, keep_days: u32, today: (i32, u32, u32)) -> usize {
+    if keep_days == 0 {
+        return 0;
+    }
+    let cutoff = days_from_civil(today.0, today.1, today.2) - (keep_days as i64 - 1);
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some((y, m, d)) = date_of_name(&name) else {
+            continue;
+        };
+        if days_from_civil(y, m, d) < cutoff && fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// 建目录并验证**真能写进去**（写一个探针文件再删掉）。
+///
+/// 只在"用户选了日志目录"时用：不可写的目录如果放过去，表现是"日志一条没有"，
+/// 用户根本不会想到是目录选错了。宁可当场拒绝并说清原因。
+pub fn ensure_writable_dir(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("create failed: {e}"))?;
+    let probe = dir.join(".pc-write-probe");
+    fs::write(&probe, b"ok").map_err(|e| format!("write failed: {e}"))?;
+    let _ = fs::remove_file(&probe);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,8 +246,86 @@ mod tests {
     }
 
     #[test]
-    fn line_starts_with_a_stamp_and_level_tag() {
-        let dir = std::env::temp_dir().join("pc-log-stamp-test");
+    fn civil_day_numbers_are_sane() {
+        // 1970-01-01 是第 0 天；2026-11-01 比 2026-10-01 正好大 31 天。
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(
+            days_from_civil(2026, 11, 1) - days_from_civil(2026, 10, 1),
+            31
+        );
+        // 闰年 2 月 29 日存在，且比 2 月 28 日晚一天。
+        assert_eq!(
+            days_from_civil(2024, 2, 29) - days_from_civil(2024, 2, 28),
+            1
+        );
+    }
+
+    #[test]
+    fn date_comes_from_our_own_file_names_only() {
+        assert_eq!(date_of_name("app-2026-10-31.log"), Some((2026, 10, 31)));
+        assert_eq!(
+            date_of_name("app-2026-10-31.alt1.log"),
+            Some((2026, 10, 31))
+        );
+        assert_eq!(
+            date_of_name("crash-20261031_101530.txt"),
+            Some((2026, 10, 31))
+        );
+        // 不是我们写的文件：一个都不认（用户可能把日志目录指到别处）。
+        assert_eq!(date_of_name("notes.txt"), None);
+        assert_eq!(date_of_name("app-x.txt"), None);
+        assert_eq!(date_of_name("2026-10-31.log"), None);
+        assert_eq!(date_of_name("crash-.txt"), None);
+    }
+
+    #[test]
+    fn purge_keeps_the_window_and_never_touches_foreign_files() {
+        let dir = std::env::temp_dir().join("pc-log-purge-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // 今天 2026-11-01，留 3 天 → 保留 10-30 / 10-31 / 11-01，删 10-29 及更早。
+        for name in [
+            "app-2026-11-01.log",
+            "app-2026-10-31.log",
+            "app-2026-10-30.alt1.log",
+            "app-2026-10-29.log",
+            "crash-20261015_090000.txt",
+            "notes.txt",          // 用户自己的文件
+            "app-2026-10-29.bak", // 我们的前缀但不是日志名字
+        ] {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        let n = purge_old_logs(&dir, 3, (2026, 11, 1));
+        assert_eq!(n, 2, "只该删 10-29 那份 app 与 10-15 那份 crash");
+        for kept in [
+            "app-2026-11-01.log",
+            "app-2026-10-31.log",
+            "app-2026-10-30.alt1.log",
+            "notes.txt",
+        ] {
+            assert!(dir.join(kept).exists(), "{kept} 不该被删");
+        }
+        // 0 天 = 不清（配置下限已是 1，这里再守一道）。
+        assert_eq!(purge_old_logs(&dir, 0, (2026, 11, 1)), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_writable_dir_creates_and_reports_failure() {
+        let dir = std::env::temp_dir().join("pc-log-writable-test/inner");
+        let _ = fs::remove_dir_all(std::env::temp_dir().join("pc-log-writable-test"));
+        assert!(ensure_writable_dir(&dir).is_ok(), "可写目录该通过");
+        assert!(dir.exists());
+        // 指向一个**文件**（不是目录）时必然失败。
+        let file = std::env::temp_dir().join("pc-log-writable-test-file");
+        fs::write(&file, b"x").unwrap();
+        assert!(ensure_writable_dir(&file).is_err(), "文件路径该被拒绝");
+        let _ = fs::remove_file(&file);
+        let _ = fs::remove_dir_all(std::env::temp_dir().join("pc-log-writable-test"));
+    }
+
+    #[test]
+    fn line_starts_with_a_stamp_and_level_tag() {        let dir = std::env::temp_dir().join("pc-log-stamp-test");
         let _ = fs::remove_dir_all(&dir);
         let log = AppLog::new(&dir);
         let path = log.append(&DiagEvent::new(Level::Info, "x")).unwrap();
@@ -170,7 +337,6 @@ mod tests {
     }
 
     /// 主文件写不进去时必须换名字写，**不能丢这一行**。
-    ///
     /// 用「把主文件设成只读」模拟"被别的程序占着"：两者在我们的写入视角下
     /// 都是 `open(GENERIC_WRITE)` 失败，是同一段回退逻辑。
     #[test]

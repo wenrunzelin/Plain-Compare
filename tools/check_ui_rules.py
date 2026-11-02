@@ -191,6 +191,7 @@ SETTINGS_PREFIX = {
     "Settings": "",
     "UiSettings": "ui",
     "DiffSettings": "diff",
+    "TextSettings": "text",
     "WindowSettings": "window",
     "LogSettings": "log",
 }
