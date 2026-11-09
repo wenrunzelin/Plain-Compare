@@ -43,8 +43,11 @@ pub fn root_of(path: &str) -> Option<String> {
     None
 }
 
-/// 剩余空间的可读标签（如 `399 GB`）。取不到返回 `None`。
-pub fn free_space_label(root: &str) -> Option<String> {
+/// 可用 / 总容量（字节）。查不到返回 `None`。
+///
+/// 覆盖预检要的是**数字**（"写完还剩多少"），不是标签；标签由
+/// [`free_space_label`] 从同一份数换算，两处不各调一次系统接口。
+pub fn space(root: &str) -> Option<(u64, u64)> {
     let wide: Vec<u16> = OsStr::new(root)
         .encode_wide()
         .chain(std::iter::once(0))
@@ -52,32 +55,23 @@ pub fn free_space_label(root: &str) -> Option<String> {
     let (mut free, mut total, mut total_free) =
         (ULongLong::zero(), ULongLong::zero(), ULongLong::zero());
     // SAFETY: 三个 out 指针都指向本函数栈上的有效对象，入参是 NUL 结尾的宽字符串。
-    let ok = unsafe {
-        GetDiskFreeSpaceExW(&wide[0], &mut free, &mut total, &mut total_free)
-    };
+    let ok = unsafe { GetDiskFreeSpaceExW(&wide[0], &mut free, &mut total, &mut total_free) };
     if ok == 0 {
         return None;
     }
-    Some(human_bytes(free.value()))
+    Some((free.value(), total.value()))
 }
 
-/// 字节数 → 短标签。**整数**：状态栏是扫一眼的信息，小数位只会让它更长。
-fn human_bytes(bytes: u64) -> String {
-    const GB: u64 = 1024 * 1024 * 1024;
-    const MB: u64 = 1024 * 1024;
-    if bytes >= GB {
-        format!("{} GB", bytes / GB)
-    } else if bytes >= MB {
-        format!("{} MB", bytes / MB)
-    } else {
-        format!("{} KB", bytes / 1024)
-    }
+/// 剩余空间的可读标签（如 `399 GB`）。取不到返回 `None`。
+pub fn free_space_label(root: &str) -> Option<String> {
+    // 单位规则在 `pc_core::bytes`（这里选"整数"那一档：状态栏是扫一眼的信息）。
+    space(root).map(|(free, _)| pc_core::bytes::human_whole(free))
 }
 
 #[cfg(test)]
 mod tests {
     // 只导入用得到的名字：本文件没有 `use gpui::*`，但保持全项目一致的写法。
-    use super::{human_bytes, root_of};
+    use super::root_of;
 
     #[test]
     fn root_of_takes_the_drive_letter() {
@@ -88,10 +82,4 @@ mod tests {
         assert_eq!(root_of("relative\\dir"), None);
     }
 
-    #[test]
-    fn human_bytes_picks_a_unit() {
-        assert_eq!(human_bytes(5 * 1024 * 1024 * 1024), "5 GB");
-        assert_eq!(human_bytes(3 * 1024 * 1024), "3 MB");
-        assert_eq!(human_bytes(2048), "2 KB");
-    }
 }

@@ -69,6 +69,17 @@ impl OpLog {
         self.stamps.is_empty()
     }
 
+    /// 全部内容（不带时间戳）。**给 dump 与判据用**：
+    /// "有没有写那一行回执"只能从数据里读，截图上分辨不出措辞。
+    pub fn texts(&self) -> Vec<String> {
+        self.texts.iter().cloned().collect()
+    }
+
+    /// 最近一行。界面只画最近几行，判据一般也只看最后一句。
+    pub fn last(&self) -> Option<&str> {
+        self.texts.back().map(String::as_str)
+    }
+
     pub fn cap(&self) -> usize {
         self.cap
     }

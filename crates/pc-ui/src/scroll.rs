@@ -140,7 +140,7 @@ pub fn v_scroll_bar(
                     .flex_none()
                     // 轨道比滑块宽 2 倍：4px 的轨道在深色主题下几乎看不见，
                     // 滑块本身也才 4px，用户看到的就是一条细线。
-                    .w(px(6.0))
+                    .w(px(6.0))  // g8-ok: 滚动条宽 6px：图形尺寸
                     .h_full()
                     .rounded_full()
                     // 轨道用 `Divider` 而不是 `SurfaceAlt`：`SurfaceAlt` 跟输入框、
@@ -153,7 +153,7 @@ pub fn v_scroll_bar(
                             .absolute()
                             .top(px(thumb_top))
                             .left(px(1.0))
-                            .w(px(4.0))
+                            .w(px(4.0))  // g8-ok: 滚动条滑块宽 4px
                             .h(px(thumb_h))
                             .rounded_full()
                             .bg(rgb(theme.color(Role::TextDisabled))),

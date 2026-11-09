@@ -34,7 +34,9 @@ const HELP: &str = "\
 无界面模式（不开窗口，给脚本与 AI 工具用）:
   --cli <能力> [--参数 值] 执行一次能力并把结果打成 JSON，成功退出码 0、失败 2
                         能力: get_config / set_config / reset_config /
-                              export_config / import_config / list_commands / get_state
+                              export_config / import_config / list_commands /
+                              audit_lang / export_lang / get_state /
+                              scan_dir / compare_pair / compare_result / compare_tree
   --mcp                 在 stdio 上说 MCP（JSON-RPC 2.0），供 AI 工具调用；
                         tools 列表由同一张能力表生成，与 --cli 一一对应
 
@@ -43,7 +45,18 @@ const HELP: &str = "\
   --dump-state <文件>   把当前视图状态写成 JSON 后退出（可测性钩子）
   --diag-dispatch <命令> 启动后程序化分发一次该命令（验证 keymap -> action 通路）
   --diag-open-pair <左> <右> 启动后程序化开一条会话（判据得先有会话才能验别的）
+  --diag-rule <键=值>    配合 --diag-open-pair：给这条会话带一条过滤规则，可重复
+                         键：include_files / exclude_files / include_folders / exclude_folders
+                         值：分号分隔通配符（例 `exclude_files=*.ttf`）
   --diag-log-lines <条数> 往日志面板灌这么多条假日志（造装不下的场景，正常操作造不出来）
+  --diag-tab-menu <下标> 启动后给第 n 个标签开右键菜单（判「菜单贴在哪个位置」用）
+  --diag-filter-flyout   启动后把工具栏「差别▾」的下拉摆出来（判「Esc 收不收得掉」用）
+  --diag-ctx <行>:<left|right>:<open|reveal|menu>
+                         在表格第 N 行、某一列上开右键菜单；带 reveal/menu 时
+                         连资源管理器那一项一起走一遍（菜单是自绘的，脚本点不到）
+  --diag-side left|right 把目标侧设成这一侧（「选择本侧…」「粘贴落到哪」都要它）
+  --diag-big-rows <行数> 往比较页表格灌这么多假行（压十万行下的窗口化与滚动）
+  --diag-copy-cancel-after <毫秒> 配合 --diag-copy-run：开始复制后这么多毫秒替用户点「取消」
   --diag-task <次数>     启动后自动跑一次压力任务（验证进度、取消、界面不卡）
   --diag-cancel-after <毫秒> 配合 --diag-task，跑这么多毫秒后自动取消
   --diag-panic          故意触发一次 panic，用于验证崩溃记录（仅调试版）
@@ -58,9 +71,14 @@ fn main() -> ExitCode {
     // ⚠ 崩溃记录必须早于任何可能 panic 的代码——包括参数解析。
     // 装晚了就会出现"启动就崩、什么都没留下"的最坏情况。
     let exe_dir = pc_platform::exe_dir().unwrap_or_else(|_| PathBuf::from("."));
-    pc_platform::crash::install(exe_dir.join("Logs"));
+    // 用户数据（配置 / 现场 / 会话历史）放**用户目录**，不放 exe 旁边。
+    // 原来放 exe 同级 = 开发期就是 `target/debug/`：`cargo clean`、换构建、
+    // 甚至"收工时清场"都会把用户保存的会话一起删掉（2026-11-04 搭档实报）。
+    let data_dir = pc_platform::data_dir();
+    pc_platform::migrate_legacy_files(&exe_dir, &data_dir);
+    pc_platform::crash::install(data_dir.join("Logs"));
 
-    match run(exe_dir) {
+    match run(exe_dir, data_dir) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("{}: {}", APP_NAME, msg);
@@ -69,7 +87,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(exe_dir: PathBuf) -> Result<(), String> {
+/// `exe_dir` = 程序目录（只用来取随程序走的资源：语言包）；\
+/// `data_dir` = 用户数据目录（配置、现场、日志、会话归档）。
+///
+/// 两者分开是 **2026-11-04 的一条实报教训**：合在一起时，用户数据跟着 `exe` 住在
+/// `target/debug/`，一次清场或一次 `cargo clean` 就把会话历史清空。
+fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     let mut dump_state_to: Option<PathBuf> = None;
     let mut diag_dispatch: Option<CommandId> = None;
     let mut diag_task: Option<u64> = None;
@@ -78,11 +101,72 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
     let mut start_page: Option<pc_ui::Page> = None;
     // 可重复：每给一次开一条会话（多条标签才测得了拖拽）。
     let mut diag_open_pair: Vec<(String, String)> = Vec::new();
+    let mut diag_rules: Vec<(String, String)> = Vec::new();
+    let mut diag_toggle: Vec<String> = Vec::new();
+    let mut diag_select: Vec<String> = Vec::new();
+    let mut diag_filter: Option<String> = None;
+    // 诊断：展开族（`all` / `collapse` / `+相对路径` / `-相对路径`），可重复。
+    let mut diag_expand: Vec<String> = Vec::new();
+    // 同上，但在**选中之后**执行：判"展开后选中认回原来那一行"只能这个顺序。
+    let mut diag_expand_after: Vec<String> = Vec::new();
+    // 诊断：导航（`next` / `prev`），可重复；顺序即按键顺序（P3 判据靠它）。
+    let mut diag_nav: Vec<String> = Vec::new();
+    // 诊断：查找词，等价"Ctrl+F 输入 + 回车"。
+    let mut diag_find: Option<String> = None;
+    // 诊断：按键序列（`up` / `down` / `ctrl-a`），按顺序"按"下去。
+    // P0 的键盘路径（方向键移光标、Ctrl+A 全选本侧）在 dump 里没有窗口可造，
+    // 只能由程序把 KeyDownEvent 递给同一个分派函数 `Shell::compare_key`。
+    let mut diag_key: Vec<String> = Vec::new();
+    // 诊断：**选中之后**再换视图过滤器（P0 的"重排作废"就发生在这一刻）。
+    let mut diag_filter_after: Option<String> = None;
+    // 诊断：启动后连按 N 次 F5（刷新）。可重复给，次数即"连按几次"。
+    let mut diag_refresh: Vec<String> = Vec::new();
+    // 诊断：把某行的基线**前移 N 秒**（模拟"上次载入时它是 N 秒前的样子"）。
+    // 判"容差内的小幅改动会不会被检出"必须能造出这个历史差。
+    let mut diag_touch: Vec<String> = Vec::new();
+    let mut diag_addr: Vec<String> = Vec::new();
+    // 诊断：把某行已登记的"首次可疑时间"推 N 秒（模拟"这一侧被同步成了别的时间"）。
+    let mut diag_shift_orig: Vec<String> = Vec::new();
     // 诊断：往当前会话灌 N 行日志（判据要造"装不下"这个场景）。
     let mut diag_log_lines: Option<u32> = None;
+    let mut diag_big_rows: Option<usize> = None;
     // 分离过来的实例：读一份交接单开路，并且**不写 state.json**（单写者）。
     let mut open_session: Option<PathBuf> = None;
     let mut diag_detach: Option<usize> = None;
+    // 诊断：`--diag-tab-menu <下标>` → 直接给第 n 个标签开右键菜单。
+    // 菜单的**位置**是算出来的（标签左边界 + 标签条下沿），只有真开一次才报得出来；
+    // 鼠标右键没法在无界面模式里合成。
+    let mut diag_tab_menu: Option<usize> = None;
+    // 诊断：`--diag-filter-flyout` → 启动就把「差别▾」的下拉摆出来。
+    // 三角只有几像素宽，脚本点不中（实测横扫 296–330 一个都没命中）；
+    // 而"Esc / 点别处 / 失活"三条收口都得有个开着的浮层才验得了。
+    let mut diag_filter_flyout = false;
+    // 诊断：`--diag-side left|right` → 目标侧。默认左侧（旧栈 `FTargetSide` 的出厂值）。
+    let mut diag_side: Option<bool> = None;
+    // 诊断：`--diag-copy left|right` → 启动就走一次复制（预演 → 打开复制对话框）。
+    // 复制对话框是独立模态窗口，脚本点不到里面的按钮；没有这条参数就只能在
+    // 人工测试里看见它。
+    let mut diag_copy: Option<bool> = None;
+    // 诊断：`--diag-align cut|copy|paste|delete|rename:<名字>` → 启动就走一次对齐类动作。
+    // 对齐类要"有选中行"才走得通，而脚本点不到表格行；这个参数让整条链路
+    // （剪贴板 → 预演 → 对话框 → 落盘）能在真盘上跑一遍。
+    let mut diag_align: Option<String> = None;
+    // 诊断：`--diag-ctx <行>:<left|right>:<open|reveal|menu>` → 表格右键菜单那两项。
+    // 菜单是自绘的，脚本点不到第 19、20 项。
+    let mut diag_ctx: Option<String> = None;
+    // 诊断：`--diag-copy-run` → 打开复制对话框后**直接开始执行**（不等点「是」）。
+    // 进度段只有几秒，脚本点按钮的窗口期太短；有这条参数才能稳定截到它。
+    let mut diag_copy_run = false;
+    // 诊断：复制开始 N 毫秒后替用户点「取消」（真盘取消的判据要用）。
+    let mut diag_copy_cancel_after: Option<u64> = None;
+    // 诊断：`--diag-align-run` → 对齐对话框打开后直接点「是」（脚本点不到窗口按钮）。
+    let mut diag_align_run = false;
+    // 诊断：这次复制用哪种覆盖方式。默认「新替旧」——与菜单里那条默认项一致。
+    let mut diag_copy_mode = pc_core::ConflictMode::NewerWins;
+    // 诊断：假装磁盘放不下「旧文件 + 新文件」，把需要用户拍板的那一档摆出来。
+    let mut diag_prerelease = false;
+    // 连勾选态一起模拟：`--diag-prerelease=tick`。旧栈的 `FQuietPrerelease` 同一个用途。
+    let mut diag_prerelease_tick = false;
     // 诊断：`--diag-edit saved:0` / `--diag-edit auto:1` → 直接开那条的编辑窗。
     let mut diag_edit: Vec<(bool, usize)> = Vec::new();
     // 位置参数：资源管理器右键菜单会这样递两个路径过来。
@@ -92,7 +176,11 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
     let mut pair_left: Option<String> = None;
     // 注册 / 注销系统右键菜单：界面里那两个按钮走同一条路。
     // 留命令行入口是为了绿色版批量部署（以及让判据不必点坐标）。
+    let mut pair_with_error: Option<String> = None;
+    let mut shell_status = false;
+    let mut shell_forget = false;
     let mut shell_register = false;
+
     let mut shell_unregister = false;
 
     let mut it = std::env::args().skip(1);
@@ -108,11 +196,11 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
             // 剩下的参数全部交给 cli 模块（它自己解析 `--key value`）。
             "--cli" => {
                 let rest: Vec<String> = it.by_ref().collect();
-                return cli::run(&exe_dir, &rest);
+                return cli::run(&data_dir, &rest);
             }
             // MCP：stdio 上的 JSON-RPC，长驻到 stdin 关闭。
             "--mcp" => {
-                return mcp::serve(&exe_dir);
+                return mcp::serve(&data_dir);
             }
             "--version" | "-V" => {
                 println!("{} {}", APP_NAME, env!("CARGO_PKG_VERSION"));
@@ -143,6 +231,114 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
                 let v = it.next().ok_or("--diag-detach 需要一个标签下标")?;
                 diag_detach = Some(v.parse::<usize>().map_err(|e| format!("下标不是数字：{e}"))?);
             }
+            // 诊断：给第 n 个标签开右键菜单（判"菜单贴在哪个位置"要用）。
+            "--diag-tab-menu" => {
+                let v = it.next().ok_or("--diag-tab-menu 需要一个标签下标")?;
+                diag_tab_menu =
+                    Some(v.parse::<usize>().map_err(|e| format!("下标不是数字：{e}"))?);
+            }
+            "--diag-filter-flyout" => diag_filter_flyout = true,
+            "--diag-side" => {
+                let v = it.next().ok_or("--diag-side 需要 left 或 right")?;
+                diag_side = Some(match v.as_str() {
+                    "left" => true,
+                    "right" => false,
+                    other => return Err(format!("--diag-side 只认 left/right，收到：{other}")),
+                });
+            }
+            "--diag-copy" => {
+                let v = it.next().ok_or("--diag-copy 需要 left 或 right")?;
+                // `left` / `right`，可带 `:模式`（newer / fill / force / forceold）。
+                let (side, mode) = match v.split_once(':') {
+                    Some((s, m)) => (s, Some(m)),
+                    None => (v.as_str(), None),
+                };
+                diag_copy = Some(match side {
+                    "left" => true,
+                    "right" => false,
+                    other => return Err(format!("--diag-copy 只认 left/right，收到：{other}")),
+                });
+                if let Some(m) = mode {
+                    diag_copy_mode = match m {
+                        "newer" => pc_core::ConflictMode::NewerWins,
+                        "fill" => pc_core::ConflictMode::FillMissing,
+                        "force" => pc_core::ConflictMode::ForceOverwrite,
+                        "forceold" => pc_core::ConflictMode::ForceOlderWins,
+                        other => {
+                            return Err(format!(
+                                "--diag-copy 的模式只认 newer/fill/force/forceold，收到：{other}"
+                            ))
+                        }
+                    };
+                }
+            }
+            "--diag-align" => {
+                let v = it
+                    .next()
+                    .ok_or("--diag-align 需要 cut / copy / paste / delete / rename:<名字>")?;
+                let op = v.split(':').next().unwrap_or("");
+                if !matches!(
+                    op,
+                    "cut"
+                        | "copy"
+                        | "paste"
+                        | "paste-empty"
+                        | "cut-paste"
+                        | "paste-into"
+                        | "delete"
+                        | "rename"
+                        | "rename-open"
+                ) {
+                    return Err(format!(
+                        "--diag-align 只认 cut/copy/paste/delete/rename，收到：{v}"
+                    ));
+                }
+                diag_align = Some(v);
+            }
+            "--diag-align-run" => diag_align_run = true,
+            // 诊断：在表格第 N 行、某一列上开右键菜单，可选地走资源管理器那一项。
+            // 菜单是自绘的，脚本点不到第 19、20 项。
+            "--diag-ctx" => {
+                let v = it
+                    .next()
+                    .ok_or("--diag-ctx 需要 <行>:<left|right>:<动作>[;<行>:<left|right>:<动作>]")?;
+                // 多段是为了"先记左侧、再与另一个目录比"这类两步动作：
+                // `folder_left` 是内存状态，拆成两次起进程就丢了。
+                for one in v.split(';') {
+                    let parts: Vec<&str> = one.split(':').collect();
+                    if parts.len() < 2
+                        || parts[0].parse::<usize>().is_err()
+                        || !matches!(parts[1], "left" | "right")
+                        || !{
+                            let a = parts.get(2).copied().unwrap_or("open");
+                            matches!(
+                                a,
+                                "open" | "reveal" | "menu" | "pick-left" | "pair"
+                                    | "pick-exact" | "pair-exact" | "mark-special"
+                            ) || a == "exact"
+                                || a.starts_with("exact:")
+                        }
+                    {
+                        return Err(format!(
+                            "--diag-ctx 每段都应写成 <行>:<left|right>:<动作>（open/reveal/menu/pick-left/pair/pick-exact/pair-exact/exact[:cmsb[!]]），收到：{one}"
+                        ));
+                    }
+                }
+                diag_ctx = Some(v);
+            }
+            "--diag-copy-run" => diag_copy_run = true,
+            "--diag-copy-cancel-after" => {
+                let v = it.next().ok_or("--diag-copy-cancel-after 需要毫秒数")?;
+                diag_copy_cancel_after = Some(
+                    v.parse::<u64>()
+                        .map_err(|e| format!("--diag-copy-cancel-after 不是数字：{e}"))?,
+                );
+            }
+            "--diag-prerelease" => diag_prerelease = true,
+            "--diag-prerelease=tick" => {
+                diag_prerelease = true;
+                diag_prerelease_tick = true;
+            }
             "--diag-edit" => {
                 let v = it.next().ok_or("--diag-edit 需要 <saved|auto>:<下标>")?;
                 let (list, idx) = v.split_once(':').ok_or("格式应为 saved:0 或 auto:1")?;
@@ -161,18 +357,34 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
             "--pair-with" => {
                 let right = it.next().ok_or("--pair-with 需要一个路径")?;
                 match pc_platform::shell_menu::left_path() {
+                    // 左侧在盘上已经不在了：**清掉记录**（04-§12.2「下次启动自动清掉」）。
+                    Some(left) if !std::path::Path::new(&left).exists() => {
+                        let _ = pc_platform::shell_menu::clear_left();
+                        pair_with_error = Some(format!(
+                            "上次记下的左侧文件已经不在了：\n{left}\n\n请在要当左侧的文件上重新选择「设为 Plain Compare 比较左侧」。"
+                        ));
+                    }
                     Some(left) => {
                         positional.push(left);
                         positional.push(right);
                     }
-                    // 没设过左侧却出现了这一项：注册表里的键是旧的。说清楚，别开一个空窗口。
-                    None => return Err("还没有设过比较左侧（右键菜单里的第一项）".into()),
+                    // 没设过左侧却出现了这一项：注册表里的键是旧的。
+                    None => {
+                        pair_with_error = Some(
+                            "还没有设过比较左侧。\n\n先在一个文件上右键选择「设为 Plain Compare 比较左侧」，再对另一个文件选「与…比较」。"
+                                .to_string(),
+                        );
+                    }
                 }
             }
             "--pair-left" => {
                 let v = it.next().ok_or("--pair-left 需要一个路径")?;
                 pair_left = Some(v);
             }
+            // 只读状态：判据与用户排查都用它（`reg.exe` 在很多环境里被策略拦掉）。
+            "--shell-status" => shell_status = true,
+            // 忘掉记住的左侧（与 `--pair-left` 对称，判据用完要能还原现场）。
+            "--forget-left" => shell_forget = true,
             "--register-shell" => shell_register = true,
             "--unregister-shell" => shell_unregister = true,
             // 会话分离：新实例从这里接手一条会话。
@@ -180,12 +392,94 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
                 let v = it.next().ok_or("--open-session 需要一份交接文件")?;
                 open_session = Some(PathBuf::from(v));
             }
+            "--diag-rule" => {
+                let raw = it.next().ok_or("--diag-rule 需要 键=值")?;
+                let (k, v) = raw
+                    .split_once('=')
+                    .ok_or("--diag-rule 的格式是 键=值")?;
+                diag_rules.push((k.to_string(), v.to_string()));
+            }
             "--diag-open-pair" => {
                 let left = it.next().ok_or("--diag-open-pair 需要左路径")?;
                 let right = it.next().ok_or("--diag-open-pair 需要右路径")?;
                 diag_open_pair.push((left, right));
             }
             // 诊断：跑一次压力任务。验证三条判据（能报进度 / 能取消 / 界面不卡）。
+            // 展开某个相对路径。判据要断言展开后第几行是什么，
+            // 而展开是鼠标点击的结果，命令行造不出来。
+            "--diag-toggle" => {
+                let v = it.next().ok_or("--diag-toggle 需要一个相对路径")?;
+                diag_toggle.push(v.to_string());
+            }
+            // P0 的选中：`<行号>:<left|right>[:ctrl|shift]`，可重复（按顺序执行，
+            // 于是 Ctrl / Shift 这种"连续动作"能一次造出来）。`reset` = 触发一次重投影。
+            "--diag-select" => {
+                let v = it
+                    .next()
+                    .ok_or("--diag-select 需要 行号:侧[:修饰键] 或 reset")?;
+                diag_select.push(v.to_string());
+            }
+            // 视图过滤器。判"大目录只看差异"要用它造出非默认视图。
+            "--diag-filter" => {
+                let v = it.next().ok_or("--diag-filter 需要一个过滤器键")?;
+                diag_filter = Some(v.to_string());
+            }
+            // 展开族：判据要能造出"全部展开 / 折叠某一支"的现场（P2）。
+            // 值：`all` = 全部展开，`collapse` = 全部收起，
+            // `+rel` = 展开这一支，`-rel` = 折叠这一支。
+            "--diag-expand" => {
+                let v = it
+                    .next()
+                    .ok_or("--diag-expand 需要 all / collapse / +相对路径 / -相对路径")?;
+                diag_expand.push(v.to_string());
+            }
+            // 再给一份"选中之后再展开"的动作（顺序是判据的一部分）。
+            "--diag-expand-after" => {
+                let v = it
+                    .next()
+                    .ok_or("--diag-expand-after 需要 all / collapse / +相对路径 / -相对路径")?;
+                diag_expand_after.push(v.to_string());
+            }
+            "--diag-nav" => {
+                let v = it.next().ok_or("--diag-nav 需要 next / prev")?;
+                diag_nav.push(v.to_string());
+            }
+            "--diag-touch" => {
+                let v = it.next().ok_or("--diag-touch 需要 <相对路径>:<秒>")?;
+                diag_touch.push(v.to_string());
+            }
+            "--diag-addr" => {
+                let v = it.next().ok_or("--diag-addr 需要 <left|right>:<路径>")?;
+                diag_addr.push(v.to_string());
+            }
+            "--diag-shift-orig" => {
+                let v = it.next().ok_or("--diag-shift-orig 需要 <相对路径>:<秒>")?;
+                diag_shift_orig.push(v.to_string());
+            }
+            "--diag-refresh" => {
+                // 值 = 连按几次（`2` 就是"连按两次 F5"，判"标记不许少"用）。
+                let v = it.next().ok_or("--diag-refresh 需要次数")?;
+                diag_refresh.push(v.to_string());
+            }
+            "--diag-filter-after" => {
+                let v = it.next().ok_or("--diag-filter-after 需要一个过滤器键")?;
+                diag_filter_after = Some(v.to_string());
+            }
+            "--diag-key" => {
+                let v = it.next().ok_or("--diag-key 需要 up / down / ctrl-a")?;
+                diag_key.push(v.to_string());
+            }
+            "--diag-find" => {
+                let v = it.next().ok_or("--diag-find 需要一个查找词")?;
+                diag_find = Some(v.to_string());
+            }
+            "--diag-big-rows" => {
+                let v = it.next().ok_or("--diag-big-rows 需要一个行数")?;
+                diag_big_rows = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("行数不是数字：{e}"))?,
+                );
+            }
             "--diag-log-lines" => {
                 let v = it.next().ok_or("--diag-log-lines 需要一个行数")?;
                 diag_log_lines = Some(v.parse::<u32>().map_err(|e| format!("行数不是数字：{e}"))?);
@@ -234,7 +528,7 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
     // 这一份是**读配置之前**的日志：那时还不知道用户把日志目录改到哪了，
     // 先落在 exe 旁边——启动早期的失败（配置坏了、语言包缺了）不能因为
     // "还没读到日志目录"而丢掉。读完配置后换成用户选的目录（见下面 `log`）。
-    let boot_log = AppLog::new(exe_dir.join("Logs"));
+    let boot_log = AppLog::new(data_dir.join("Logs"));
 
     let mode = if dump_state_to.is_some() { "dump" } else { "gui" };
     let started = DiagEvent::new(
@@ -267,7 +561,7 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
 
     // ⚠ 必须在建主窗口之前读完：主题决定窗口首帧的颜色，
     // 读晚了会先闪一帧默认色（见 `docs/CONVENTIONS.md` · 启动时序）。
-    let config_path = exe_dir.join("config.toml");
+    let config_path = data_dir.join("config.toml");
     let config = load_config(&config_path, &boot_log);
     // 之后所有取配置都经 `config.effective()`，写经 `config.set()`。
     let settings = config.effective().clone();
@@ -275,7 +569,7 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
     // 日志落点：用户选了就用用户的，留空 = exe 旁的 `Logs`；选过的目录不可写
     // （盘拔了、网络路径断了）就回落并留痕——**不能静默**，否则用户看着
     // 自己选的目录里一条日志都没有，只会以为日志功能坏了。
-    let (log_dir, log_dir_problem) = resolve_log_dir(&settings.log.dir, &exe_dir);
+    let (log_dir, log_dir_problem) = resolve_log_dir(&settings.log.dir, &data_dir);
     // 崩溃报告跟着日志目录走：先按 exe 旁装一道（读配置前就可能崩），这里改过去。
     pc_platform::crash::install(log_dir.clone());
     let log = AppLog::new(log_dir.clone());
@@ -325,7 +619,7 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
     // 而那个标记文件会多出"标记丢了 / 写不进去"两条分支。
     // 规则（条数未达上限时一份都不清）在 pc_core::log_archive，那边有单测。
     {
-        let dir = pc_platform::session_log::dir(&exe_dir);
+        let dir = pc_platform::session_log::dir(&data_dir);
         let removed = pc_platform::session_log::purge(
             &dir,
             settings.log.session_keep_days,
@@ -339,6 +633,35 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
                 format!("session log archive: purged {removed}"),
             ));
         }
+    }
+
+    // 「与左侧比较」走不通：当面说一句。
+    //
+    // dump 模式（判据）只写 stderr——弹一个等点击的框会让脚本卡死在那儿，
+    // 而"自动化被对话框挡住"是排查起来最费时的一类问题。
+    if let Some(msg) = pair_with_error {
+        if dump_state_to.is_some() {
+            eprintln!("{APP_NAME}: {msg}");
+        } else {
+            pc_platform::modal::message_box(APP_NAME, &msg);
+        }
+        return Ok(());
+    }
+
+    // 只读：注册状态 + 记住的左侧。一行一条，脚本好读。
+    if shell_status {
+        let exe = std::env::current_exe().map_err(|e| format!("取不到程序路径：{e}"))?;
+        println!("registered={}", pc_platform::shell_menu::is_registered(&exe));
+        println!(
+            "left={}",
+            pc_platform::shell_menu::left_path().unwrap_or_default()
+        );
+        return Ok(());
+    }
+
+    if shell_forget {
+        pc_platform::shell_menu::clear_left().map_err(|e| format!("清不掉左侧：{e}"))?;
+        return Ok(());
     }
 
     // 注册 / 注销系统右键菜单：界面上的两个按钮走同一套函数，这里只是命令行入口。
@@ -369,7 +692,7 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
     }
 
     // 现场也在开窗之前读：窗口位置只能在建窗时给，事后挪窗口会闪一下。
-    let state_path = exe_dir.join("state.json");
+    let state_path = data_dir.join("state.json");
     let (mut state, state_from_disk) = load_state(&state_path, &log);
 
     // 屏幕外校正（见 `docs/CONVENTIONS.md` · 屏幕外校正）：拔掉副屏之后，
@@ -423,22 +746,23 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
         }
     }
 
-    // 启动落点**四态**（搭档 2026-10-29 口径）：
+    // 启动落点（04-§9.6 / §12.2）：
     //   1. 两个目录 → 文件夹比较页
-    //   2. 两个文件、有一个不能当文本 → **文件夹比较页**（文件对也归它）
-    //   3. 两个文件、都能当文本 → 文本比较页
-    //   4. 其它（单路径 / 混合 / 无参数）→ 主页
+    //   2. 两个文件 → **同样是文件夹比较页**，表格里只有一行（"合成行"）
+    //   3. 其它（单路径 / 混合 / 无参数）→ 主页
+    //
+    // 第 2 条 2026-11-09 改过一次：以前两个能当文本的文件会被送去**文本比较页**，
+    // 而那条路（P10）还没建起来——右键"与 X 比较"点完看到的是一个空页面。
+    // 定稿 §9.6 写得很清楚：两个文件按文件夹比较页开，地址栏是两条完整路径、
+    // 表格一行、右键还能直接进精确比较。文本比较以后是**显式入口**（右键「文本比较」），
+    // 不在"给了两条路径"时替用户猜。
     let start_compare = match positional.as_slice() {
         [a, b] => {
             let dir_a = std::path::Path::new(a).is_dir();
             let dir_b = std::path::Path::new(b).is_dir();
             match (dir_a, dir_b) {
-                (true, true) => Some((ModuleKind::Folder, a.clone(), b.clone())),
-                (false, false) => {
-                    let text = pc_platform::text_probe::looks_like_text(a)
-                        && pc_platform::text_probe::looks_like_text(b);
-                    let kind = if text { ModuleKind::Text } else { ModuleKind::Folder };
-                    Some((kind, a.clone(), b.clone()))
+                (true, true) | (false, false) => {
+                    Some((ModuleKind::Folder, a.clone(), b.clone()))
                 }
                 // 一目录一文件：说不清比什么，回主页，不猜。
                 _ => None,
@@ -500,6 +824,7 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
         dump_state_to,
         diag_dispatch,
         diag_log_lines,
+        diag_big_rows,
         start_page,
         diag_task,
         diag_cancel_after_ms,
@@ -512,9 +837,35 @@ fn run(exe_dir: PathBuf) -> Result<(), String> {
         load_lang: Some(reload_lang),
         // 文件系统能力由装配层注入：界面只问"在不在、是文件还是目录"，
         // 不自己 `std::fs`（见 `pc_core::integration::FileSystem` 的说明）。
-        fs: std::rc::Rc::new(pc_platform::std_fs::StdFileSystem::new()),
+        fs: std::sync::Arc::new(pc_platform::std_fs::StdFileSystem::new()),
         diag_open_pair,
+        diag_rules,
+        diag_toggle,
+        diag_select,
+        diag_filter,
+        diag_expand,
+        diag_expand_after,
+        diag_nav,
+        diag_find,
+        diag_key,
+        diag_filter_after,
+        diag_refresh,
+        diag_touch,
+        diag_addr,
+        diag_shift_orig,
         diag_detach,
+        diag_tab_menu,
+        diag_filter_flyout,
+        diag_side,
+        diag_copy,
+        diag_copy_run,
+        diag_copy_cancel_after,
+        diag_align,
+        diag_align_run,
+        diag_ctx,
+        diag_prerelease,
+        diag_prerelease_tick,
+        diag_copy_mode,
         diag_edit,
         start_compare,
         // **启动不恢复会话栈**（用户明确要求）：
@@ -728,8 +1079,8 @@ fn load_lang(exe_dir: &Path, requested: &str, log: &AppLog) -> LangPack {
 ///
 /// 只在这里判断落点：启动日志与 `mcp` 的 `get_state` 都调它，
 /// 免得两处各写一套、报出来的路径还不一样。
-pub(crate) fn resolve_log_dir(configured: &str, exe_dir: &Path) -> (PathBuf, Option<String>) {
-    let default = exe_dir.join("Logs");
+pub(crate) fn resolve_log_dir(configured: &str, data_dir: &Path) -> (PathBuf, Option<String>) {
+    let default = data_dir.join("Logs");
     let raw = configured.trim();
     if raw.is_empty() {
         return (default, None);

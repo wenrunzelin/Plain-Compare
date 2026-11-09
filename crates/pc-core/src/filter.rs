@@ -105,27 +105,111 @@ pub struct EntryFacts<'a> {
     pub abs_path: &'a str,
 }
 
-/// 一条判定：true = 保留。
-pub fn should_include(entry: &EntryFacts, rules: &SessionRules) -> bool {
-    if entry.is_dir {
-        if rules.exclude_system_folders && is_system_folder_name(entry.name) {
-            return false;
+/// 引擎侧的过滤参数：**只有过滤这一层要用的六个字段**。
+///
+/// 为什么不直接把 `SessionRules` 交给扫描器：那会把文本编码、时间容差、自动刷新
+/// 这些与"这一条目留不留"无关的东西也塞进枚举热路径的入参里，
+/// 于是"引擎需要哪些规则"这件事再也说不清。翻译在
+/// `CompareDoc::tree_options()` 一处做（会话规则 → 引擎选项的唯一翻译处）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilterRules {
+    pub include_files: String,
+    pub exclude_files: String,
+    pub include_folders: String,
+    pub exclude_folders: String,
+    pub exclude_system_files: bool,
+    pub exclude_system_dirs: bool,
+}
+
+impl FilterRules {
+    /// 从会话规则摘出过滤这一层。
+    ///
+    /// 除了逐字段搬，只做**一件事**：把"光写扩展名"补成通配符（`.ttf` → `*.ttf`）。
+    /// 这是唯一一处归一化，理由见 [`expand_bare_extensions`]。
+    pub fn from_session(r: &SessionRules) -> Self {
+        Self {
+            include_files: expand_bare_extensions(&r.include_files),
+            exclude_files: expand_bare_extensions(&r.exclude_files),
+            include_folders: r.include_folders.clone(),
+            exclude_folders: r.exclude_folders.clone(),
+            exclude_system_files: r.exclude_system_files,
+            exclude_system_dirs: r.exclude_system_folders,
         }
-        let inc = rules.include_folders.trim();
-        if !inc.is_empty() && !matches_entry(entry, inc) {
-            return false;
-        }
-        !matches_entry(entry, &rules.exclude_folders)
-    } else {
-        if rules.exclude_system_files && is_system_file_name(entry.name) {
-            return false;
-        }
-        let inc = rules.include_files.trim();
-        if !inc.is_empty() && !matches_entry(entry, inc) {
-            return false;
-        }
-        !matches_entry(entry, &rules.exclude_files)
     }
+
+    /// 规则里有没有**带分隔符**的模式（`sub\*.log`、`D:/x/*` 这种）。
+    ///
+    /// 只有这种模式才需要"相对路径 / 绝对路径"，其余只比名字（见 [`matches_entry`]）。
+    /// 预扫用它决定**要不要为每个条目拼两条路径**——几十万项时那是几十万次分配，
+    /// 而绝大多数会话的四个框都是空的（2026-11-07 实测：预扫占了首载的一半）。
+    pub fn has_path_patterns(&self) -> bool {
+        [&self.include_files, &self.exclude_files, &self.include_folders, &self.exclude_folders]
+            .iter()
+            .any(|s| s.contains(['/', '\\']))
+    }
+
+    /// 一条判定：true = 保留。判定顺序：系统名 → 包含 → 排除（照旧栈）。
+    pub fn should_include(&self, entry: &EntryFacts) -> bool {
+        if entry.is_dir {
+            if self.exclude_system_dirs && is_system_folder_name(entry.name) {
+                return false;
+            }
+            let inc = self.include_folders.trim();
+            if !inc.is_empty() && !matches_entry(entry, inc) {
+                return false;
+            }
+            !matches_entry(entry, &self.exclude_folders)
+        } else {
+            if self.exclude_system_files && is_system_file_name(entry.name) {
+                return false;
+            }
+            let inc = self.include_files.trim();
+            if !inc.is_empty() && !matches_entry(entry, inc) {
+                return false;
+            }
+            !matches_entry(entry, &self.exclude_files)
+        }
+    }
+}
+
+/// 把"光写扩展名"的条目补成通配符：`.ttf` → `*.ttf`，`.tar.gz` → `*.tar.gz`。
+///
+/// **为什么要有这一步**：用户填过滤条件时，写 `.ttf` 是最自然的写法之一
+/// （搭档 2026-11-04 就是这么填的），而按通配符语义它只能匹配"名字恰好是 .ttf 的文件"——
+/// 于是一个 `.ttf` 都不排、看起来"过滤器没生效"。填法本身没错，错在我们只认一种写法。
+///
+/// 三条边界：
+/// - **只作用于文件那两个框**。文件夹框里 `.git` 的意思是"就叫 .git 的目录"，
+///   补成 `*.git` 会连 `my.git` 一起排掉——那是另一种语义，不能替用户决定。
+/// - 只在"整段就是一个扩展名"时补：带 `*` / `?` / 路径分隔符的一律原样。
+/// - 段内的空白原样保留（`"*.md; .ttf"` 里第二段照旧能被 `matches_entry` 吃掉空白）。
+fn expand_bare_extensions(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return raw.to_string();
+    }
+    raw.split(';')
+        .map(|seg| {
+            let t = seg.trim();
+            let is_bare_ext = t.len() >= 2
+                && t.starts_with('.')
+                && !t.contains(['*', '?', '/', '\\'])
+                && t[1..].chars().all(|c| c.is_alphanumeric() || c == '.');
+            if is_bare_ext {
+                format!("*{t}")
+            } else {
+                seg.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// 一条判定（会话层入口）：真 = 保留。
+///
+/// 只是把 `SessionRules` 转成 [`FilterRules`] 再判一次，方便单测与调用方按
+/// "手上有什么就给什么"。**引擎热路径不要走这里**（每条都克隆四个串）。
+pub fn should_include(entry: &EntryFacts, rules: &SessionRules) -> bool {
+    FilterRules::from_session(rules).should_include(entry)
 }
 
 /// 一串模式对一条条目的判定：带分隔符的比路径，不带的比名字。
@@ -232,6 +316,43 @@ mod tests {
         // 分隔符与大小写都归一化。
         r.include_files = "d:/tools/SUB/deep/a.txt".into();
         assert!(should_include(&e, &r));
+    }
+
+    #[test]
+    fn bare_extension_counts_as_a_wildcard() {
+        // 搭档实报的填法：排除文件里直接写 `.TTF`。按通配符语义它什么都不匹配，
+        // 于是"填了等于没填"。用户写扩展名不该承受这个语义。
+        let ttf = file(
+            "Times New Roman Bold.ttf",
+            "Times New Roman Bold.ttf",
+            "D:/Tools/Times New Roman Bold.ttf",
+        );
+        let mut r = SessionRules::default();
+        r.exclude_files = ".TTF".into();
+        assert!(!should_include(&ttf, &r), "裸扩展名要按 `*.TTF` 处理");
+
+        // 复合扩展名同样补全。
+        let tgz = file("a.tar.gz", "a.tar.gz", "D:/Tools/a.tar.gz");
+        let mut r = SessionRules::default();
+        r.exclude_files = ".tar.gz".into();
+        assert!(!should_include(&tgz, &r), "`.tar.gz` 要补成 `*.tar.gz`");
+
+        // 带通配符的、带路径的原样，不被二次加工。
+        let mut r = SessionRules::default();
+        r.exclude_files = r"*.ttf;sub\*.log".into();
+        assert!(!should_include(&ttf, &r));
+        assert!(should_include(&file("a.txt", "a.txt", "D:/Tools/a.txt"), &r));
+    }
+
+    #[test]
+    fn bare_dot_name_in_folder_box_stays_exact() {
+        // 文件夹框里的 `.git` 是"就叫 .git 的目录"；补成 `*.git` 会连 `my.git` 一起排掉。
+        let git = dir(".git", ".git", "D:/Tools/.git");
+        let my = dir("my.git", "my.git", "D:/Tools/my.git");
+        let mut r = SessionRules::default();
+        r.exclude_folders = ".git".into();
+        assert!(!should_include(&git, &r), ".git 目录该被排除");
+        assert!(should_include(&my, &r), "my.git 不该被一起排掉");
     }
 
     #[test]

@@ -57,17 +57,49 @@ pub struct SessionRecord {
     pub right: String,
     /// 备注。M2 只留位置，会话编辑窗那一档才用。
     pub description: String,
-    /// 用户保存 = 保存时间；自动保存 = **最后使用时间**（时间分组的依据）。
+    /// **创建 / 保存时间**：新建会话、或用户点「保存」把它落进用户保存列表的那一刻。
     ///
-    /// 一个字段两种含义是旧栈的做法，照抄：两处都用"这条会话最新到什么时候"，
-    /// 分成两个字段会让"分组该看哪个"变成一个要讨论的问题。
+    /// 只回答"这条会话是什么时候来的"。**不再兼任"最近用到什么时候"** ——
+    /// 那个问题归 `last_used_at`。两者分开，最近会话的排序才不会被
+    /// "上次保存是什么时候"带偏（2026-11-09 搭档实报的 bug 就出在这里）。
     pub created_at: i64,
+    /// **最后使用时间**。主页「最近会话」、树上"自动保存"的时间分组都读它。
+    ///
+    /// 与 `created_at`（创建 / 保存时间）**分开存**：一个字段兼两种含义时，
+    /// 谁排在前面取决于"上次保存是什么时候"，越常用的会话越可能沉底
+    ///（2026-11-09 搭档实报：`Tools` 三天前保存，被当天比过的 5 条挤出最近会话）。
+    ///
+    /// `0` = 老版本写出的记录没有这个字段，读的时候回退到 `created_at`
+    ///（`last_used()`）。**不在 `serde` 里塞默认等于 `created_at`**：那要求反序列化
+    /// 时能看见兄弟字段，写起来比一个访问器复杂，还容易在别处漏掉。
+    #[serde(default)]
+    pub last_used_at: i64,
     /// 这条会话自己的比较/过滤规则（**快照式继承**：新建时从全局默认拷一份，此后互不影响）。
     ///
     /// `serde(default)` 不是省略：旧 `state.json` 里的记录没有这个字段，读出来应该是
     /// 出厂值，而不是整条记录读失败（那样用户的历史会全丢）。
     #[serde(default)]
     pub rules: crate::SessionRules,
+    /// 这条会话的工具栏**藏起来了**（「视图 → 工具栏」按会话记住）。
+    ///
+    /// 放记录里而不是全局配置：藏工具栏是"我想多两行表格"，跟这条会话比什么有关，
+    /// 不是"我以后都不想看见工具栏"。`serde(default)` = 老记录读出来是"显示"。
+    #[serde(default)]
+    pub toolbar_hidden: bool,
+}
+
+impl SessionRecord {
+    /// 最后使用时间；老记录没有这个字段（`0`）时回退到创建时间。
+    ///
+    /// **所有"最近 / 分组 / 排序"都走这里，不要直接读字段**：
+    /// 直接读 `last_used_at` 会让升级后的第一次启动把所有会话都排到 1970 年。
+    pub fn last_used(&self) -> i64 {
+        if self.last_used_at > 0 {
+            self.last_used_at
+        } else {
+            self.created_at
+        }
+    }
 }
 
 /// 规范化路径：去首尾空白 + 去掉尾部分隔符。
@@ -206,12 +238,14 @@ impl SessionStore {
         self.saved.len() - 1
     }
 
-    /// 自动保存：**同一路径对只留一条**，就地更新时间。
+    /// 自动保存：**同一路径对只留一条**，就地刷新使用时间。
     ///
     /// 旧栈踩过的坑：以前"打开一次追加一条"，于是昨天用过的会话今天再用，
     /// 会多出一条今天的、昨天那条还留着——同一个会话出现在两个日期下，
     /// 用户没法判断点哪个。现在的口径：
-    /// - 同一路径对再次使用 → 就地更新 `created_at`（分组随之挪到今天），不新增；
+    /// - 同一路径对再次使用 → 就地刷新 `last_used_at`（分组随之挪到今天），不新增；
+    /// - **`created_at` 保留第一次进来的时间**：它回答"这条会话哪来的"，
+    ///   不该被"又用了一次"改写成今天（2026-11-09 与 `last_used_at` 拆开）；
     /// - 顺手清掉历史遗留的同键重复项（老版本可能已经写进多条）；
     /// - **位置保持原位**：跨天分组已经让它靠前，再挪数组顺序只会让列表跳。
     ///
@@ -219,12 +253,14 @@ impl SessionStore {
     /// 调用方拿着旧下标去选中就会选到旁边那条。
     pub fn add_auto(&mut self, rec: SessionRecord) -> usize {
         let mut at: Option<usize> = None;
+        let mut born: Option<i64> = None;
         let mut kept: Vec<SessionRecord> = Vec::with_capacity(self.auto.len());
         for old in self.auto.drain(..) {
             if same_session(&old, rec.kind, &rec.left, &rec.right) {
                 // 第一条同键项的位置就是"它原来站的位置"（用保留条数表示）。
                 if at.is_none() {
                     at = Some(kept.len());
+                    born = Some(old.created_at);
                 }
                 continue;
             }
@@ -232,6 +268,10 @@ impl SessionStore {
         }
         self.auto = kept;
         let index = at.unwrap_or(self.auto.len());
+        let mut rec = rec;
+        if let Some(born) = born {
+            rec.created_at = born;
+        }
         self.auto.insert(index, rec);
         index
     }
@@ -253,19 +293,82 @@ impl SessionStore {
             .position(|r| same_session(r, kind, left, right))
     }
 
-    /// 打开一个已存在的自动保存会话 = 用过它，分组要挪到今天。
+    /// 这条会话记录里存的工具栏显隐。`None` = 历史里没有这一条。
+    pub fn toolbar_hidden_of(
+        &self,
+        kind: SessionKind,
+        left: &str,
+        right: &str,
+    ) -> Option<bool> {
+        if let Some(i) = self.find_saved(kind, left, right) {
+            return Some(self.saved[i].toolbar_hidden);
+        }
+        self.find_auto(kind, left, right)
+            .map(|i| self.auto[i].toolbar_hidden)
+    }
+
+    /// 改一条会话记录上的**视图状态**（工具栏显隐这类"跟着这条会话走"的东西）。
     ///
-    /// ⚠ **不新增**：找不到（比如这是用户保存的会话）返回 `false`、什么都不做。
-    /// ⚠ 调用方必须在**路径校验之前**调它：U 盘拔了打不开的会话也要挪到今天，
+    /// 返回是否改到了。改不到不是错：会话可能还没进历史（刚开、还没 `remember`），
+    /// 运行期状态本来就在 `Doc` 上，落不下记录只影响"下次打开时的初始值"。
+    pub fn set_toolbar_hidden(
+        &mut self,
+        kind: SessionKind,
+        left: &str,
+        right: &str,
+        hidden: bool,
+    ) -> bool {
+        if let Some(i) = self.find_saved(kind, left, right) {
+            self.saved[i].toolbar_hidden = hidden;
+            return true;
+        }
+        if let Some(i) = self.find_auto(kind, left, right) {
+            self.auto[i].toolbar_hidden = hidden;
+            return true;
+        }
+        false
+    }
+
+    /// 打开一个已存在的会话 = 用过它 → 把**使用时间**刷到 `now`。
+    ///
+    /// **两类都刷**（2026-11-09 修）：以前只刷自动保存，用户保存的那类
+    /// `created_at` 就永远停在"保存那一刻"。于是主页「最近会话」按时间排时，
+    /// 常用的那条（如 `Tools`，三天前保存的）永远排在今天用过的几条后面，
+    /// 名额一满就被挤出名单——用户自己留下的入口消失了。
+    ///
+    /// 现在写的是**独立字段** `last_used_at`：`created_at`（哪来的）不再被改写。
+    ///
+    /// ⚠ **不新增**：两边都找不到返回 `false`、什么都不做。
+    /// ⚠ 调用方必须在**路径校验之前**调它：U 盘拔了打不开的会话也要刷新时间，
     /// 否则它永远沉在"超过 6 天前"，点几次都找不到（旧栈 `MainForm.pas:3164`）。
-    pub fn touch_auto(&mut self, kind: SessionKind, left: &str, right: &str, now: i64) -> bool {
+    pub fn touch_used(&mut self, kind: SessionKind, left: &str, right: &str, now: i64) -> bool {
+        if let Some(i) = self.find_saved(kind, left, right) {
+            self.saved[i].last_used_at = now;
+            return true;
+        }
         match self.find_auto(kind, left, right) {
             Some(i) => {
-                self.auto[i].created_at = now;
+                self.auto[i].last_used_at = now;
                 true
             }
             None => false,
         }
+    }
+
+    /// 老记录补 `last_used_at`：`0` 的按 `created_at` 填上。返回补了几条。
+    ///
+    /// 在**读盘之后、界面第一次画之前**调一次（启动同步）。不补也能跑 ——
+    /// `last_used()` 会回退 —— 但列表按 `last_used_at` 排序时，一半 `0` 一半有值
+    /// 会排得很难看；补上之后字段本身就自洽了，下次写盘也带着值。
+    pub fn fill_missing_last_used(&mut self) -> usize {
+        let mut n = 0;
+        for rec in self.saved.iter_mut().chain(self.auto.iter_mut()) {
+            if rec.last_used_at == 0 {
+                rec.last_used_at = rec.created_at;
+                n += 1;
+            }
+        }
+        n
     }
 
     pub fn remove_saved(&mut self, index: usize) -> Option<SessionRecord> {
@@ -337,7 +440,8 @@ impl SessionStore {
     pub fn auto_group_counts(&self, now: i64, tz_offset_secs: i32) -> [usize; 8] {
         let mut counts = [0usize; 8];
         for rec in &self.auto {
-            counts[time_group(rec.created_at, now, tz_offset_secs) as usize] += 1;
+            // 分组看**最后使用**，不看创建：树上"今天"指的是"今天用过"。
+            counts[time_group(rec.last_used(), now, tz_offset_secs) as usize] += 1;
         }
         counts
     }
@@ -354,12 +458,14 @@ mod tests {
 
     fn rec(kind: SessionKind, name: &str, left: &str, right: &str, at: i64) -> SessionRecord {
         SessionRecord {
+            toolbar_hidden: false,
             kind,
             name: name.to_string(),
             left: left.to_string(),
             right: right.to_string(),
             description: String::new(),
             created_at: at,
+            last_used_at: at,
             rules: crate::SessionRules::default(),
         }
     }
@@ -448,6 +554,29 @@ mod tests {
         assert_eq!(norm_path(r"  D:\A\  "), r"D:\A");
     }
 
+    /// 工具栏显隐是**会话自己的视图状态**：改它只动那一条，不碰别的、不新建。
+    ///
+    /// 这条替的是"UI 里点一下看着变了"那种验收：真正要守的是
+    /// - 只改命中那一条（别的会话不受影响）；
+    /// - 命中不了返回 `false` 而不是 panic（会话可能还没进历史）。
+    #[test]
+    fn set_toolbar_hidden_touches_only_that_record() {
+        let mut s = SessionStore::from_parts(
+            vec![],
+            vec![
+                rec(SessionKind::Folder, "a", "d:/a", "e:/a", 10),
+                rec(SessionKind::Folder, "b", "d:/b", "e:/b", 20),
+            ],
+        );
+        assert!(s.set_toolbar_hidden(SessionKind::Folder, "d:/a", "e:/a", true));
+        assert!(s.auto()[0].toolbar_hidden, "命中的那条改到了");
+        assert!(!s.auto()[1].toolbar_hidden, "别的会话不受影响");
+        assert_eq!(s.auto_count(), 2, "不该新增记录");
+
+        // 改不存在的会话：返回 false，不 panic（可能还没进历史）。
+        assert!(!s.set_toolbar_hidden(SessionKind::Folder, "d:/x", "e:/x", true));
+    }
+
     #[test]
     fn add_auto_updates_in_place_instead_of_appending() {
         let mut store = SessionStore::new();
@@ -459,7 +588,12 @@ mod tests {
         let hit = store.add_auto(rec(SessionKind::Folder, "a2", r"d:\a\ ", r"e:\a", t1));
         assert_eq!(hit, 0, "同一路径对应当就地更新");
         assert_eq!(store.auto_count(), 1, "不该新增第二条");
-        assert_eq!(store.auto_at(0).unwrap().created_at, t1, "时间要更新");
+        assert_eq!(store.auto_at(0).unwrap().last_used(), t1, "使用时间要更新");
+        assert_eq!(
+            store.auto_at(0).unwrap().created_at,
+            t0,
+            "创建时间不该被'又用了一次'改写"
+        );
         assert_eq!(store.auto_at(0).unwrap().name, "a2", "名字跟着更新");
     }
 
@@ -471,18 +605,48 @@ mod tests {
         let now = day_start(100) + 3600;
         assert_eq!(store.auto_group_counts(now, TZ)[1], 1);
 
-        store.touch_auto(SessionKind::Folder, r"D:\A", r"E:\A", now);
+        store.touch_used(SessionKind::Folder, r"D:\A", r"E:\A", now);
         let counts = store.auto_group_counts(now, TZ);
         assert_eq!(counts[0], 1, "用过之后应当出现在今天");
         assert_eq!(counts[1], 0, "昨天那组不能还留着");
+    }
+
+    /// **用户保存的也要刷新**（2026-11-09 修）：主页「最近会话」按这个时间排，
+    /// 不刷新就等于"常用的会话按保存时间排"，名额一满就被挤掉。
+    #[test]
+    fn touch_used_refreshes_a_saved_session_too() {
+        let mut store = SessionStore::new();
+        store.add_saved(rec(SessionKind::Folder, "s", r"D:\S", r"E:\S", 0));
+
+        assert!(store.touch_used(SessionKind::Folder, r"D:\S", r"E:\S", 999));
+
+        let r = store.saved_at(0).unwrap();
+        assert_eq!(r.last_used(), 999, "使用时间要刷");
+        assert_eq!(r.created_at, 0, "保存时间不动 —— 两个字段各管一件事");
+        assert_eq!(store.auto_count(), 0, "刷新时间不等于往自动保存里抄一份");
+    }
+
+    /// 老记录没有 `last_used_at`（`0`）：排序回退到创建时间，启动同步再补上。
+    #[test]
+    fn old_records_fall_back_to_created_at() {
+        let mut store = SessionStore::new();
+        store.auto.push(SessionRecord {
+            last_used_at: 0,
+            ..rec(SessionKind::Folder, "a", r"D:\A", r"E:\A", 1234)
+        });
+        assert_eq!(store.auto_at(0).unwrap().last_used(), 1234, "回退到创建时间");
+
+        assert_eq!(store.fill_missing_last_used(), 1);
+        assert_eq!(store.auto_at(0).unwrap().last_used_at, 1234, "补上后就自洽了");
+        assert_eq!(store.fill_missing_last_used(), 0, "补过的不用再补");
     }
 
     #[test]
     fn touch_does_nothing_for_unknown_session() {
         let mut store = SessionStore::new();
         store.add_saved(rec(SessionKind::Folder, "s", r"D:\S", r"E:\S", 0));
-        assert!(!store.touch_auto(SessionKind::Folder, r"D:\S", r"E:\S", 999));
-        assert_eq!(store.auto_count(), 0, "用户保存的会话不该被自动列表抄一份");
+        assert!(!store.touch_used(SessionKind::Folder, r"D:\X", r"E:\X", 999));
+        assert_eq!(store.saved_at(0).map(|r| r.created_at), Some(0), "没找到就别动");
     }
 
     #[test]
@@ -497,7 +661,12 @@ mod tests {
         let now = day_start(100);
         store.add_auto(rec(SessionKind::Folder, "a", r"D:\A", r"E:\A", now));
         assert_eq!(store.auto_count(), 1, "历史重复项要收敛成一条");
-        assert_eq!(store.auto_at(0).unwrap().created_at, now);
+        assert_eq!(store.auto_at(0).unwrap().last_used(), now, "按最近一次使用");
+        assert_eq!(
+            store.auto_at(0).unwrap().created_at,
+            day_start(97),
+            "创建时间取最早那条，不被新记录覆盖"
+        );
     }
 
     #[test]

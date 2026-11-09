@@ -50,8 +50,8 @@ const NONE_MARK: &str = "-";
 
 /// 最近会话网格最多放几个。
 ///
-/// 5 个 = 一排就够。这条清单回答的是"我刚才在比哪几个"，不是"我的历史"——
-/// 时间一长就不叫最近了，要找更早的去左边的树（那块本来就是干这个的）。
+/// 5 个 = 一排就够。这条清单回答的是"我刚才在比哪几个"，
+/// 不是"我的历史"——时间一长就不叫最近了，要找更早的去左边的树（那块本来就是干这个的）。
 const RECENT_MAX: usize = 5;
 
 /// 「最近」的时间窗：只列今天和昨天（`time_group` ≤ 1）。
@@ -115,11 +115,37 @@ impl Shell {
         let theme = self.theme;
         let metrics = self.metrics;
 
-        let tree_visible = self.session_tree_visible;
-        // 用户拖过的宽度，不是默认值。
+        let main_row = self.tree_row(self.content_column(theme, metrics, cx), theme, metrics, cx);
+
+        div()
+            .flex_1()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(main_row)
+            .child(self.status_bar(theme, metrics, cx))
+            .into_any_element()
+    }
+
+    /// 「左侧会话树 + 右侧内容」这一行。**主页与两种比较页共用**。
+    ///
+    /// 为什么要抽出来：旧栈的树是常驻左栏，在比较页里也能切会话、也能收起来。
+    /// 新栈起初只在主页有树，比较页想切会话只能先回主页；而回去再点会话，
+    /// 走的又是"打开"（`open_history_entry`），整张表要重扫一遍。
+    /// 树能跟到比较页之后，"切回刚才那个会话"就变成一次点名，不碰磁盘。
+    pub(crate) fn tree_row(
+        &self,
+        content: AnyElement,
+        theme: Theme,
+        metrics: Metrics,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // 树视图里树**总在**：这半边与右边那半边是同一个面板的两半，
+        // 不存在"只留一半"的形态。想看满屏表格是另一套视图（会话页），
+        // 由 `toggle_session_tree` 在两者之间切。
         let tree_w = self.tree_width;
 
-        let main_row = div()
+        div()
             .flex_1()
             .w_full()
             // ⚠ `overflow_hidden` 不是装饰：flex 子项默认按 min-content 参与分配，
@@ -134,25 +160,15 @@ impl Shell {
             .flex()
             .flex_row()
             // 占位：树是浮出去的，正文要靠这一格留出左边的宽度。
-            .children(tree_visible.then(|| {
-                // 树的占位 = 树宽 + 抓手 + 1px 分隔线：那些都是真实占位的兄弟元素，
-                // 少算哪一段，正文就会被推到树下面去。
-                div().flex_none().w(px(
-                    tree_w + session_tree::TREE_SPLITTER_W + 1.0,
-                ))
-            }))
+            // 树的占位 = 树宽 + 抓手 + 1px 分隔线：那些都是真实占位的兄弟元素，
+            // 少算哪一段，正文就会被推到树下面去。
+            .child(div().flex_none().w(px(
+                tree_w + session_tree::TREE_SPLITTER_W + 1.0,
+            )))
             // 会话树可折叠：隐藏时整块不渲染（不是画成 0 宽），
             // 这样右边内容区就是"从窗口左边开始"，不会留一条看不见的挡板。
             .children(session_tree::panel(self, theme, metrics, cx))
-            .child(self.content_column(theme, metrics, cx));
-
-        div()
-            .flex_1()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(main_row)
-            .child(self.status_bar(theme, metrics))
+            .child(content)
             .into_any_element()
     }
 
@@ -368,10 +384,8 @@ impl Shell {
 
     /// 右下：最近会话（图标网格）。
     ///
-    /// 与树上"按时间分组"不一样：这里只回答"刚才在比哪几个"，按最后使用时间倒序取前 8。
-    /// 自动保存那条的 `created_at` 就是最后使用时间（同路径对就地更新），
-    /// 用户保存那条是"存下来的时间"——两种时间混排会让刚存的排到最前面，
-    /// 但那是用户自己刚做的动作，排前面没错。
+    /// 与树上"按时间分组"不一样：这里只回答"我刚才在比哪几个"。
+    /// 名单与排序只有一份（[`Self::recent_items`]），别在这里另写一套。
     fn recent_panel(
         &self,
         theme: Theme,
@@ -383,34 +397,8 @@ impl Shell {
         let gap = metrics.gap.value();
         let pad = metrics.cell_padding_x.value();
 
-        // 两种取法**二选一**（「常用」页里选），不是两个都限：
-        // - `count`：最多 5 个，不限时间；
-        // - `days`：只看今天和昨天（按本地自然日算，不是"48 小时"——凌晨开应用时，
-        //   用户心里的"昨天"是日历翻页）。
-        // 两个都限会出"昨天刚比过、名单里却没有"（昨天超过 5 条），用户看不出规律。
-        let by_days = self.config.effective().ui.recent_mode == "days";
-        let now = pc_platform::clock::unix_now();
-        let tz = pc_platform::clock::utc_offset_secs();
-        let mut items: Vec<(bool, usize)> = (0..self.store.saved().len())
-            .map(|i| (true, i))
-            .chain((0..self.store.auto().len()).map(|i| (false, i)))
-            .filter(|s| {
-                if !by_days {
-                    return self.rec_at(*s).is_some();
-                }
-                self.rec_at(*s)
-                    .map(|r| time_group(r.created_at, now, tz) <= RECENT_MAX_DAY_GROUP)
-                    .unwrap_or(false)
-            })
-            .collect();
-        items.sort_by(|a, b| {
-            let ta = self.rec_at(*a).map(|r| r.created_at).unwrap_or(0);
-            let tb = self.rec_at(*b).map(|r| r.created_at).unwrap_or(0);
-            tb.cmp(&ta)
-        });
-        if !by_days {
-            items.truncate(RECENT_MAX);
-        }
+        // 名单与排序只有一处（`recent_items`）：dump 报的与这里画的必须同一份。
+        let items = self.recent_items();
         if items.is_empty() {
             // 一个会话都没有时不留空标题：主页已经有"拖放 / 点图标开始"两行提示，
             // 再来一个空网格只是占地方。
@@ -535,8 +523,28 @@ impl Shell {
     /// 给 dump 用：网格是"画出来的"，判据只能靠像素；而"该有哪几条"要能断言，
     /// 所以这里把**同一份计算结果**报出去，两边不会各说各的。
     pub(crate) fn recent_names(&self) -> Vec<String> {
-        // 与界面用**同一条判据**（`recent_mode`）：两处各写一遍，
+        // 与界面用**同一条判据**（`recent_items`）：两处各写一遍，
         // 判据就会在"界面只显示 3 条、dump 报 5 条"这种地方对不上。
+        self.recent_items()
+            .into_iter()
+            .filter_map(|s| self.rec_at(s).map(|r| r.name.clone()))
+            .collect()
+    }
+
+    /// 「最近会话」的名单：`(是否用户保存, 下标)`。**界面与 dump 共用这一份**。
+    ///
+    /// 两种取法二选一（选项「常用」页里选），不是两个都限：
+    /// - `count`：最多 `RECENT_MAX` 个，不限时间；
+    /// - `days`：只看今天和昨天（按本地自然日算，不是"48 小时"——凌晨开应用时，
+    ///   用户心里的"昨天"是日历翻页）。**两类会话都按这个窗过滤**：
+    ///   这里回答的是"最近用过什么"，不是"我收藏了什么"，收藏那件事由左边的树负责。
+    ///
+    /// 排序**只有一条**：按 `last_used()`（最后使用时间）倒序，两类一视同仁。
+    ///
+    /// 这里曾经有过一条"用户保存的排前面"的规则——那是为了绕开"保存时间冒充使用时间"
+    /// 的 bug。`last_used_at` 独立出来之后就不需要了：谁最近用过谁在前面，
+    /// 常用会话自然会浮上来，不需要额外的身份特权（2026-11-09 搭档要求按方案一重做）。
+    fn recent_items(&self) -> Vec<(bool, usize)> {
         let by_days = self.config.effective().ui.recent_mode == "days";
         let now = pc_platform::clock::unix_now();
         let tz = pc_platform::clock::utc_offset_secs();
@@ -548,23 +556,19 @@ impl Shell {
                     return self.rec_at(*s).is_some();
                 }
                 self.rec_at(*s)
-                    .map(|r| time_group(r.created_at, now, tz) <= RECENT_MAX_DAY_GROUP)
+                    .map(|r| time_group(r.last_used(), now, tz) <= RECENT_MAX_DAY_GROUP)
                     .unwrap_or(false)
             })
             .collect();
         items.sort_by(|a, b| {
-            let ta = self.rec_at(*a).map(|r| r.created_at).unwrap_or(0);
-            let tb = self.rec_at(*b).map(|r| r.created_at).unwrap_or(0);
+            let ta = self.rec_at(*a).map(|r| r.last_used()).unwrap_or(0);
+            let tb = self.rec_at(*b).map(|r| r.last_used()).unwrap_or(0);
             tb.cmp(&ta)
         });
-        // 条数上限只在 `count` 模式下生效；`days` 模式按日期过滤，不再另外截断。
         if !by_days {
             items.truncate(RECENT_MAX);
         }
         items
-            .into_iter()
-            .filter_map(|s| self.rec_at(s).map(|r| r.name.clone()))
-            .collect()
     }
 
     /// 按 `(是否用户保存, 下标)` 取一条历史记录。
@@ -586,35 +590,36 @@ impl Shell {
     /// 规划里还有"选择情况（选了 1 个文件，37 KB）"与"磁盘可用空间"两格，
     /// 它们要选区的量与 `GetDiskFreeSpaceEx` 两个能力，S22 之后再补。
     /// 现在放三格而不是空着：位置定下来，将来只是往里填。
-    pub(crate) fn status_bar(&self, theme: Theme, metrics: Metrics) -> AnyElement {
+    pub(crate) fn status_bar(
+        &self,
+        theme: Theme,
+        metrics: Metrics,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let small = theme.font_size(FontRole::Small);
-        let sessions = self.sessions.len();
+        // 「已激活会话数」= 现在开着的会话（标签），不是历史记录条数。
+        let open_sessions = self.docs.len();
         let h = metrics.row_height.value();
         let gap = metrics.gap.value();
 
         // 三段口径（`04-界面与交互设计.md` §1 的示意图）：
-        //   左 = 选择情况 ｜ 中 = 计数 ｜ 右 = 磁盘与位置
-        // 现在还没有文件列表，所以"选择情况"只有一种取值：未选择；主页上就是"就绪"。
+        //   左 = 我在哪 ｜ 中 = 计数 ｜ 右 = 磁盘与位置
+        //
+        // 左格**按页面分两种内容**（搭档 2026-11-04 定）：
+        //   主页   = `Plain Compare v0.1.0 - 主页就绪`
+        //   会话页 = 会话名称（**不带程序名与版本号**，那两样归主页；这格留给业务）
+        // 原来左格写的是"未选择"，而主页根本没有"选择"这回事——那句话是从文件列表
+        // 那一档提前搬过来的，放在主页上等于没回答"我在哪"。
         let active = self.active_doc();
-        let (left_text, left_color) = match active {
-            Some(_) => (
-                self.i18n.t(keys::STATUS_NO_SELECTION).to_string(),
-                Role::TextSecondary,
-            ),
-            None => (
-                self.i18n.t(keys::STATUS_READY).to_string(),
-                Role::TextSecondary,
-            ),
-        };
-        // 磁盘与位置：活动会话左侧路径所在的盘。取不到（相对路径、网络路径）就不显示，
+        // **看的是"现在画的是哪一页"，不是 `page`**：`page` 只有 Home / SelfTest，
+        // 比较页的 `page` 也是 Home（主页与会话页靠 `showing_compare()` 分家）。
+        // 写成 `page == Home` 会让会话页也显示"程序名 + 版本 + 主页就绪"。
+        let on_home = !self.showing_compare();
+        // 右格（只有比较页有）：`左侧磁盘可用空间 D: 399 GB`。
+        //
+        // 主页不再显示磁盘：主页没有"正在操作哪个盘"这回事，那串容量对用户没有指导意义
+        // （搭档 2026-11-08 定）。取不到盘符（相对路径、网络路径）时整段不显示——
         // 显示一个错的容量比不显示更糟。
-        let disk = active
-            .and_then(|d| pc_platform::disk::root_of(&d.left))
-            .map(|root| {
-                let free = pc_platform::disk::free_space_label(&root);
-                (root, free)
-            });
-
         let mut right = div()
             .flex()
             .flex_row()
@@ -622,23 +627,281 @@ impl Shell {
             .gap(px(gap / 2.0))
             .text_size(px(small))
             .text_color(rgb(theme.color(Role::TextSecondary)));
-        if let Some((root, free)) = disk {
-            right = right.child(
-                div()
-                    .text_color(rgb(theme.color(Role::TextPrimary)))
-                    .child(root),
-            );
-            if let Some(free) = free {
-                // 数字与单位是数据，后面的"可用"才是文案——分开渲染（文案里不放变量）。
+        if !on_home {
+            // 盘跟着**选择侧**走：选中右侧就是右盘（搭档 2026-11-08 补）。
+            // 没选中时退到左侧——与中间那句"未选择"同一时刻出现，不给错位的信息。
+            let side_left = self.action_side().map(|s| s.is_left()).unwrap_or(true);
+            let root = active.and_then(|d| {
+                let path = if side_left { &d.left } else { &d.right };
+                pc_platform::disk::root_of(path)
+            });
+            if let Some(root) = root {
+                let free = pc_platform::disk::free_space_label(&root);
+                let label = if side_left {
+                    keys::STATUS_DISK_LEFT
+                } else {
+                    keys::STATUS_DISK_RIGHT
+                };
                 right = right
-                    .child(div().child(free))
-                    .child(div().child(self.i18n.t(keys::STATUS_AVAILABLE).to_string()));
+                    .child(div().child(self.i18n.t(label).to_string()))
+                    .child(
+                        div()
+                            .text_color(rgb(theme.color(Role::TextPrimary)))
+                            // `root_of` 给的是 `D://`；状态栏里写 `D:` 就够，
+                            // 反斜杠看着像路径，会让人以为后面还要接什么。
+                            .child(root.trim_end_matches(['\\', '/']).to_string()),
+                    );
+                if let Some(free) = free {
+                    right = right.child(
+                        div()
+                            .text_color(rgb(theme.color(Role::TextPrimary)))
+                            .child(free),
+                    );
+                }
             }
         }
+
+        // 中格（只有比较页有）：`已选择左侧文件 2 个，大小 1.5 GB`。
+        //
+        // 侧别读「本侧」（选中行所在侧），所以选右边时这行自己会变成"右侧"；
+        // 字节与件数都是**只算文件、只算选中那一侧**（`CompareDoc::sel_summary`），
+        // 且按选中世代缓存——状态栏每帧都读，不能每帧扫十万行。
+        let sel_cell = {
+            let (files, bytes) = active.map(|d| d.sel_summary()).unwrap_or((0, 0));
+            let mut cell = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(gap / 2.0))
+                .text_size(px(small))
+                .text_color(rgb(theme.color(Role::TextSecondary)));
+            match self.action_side() {
+                None => {
+                    cell = cell.child(self.i18n.t(keys::STATUS_NO_SELECTION).to_string());
+                }
+                Some(side) => {
+                    let label = if side.is_left() {
+                        keys::STATUS_SEL_LEFT
+                    } else {
+                        keys::STATUS_SEL_RIGHT
+                    };
+                    cell = cell
+                        .child(div().child(self.i18n.t(label).to_string()))
+                        .child(
+                            div()
+                                .text_color(rgb(theme.color(Role::TextPrimary)))
+                                .child(files.to_string()),
+                        )
+                        .child(div().child(self.i18n.t(keys::STATUS_SEL_FILES).to_string()))
+                        .child(
+                            div()
+                                .text_color(rgb(theme.color(Role::TextPrimary)))
+                                .child(pc_core::bytes::human(bytes)),
+                        );
+                }
+            }
+            cell
+        };
         // 版本号从右边搬到左边（搭档定的：`Plain Compare v0.1.0 就绪` 一整句），
         // 右边只留"磁盘与位置"——同一句话里的东西分两头，读起来要来回找。
 
-        div()
+        // 中段的内容先单独算出来：主页放中间，比较页要它**顶到最左**（计数那格）。
+        let page_status = {
+                // 中段：有活动会话就报命中计数（04-§13.1），否则报会话数。
+                // 计数在 `refresh_rows` 时就算好了，这里只负责画——
+                // 每帧遍历十万个节点，滚动会直接卡。
+                let counts = active.map(|d| d.counts);
+                let mut mid = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(metrics.gap.value() / 2.0))
+                    .text_size(px(small))
+                    .text_color(rgb(theme.color(Role::TextSecondary)));
+                if self.project_busy {
+                    // 树建好了，正在灌进视图：**这是"已经在长"的状态**，
+                    // 所以报的是"已填充多少行"，而不是"还要多久"。
+                    let n = self.active_doc().map(|d| d.rows.len()).unwrap_or(0);
+                    mid = mid
+                        .child(self.i18n.t(keys::STATUS_FILLING).to_string())
+                        .child(
+                            div()
+                                .text_color(rgb(theme.color(Role::TextPrimary)))
+                                .child(n.to_string()),
+                        )
+                        .child(self.i18n.t(keys::STATUS_ITEMS).to_string());
+                } else if self.scan_busy {
+                    // 「正在扫描第 94 / 300 个目录 · 544 / 1310 个条目」：
+                    // 开跑前预扫过，所以**两个数都有分母**。早先只报"已经处理了多少"，
+                    // 数字一直涨、看不到头（2026-11-06 搭档实报）。
+                    let cancel = cx.listener(
+                        |this: &mut Shell,
+                         _ev: &MouseDownEvent,
+                         _w: &mut Window,
+                         cx: &mut Context<Shell>| {
+                            this.cancel_scan(cx);
+                        },
+                    );
+                    // 只报条目（搭档 2026-11-06 定）：目录数是内部细节，
+                    // 两行数字并排反而看不清"还剩多少"。
+                    let entries = if self.scan_total_files > 0 {
+                        format!(
+                            "{} / {} {}",
+                            self.scan_files,
+                            self.scan_total_files,
+                            self.i18n.t(keys::SCAN_FILES_UNIT)
+                        )
+                    } else {
+                        format!(
+                            "{} {}",
+                            self.scan_files,
+                            self.i18n.t(keys::SCAN_FILES_UNIT)
+                        )
+                    };
+                    mid = mid
+                        .child(self.i18n.t(keys::STATUS_SCANNING).to_string())
+                        .child(
+                            div()
+                                .text_color(rgb(theme.color(Role::TextPrimary)))
+                                .child(entries),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(metrics.gap.value() / 2.0))
+                                .rounded(px(3.0))
+                                .border_1()
+                                .border_color(rgb(theme.color(Role::Divider)))
+                                .text_color(rgb(theme.color(Role::Accent)))
+                                .on_mouse_down(MouseButton::Left, cancel)
+                                .child(self.i18n.t(keys::STATUS_CANCEL_SCAN).to_string()),
+                        );
+                } else if self.verify_busy {
+                    // 后台逐行校验：数字走的是"已验 / 要验"，不是扫描。
+                    // 有它用户才知道那些画淡的 `=` 什么时候会变成定论。
+                    let pct = if self.verify_total > 0 {
+                        self.verify_done * 100 / self.verify_total
+                    } else {
+                        0
+                    };
+                    mid = mid
+                        .child(self.i18n.t(keys::SCAN_VERIFYING).to_string())
+                        .child(
+                            div()
+                                .text_color(rgb(theme.color(Role::TextPrimary)))
+                                .child(format!(
+                                    "{}%（{} / {} {}）",
+                                    pct,
+                                    self.verify_done,
+                                    self.verify_total,
+                                    self.i18n.t(keys::SCAN_FILES_UNIT)
+                                )),
+                        );
+                } else if let Some(c) = counts.filter(|_| self.showing_compare()) {
+                    let num = |n: usize| {
+                        div()
+                            .text_color(rgb(theme.color(Role::TextPrimary)))
+                            .child(n.to_string())
+                    };
+                    let label = |k: &'static str| div().child(self.i18n.t(k).to_string());
+                    let sep = || {
+                        div()
+                            .text_color(rgb(theme.color(Role::TextDisabled)))
+                            .child("｜")
+                    };
+                    mid = mid
+                        .child(label(keys::STATUS_TOTAL))
+                        .child(num(c.total))
+                        .child(label(keys::STATUS_ITEMS))
+                        .child(sep())
+                        .child(label(keys::STATUS_SAME))
+                        .child(num(c.same))
+                        .child(sep())
+                        .child(label(keys::STATUS_DIFF))
+                        .child(num(c.diff))
+                        .child(sep())
+                        .child(label(keys::STATUS_UNIQUE))
+                        .child(num(c.left_only + c.right_only))
+                        .child(div().child("("))
+                        .child(label(keys::STATUS_LEFT))
+                        .child(num(c.left_only))
+                        .child(div().child("/"))
+                        .child(label(keys::STATUS_RIGHT))
+                        .child(num(c.right_only))
+                        .child(div().child(")"))
+                        .child(sep())
+                        .child(label(keys::STATUS_SPECIAL))
+                        .child(num(c.special));
+                    // 「已排除 N 项」：**只在真的排掉东西时出现**。
+                    //
+                    // 为什么必须有：用户填了排除规则，界面什么都不说的话，
+                    // "规则没命中"（写错模式）和"过滤器没接上"看起来一模一样——
+                    // 2026-11-04 就是这么来回折腾了两轮。有一个数在那儿，
+                    // 填错的人立刻会想"为什么是 0"。
+                    let skipped = self
+                        .active_doc()
+                        .map(|d| d.skipped_files + d.skipped_dirs)
+                        .unwrap_or(0);
+                    if skipped > 0 {
+                        mid = mid
+                            .child(sep())
+                            .child(label(keys::STATUS_EXCLUDED))
+                            .child(num(skipped))
+                            .child(label(keys::STATUS_ITEMS));
+                    }
+                } else {
+                    // 主页：`已激活会话数：3`。冒号跟着标签走（换语序时不散架）。
+                    mid = mid
+                        .child(self.i18n.t(keys::STATUS_ACTIVE_SESSIONS).to_string())
+                        .child(
+                            div()
+                                .text_color(rgb(theme.color(Role::TextPrimary)))
+                                .child(open_sessions.to_string()),
+                        );
+                }
+                mid
+            };
+
+        // 左格（只有主页用）：`Plain Compare v0.1.0 - 主页就绪` 一整句。
+        let left = 
+                // 左格。主页一条读下来是"程序名 版本 - 状态"；
+                // 会话页只有会话名（程序名与版本号归主页，比较页那格留给业务信息）。
+                if on_home {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(metrics.gap.value() / 2.0))
+                        .text_size(px(small))
+                        .child(
+                            div()
+                                .text_color(rgb(theme.color(Role::TextPrimary)))
+                                .child(self.i18n.t(keys::APP_TITLE).to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(theme.color(Role::TextDisabled)))
+                                .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(theme.color(Role::TextDisabled)))
+                                .child("-"),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(theme.color(Role::TextSecondary)))
+                                .child(self.i18n.t(keys::STATUS_READY).to_string()),
+                        )
+                        .into_any_element()
+                } else {
+                    // 比较页不走这条链（见链尾的分叉）：它的左格是"命中计数"。
+                    // 这里返回空，只为让类型对得上——**不参与布局**也做不到，
+                    // 所以装配那段比较页根本不把 `left` 加进去。
+                    div().into_any_element()
+                };
+
+        let bar = div()
             .w_full()
             .h(px(h))
             // 固定高度：别被上面那块 `flex_1` 分走尺寸。
@@ -653,44 +916,39 @@ impl Shell {
             .justify_between()
             .px(px(metrics.gap.value()))
             .bg(rgb(theme.color(Role::SurfaceAlt)))
-            .child(
-                // 左格 = `Plain Compare` + 版本 + 状态，一条读下来。
-                // 程序名走语言键（`app.title`），版本是数据不是文案，状态才是那一格要答的事。
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(metrics.gap.value() / 2.0))
-                    .text_size(px(small))
-                    .child(
-                        div()
-                            .text_color(rgb(theme.color(Role::TextPrimary)))
-                            .child(self.i18n.t(keys::APP_TITLE).to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(theme.color(Role::TextDisabled)))
-                            .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
-                    )
-                    .child(div().text_color(rgb(theme.color(left_color))).child(left_text)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(metrics.gap.value()))
-                    .text_size(px(small))
-                    .text_color(rgb(theme.color(Role::TextSecondary)))
-                    // 数字与标签分开渲染：句子里不放变量（`docs/CONVENTIONS.md` · 文案）。
-                    .child(self.i18n.t(keys::STATUS_SESSIONS).to_string())
-                    .child(
-                        div()
-                            .text_color(rgb(theme.color(Role::TextPrimary)))
-                            .child(sessions.to_string()),
-                    ),
-            )
-            .child(right)
-            .into_any_element()
+
+
+            ;
+        // 两页的格子不一样，所以**链尾分叉**，而不是靠空 div 占位：
+        // 空 div 也是一个 flex 项，`justify_between` 照样给它分间距，
+        // 结果计数被推到三分之一处（实测）。
+        //
+        //   主页   = 左：程序名 + 版本 + 就绪 ｜ 中：已激活会话数 ｜（右格不画）
+        //   比较页 = 左：命中计数            ｜ 中：选择情况      ｜ 右：磁盘
+        let bar = if on_home {
+            bar.child(left).child(page_status).child(div())
+        } else {
+            // 比较页：**计数与选择情况连成一组贴在左边**，中间一根竖线隔开，
+            // 磁盘单独贴右。两者之间塞一个 `flex_1` 撑开——不用 `justify_between`
+            // 三等分（那样选择情况会飘到中间，与计数之间的对应关系就断了）。
+            //
+            // 也不再放空占位：空 `div` 一样是 flex 项，照样分到间距（实测把计数推到 1/3）。
+            let group = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(gap / 2.0))
+                .child(page_status)
+                .child(
+                    div()
+                        .text_size(px(small))
+                        .text_color(rgb(theme.color(Role::TextDisabled)))
+                        .child("｜"),
+                )
+                .child(sel_cell);
+            bar.child(group).child(div().flex_1()).child(right)
+        };
+        bar.into_any_element()
     }
 
     /// 会话页的结构快照，供 `--dump-state` 断言。
@@ -716,7 +974,9 @@ impl Shell {
             })
             .collect();
         serde_json::json!({
-            "tree_visible": self.session_tree_visible,
+            // 现在没有"树显隐"这个状态了：树视图与会话页是两套视图，
+            // 判据读这个就知道此刻在哪一边。
+            "tree_view": !self.showing_compare(),
             "tree_width": self.metrics.tree_width.value(),
             "tree": {
                 "rows": rows,
@@ -737,7 +997,97 @@ impl Shell {
     ///
     /// S18 会把它挪进 `state.json`（"上次的样子"归程序记性），
     /// 现在先留在内存：重启回到"显示"是合理的默认。
-    pub(crate) fn toggle_session_tree(&mut self) {
-        self.session_tree_visible = !self.session_tree_visible;
+    /// 这条命令**此刻**能不能用。
+    ///
+    /// 与 `CommandState` 是两件事：`Planned` 是"功能还没做"，这里是"做了、但当前状态用不上"。
+    /// 现在只有一条落在这一层——会话树收起等于"切到最后一个会话"，
+    /// 一个会话都没有的时候切不过去，菜单项应当置灰。
+    pub(crate) fn command_usable(&self, id: pc_core::command::CommandId) -> bool {
+        use pc_core::command::CommandId;
+        // 先过"现场"这一层：方向不对 / 没有选中 → 不可用。
+        //
+        // 与 `CommandState::Planned` **不是一回事**（见 `CommandContext` 的说明）：
+        // 没实现的照常可点，点了说清"还没做"；现场不满足的置灰且不响应。
+        if !id.available_in(self.command_context()) {
+            return false;
+        }
+        match id {
+            // 会话页 → 回树视图总能回；树视图 → 要切到"最后一个会话"，得先有一个。
+            CommandId::ToggleSessionTree => {
+                self.showing_compare() || !self.sessions.stack().is_empty()
+            }
+            // 工具栏只存在于比较页：主页时没有可藏的东西，置灰比"点了没反应"好。
+            CommandId::ToggleToolbar => self.showing_compare(),
+            _ => true,
+        }
+    }
+
+    /// 主菜单里每条命令"此刻能不能按"。
+    ///
+    /// 与 `CommandState` 分开：`state` 是"功能写了没有"（静态，随代码变），
+    /// 这里是"现在这一步能不能按"（随选中行所在侧变）。两种"不可用"界面表现不同，
+    /// 判据也要分开断言。
+    pub(crate) fn dump_menu_usable(&self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        for (_, items) in self.commands.menu_groups(self.menu_page()) {
+            for row in items {
+                m.insert(
+                    row.id.key().to_string(),
+                    serde_json::json!(self.command_usable(row.id)),
+                );
+            }
+        }
+        serde_json::Value::Object(m)
+    }
+
+    /// 「视图 → 会话树」：在**树视图**与**最后一个会话页**之间切换（旧栈口径）。
+    ///
+    /// 它**不是**"把左边那列收起来"：树视图 = 左树 + 右详情，会话页 = 满屏表格，
+    /// 这是两套视图。只收左列会让右侧变成没有导航的孤岛——那正是新栈原来
+    /// "收起来也没啥用"的原因（搭档 2026-11-04 定）。
+    ///
+    /// 两个方向都不重扫：切到会话页走 `activate_session`（只设活动会话）。
+    pub(crate) fn toggle_session_tree(&mut self, cx: &mut Context<Self>) {
+        if self.showing_compare() {
+            // 会话页 → 回树视图。`back_home` 是同一个出口（工具栏「主页」也走它）。
+            self.back_home();
+            cx.notify();
+            return;
+        }
+        // 树视图 → 最后一个会话。一条会话都没有就切不过去（菜单里已置灰，
+        // 快捷键与命令面板也会走到这里，所以在逻辑层再兜一次）。
+        if let Some(id) = self.sessions.stack().last().map(|e| e.id) {
+            self.activate_session(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// 「视图 → 工具栏」：按会话记住显隐（P6）。
+    ///
+    /// 三条边界：
+    /// - 只影响**当前这条会话**：别的标签各自记各自的，切过去看到的是它自己的状态；
+    /// - 藏起来是整行不画（`render` 里判），地址栏跟着上移，不留空白；
+    /// - 写回历史记录：下次从会话树里打开同一条，还是藏着的（`state.json` 退出时落盘）。
+    pub(crate) fn toggle_toolbar(&mut self, cx: &mut Context<Self>) {
+        // 先把要用的值取出来再动 `store`：`active_doc_mut` 借着 `self`，
+        // 同一个作用域里再借 `self.store` 会冲突。
+        let Some((hidden, kind, left, right)) = self.active_doc_mut().map(|doc| {
+            doc.toolbar_hidden = !doc.toolbar_hidden;
+            (
+                doc.toolbar_hidden,
+                doc.kind,
+                doc.left.clone(),
+                doc.right.clone(),
+            )
+        }) else {
+            return;
+        };
+        let sk = if kind == pc_core::command::ModuleKind::Text {
+            pc_core::SessionKind::Text
+        } else {
+            pc_core::SessionKind::Folder
+        };
+        self.store.set_toolbar_hidden(sk, &left, &right, hidden);
+        cx.notify();
     }
 }

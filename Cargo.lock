@@ -3717,7 +3717,11 @@ dependencies = [
 name = "pc-platform"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
+ "md-5",
  "pc-core",
+ "sha2 0.10.9",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -3729,6 +3733,7 @@ dependencies = [
  "pc-platform",
  "raw-window-handle",
  "serde_json",
+ "smol",
 ]
 
 [[package]]

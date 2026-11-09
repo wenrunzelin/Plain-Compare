@@ -98,6 +98,15 @@ impl PromptRequest {
         Self::new(PromptKind::Confirm, title_key, body_key)
     }
 
+    /// 只有一句结论的提示（正文留空，细节全在 `note` 里）。
+    ///
+    /// 用在「标题本身就是完整的一句话、附注就是用户要看的那条信息」的场合
+    /// （失败原因、那条用不了的路径）。再补一行"原因见下"只是把同一件事
+    /// 说两遍——用户读到的字数变多，信息没变。
+    pub fn title_only(title_key: &'static str) -> Self {
+        Self::new(PromptKind::Message, title_key, "")
+    }
+
     pub fn input(title_key: &'static str, body_key: &'static str, initial: &str) -> Self {
         let mut r = Self::new(PromptKind::Input, title_key, body_key);
         r.input = initial.to_string();

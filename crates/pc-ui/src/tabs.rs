@@ -40,9 +40,26 @@ pub(crate) fn tabs(shell: &Shell) -> Vec<TabView> {
         .iter()
         .map(|e| {
             let doc = shell.docs.iter().find(|(id, _)| *id == e.id).map(|(_, d)| d);
-            // 名字取两侧目录名。没填路径的会话显示类型名——总比一个空标签强。
+            // 名字：**用户保存过就用记录里的名字**，没保存过才用自动名（左文件夹名）。
+            //
+            // 早先一律用自动名，于是"把会话另存为『我的备份对比』"之后标签还写着
+            // `Tools`，看着像名字没生效；P5 把路径改成可编辑之后这个问题更明显
+            // （换个目录，用户起的名字也跟着没了）。
             let name = match doc {
-                Some(d) if !d.left.is_empty() || !d.right.is_empty() => auto_name(&d.left, &d.right),
+                Some(d) if !d.left.is_empty() || !d.right.is_empty() => {
+                    let kind = if d.kind == ModuleKind::Text {
+                        pc_core::SessionKind::Text
+                    } else {
+                        pc_core::SessionKind::Folder
+                    };
+                    shell
+                        .store
+                        .find_saved(kind, &d.left, &d.right)
+                        .and_then(|i| shell.store.saved_at(i))
+                        .map(|r| r.name.trim().to_string())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| auto_name(&d.left, &d.right))
+                }
                 _ => shell
                     .i18n
                     .t(title_key(doc.map(|d| d.kind).unwrap_or(e.module)))
@@ -241,12 +258,28 @@ impl Shell {
             },
         ));
 
-        // 右键菜单：画在标签条下方，延后绘制（否则被页面盖住，见 CONVENTIONS 那条）。
-        if let Some(target) = self.tab_menu {
-            row = row.child(self.tab_context_menu(target, theme, metrics, cx));
-        }
+        // ⚠ 右键菜单**不挂在这条带子里**，改挂 `Shell` 根（见 `tab_menu_overlay`）：
+        // 它得盖住整页——点表格、点日志都算"点别处就收"。挂在带子里时挡板只有一行高，
+        // 点下面的内容根本命中不到，菜单就一直挂着（主菜单踩过同一个坑，
+        // 见 `menu_bar` 里"挡板挂在 w_full 列上"那段注记）。
 
-        Some(row.into_any_element())
+        // 外面这层只有一个子元素，**唯一用途是量出标签条的窗口矩形**：
+        // 菜单挂在根上、坐标是窗口坐标，锚点要"这条带子的下沿"。
+        // 用子元素反推（标签高 h-4、上下各留 2px）也能算，但那是猜的常数，
+        // 改一次内边距就悄悄偏 2px；量出来的不会。
+        let me = cx.entity().downgrade();
+        let strip = div()
+            .w_full()
+            .flex_shrink_0()
+            .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _w, cx: &mut App| {
+                let bottom = bounds
+                    .first()
+                    .map(|b| f32::from(b.origin.y + b.size.height))
+                    .unwrap_or(0.0);
+                me.update(cx, |this, _cx| this.tab_strip_bottom = bottom).ok();
+            })
+            .child(row);
+        Some(strip.into_any_element())
     }
 
 /// 拖动中的**目标下标**：把被拖标签放到哪儿（0..标签数-1，已扣除"它自己占的那一格"）。
@@ -295,6 +328,17 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
             return;
         };
         self.detach_session(id, cx);
+    }
+
+    /// 诊断入口：给第 `index` 个标签开右键菜单（0 起）。
+    ///
+    /// 与鼠标右键走**同一个状态位**，所以 dump 报的就是屏幕上弹的那一份。
+    pub(crate) fn diag_tab_menu(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(id) = self.sessions.stack().get(index).map(|e| e.id) else {
+            return;
+        };
+        self.tab_menu = Some(id);
+        cx.notify();
     }
 
     /// 松手时的收尾：栏内重排、栏外分离、没拖动就激活。
@@ -410,12 +454,12 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
             .active_doc()
             .map(|d| (d.kind, d.left.clone(), d.right.clone(), d.loaded()));
         let Some((kind, left, right, loaded)) = target else {
-            self.prompt_no_target();
+            self.prompt_no_target(cx);
             return;
         };
         if !loaded {
             // 两侧没就绪就别存：存进去的是一条打不开的会话，比没存更糟。
-            self.prompt_no_target();
+            self.prompt_no_target(cx);
             return;
         }
 
@@ -433,11 +477,14 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
             right: right.clone(),
             description: String::new(),
             created_at: pc_platform::clock::unix_now(),
+            last_used_at: pc_platform::clock::unix_now(),
             // 规则跟着会话走：从页面上存下来的这条要带上它当前的规则。
             rules: self
                 .active_doc()
                 .map(|d| d.rules.clone())
                 .unwrap_or_default(),
+            // 视图状态同理：存下来的这条带着"我现在的样子"。
+            toolbar_hidden: self.active_doc().map(|d| d.toolbar_hidden).unwrap_or(false),
         };
         // 普通保存：用户保存里已有同一条就更新它（**别堆重复**）；
         // 另存为：永远新增，那是"复制一份"的语义。
@@ -472,7 +519,7 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
         // 不只是两侧路径一样。
         let from_tab = if self.showing_compare() {
             let Some(doc) = self.active_doc() else {
-                self.prompt_no_target();
+                self.prompt_no_target(cx);
                 return;
             };
             Some((
@@ -501,7 +548,7 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
             ))
         });
         let Some((kind, name, left, right, rules)) = target else {
-            self.prompt_no_target();
+            self.prompt_no_target(cx);
             return;
         };
         self.open_session_editor_with(
@@ -529,7 +576,7 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
                 .active_doc()
                 .map(|d| (d.kind, d.left.clone(), d.right.clone()));
             let Some((kind, left, right)) = target else {
-                self.prompt_no_target();
+                self.prompt_no_target(cx);
                 return;
             };
             match self.find_record(kind, &left, &right) {
@@ -558,7 +605,7 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
         }
         match self.selected_history_entry() {
             Some((saved, index)) => self.open_session_editor_for(saved, index, cx),
-            None => self.prompt_no_target(),
+            None => self.prompt_no_target(cx),
         }
     }
 
@@ -571,11 +618,11 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
     }
 
     /// 没有作用对象时的提示。**不静默**：点了没反应会被当成功能坏了。
-    fn prompt_no_target(&mut self) {
-        self.prompt = Some(crate::PromptRequest::message(
-            keys::PROMPT_NO_TARGET_TITLE,
-            keys::PROMPT_NO_TARGET_BODY,
-        ));
+    fn prompt_no_target(&mut self, cx: &mut Context<Self>) {
+        self.show_prompt(
+            crate::PromptRequest::message(keys::PROMPT_NO_TARGET_TITLE, keys::PROMPT_NO_TARGET_BODY),
+            cx,
+        );
     }
 
     /// 从树上打开一条历史会话。
@@ -597,6 +644,27 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
             pc_core::SessionKind::Text => ModuleKind::Text,
             pc_core::SessionKind::Folder => ModuleKind::Folder,
         };
+        // **已经开着就只切过去，不重扫**（搭档 2026-11-04 定，抄旧栈的口径）。
+        //
+        // 树、近期会话、菜单「打开会话」这些都是**切换入口**：用户从比较页回主页，
+        // 再点同一个会话，期望是"回到刚才那张表"，而不是"重新读一遍磁盘"。
+        // 以前这里直接走 `open_or_activate_ruled`，它对已开会话也会
+        // `set_sides` + `start_scan`，屏幕上先闪成空表再重新长出来。
+        //
+        // 规则也不覆盖：切换是回到**活着的那个会话**，它有自己的规则与展开状态；
+        // 历史条目里的 rules 是快照，只在真正新建会话时用。
+        if let Some(id) = self.find_open(kind, &rec.left, &rec.right) {
+            self.activate_session(id, cx);
+            // 「最近用过」的时间两类都要刷：用户保存的那类以前从不刷新，
+            // 于是它在主页「最近会话」里按保存时间排队，名额一满就被挤掉。
+            self.store.touch_used(
+                rec.kind,
+                &rec.left,
+                &rec.right,
+                pc_platform::clock::unix_now(),
+            );
+            return;
+        }
         self.open_or_activate_ruled(
             kind,
             rec.left.clone(),
@@ -604,42 +672,33 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
             Some(rec.rules.clone()),
             cx,
         );
+
         // 记日志的动作在 `open_or_activate_ruled` 里统一做（四条入口共用），
         // 这里不再单独记一次——否则一次打开会留下两行。
-        if !saved {
-            self.store.touch_auto(
-                rec.kind,
-                &rec.left,
-                &rec.right,
-                pc_platform::clock::unix_now(),
-            );
-            cx.notify();
-        }
+        self.store.touch_used(
+            rec.kind,
+            &rec.left,
+            &rec.right,
+            pc_platform::clock::unix_now(),
+        );
+        cx.notify();
     }
 
-    /// 标签右键菜单。
+    /// 标签菜单的条目。**一份数据两处用**：画菜单与 dump 都问它，
+    /// 否则判据说"有四项"而屏幕上只画了三项。
     ///
     /// 「关闭左侧 / 右侧」**只在真有时出现**，不是置灰（旧栈 `MainForm.pas:2740`）：
     /// 禁用项会被当成"功能坏了"，而它其实只是"这条标签在最左边"。
-    fn tab_context_menu(
+    fn tab_menu_items(
         &self,
         target: pc_core::command::SessionId,
-        theme: crate::Theme,
-        metrics: crate::Metrics,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let small = theme.font_size(FontRole::Small);
-        let gap = metrics.gap.value();
-        let h = metrics.row_height.value();
+    ) -> Vec<(String, Vec<pc_core::command::SessionId>)> {
         let ids: Vec<pc_core::command::SessionId> =
             self.sessions.stack().iter().map(|e| e.id).collect();
         let pos = ids.iter().position(|id| *id == target).unwrap_or(0);
 
         let mut items: Vec<(String, Vec<pc_core::command::SessionId>)> = vec![
-            (
-                self.i18n.t(keys::TAB_CLOSE).to_string(),
-                vec![target],
-            ),
+            (self.i18n.t(keys::TAB_CLOSE).to_string(), vec![target]),
             (
                 self.i18n.t(keys::TAB_CLOSE_OTHERS).to_string(),
                 ids.iter().copied().filter(|id| *id != target).collect(),
@@ -658,11 +717,56 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
             ));
         }
         items.push((self.i18n.t(keys::TAB_CLOSE_ALL).to_string(), ids.clone()));
+        items
+    }
 
-        let mut list = div()
-            .absolute()
-            .top(px(h))
-            .left(px(gap))
+    /// 菜单锚点：**当前标签的左边界** + **标签条下沿**（窗口坐标）。
+    ///
+    /// 两个都取自实测几何（`tab_bounds` / `tab_strip_bottom`），不写死常数：
+    /// - 左边对齐当前标签，不是对齐页面左缘（早先是 `left(px(gap))`，
+    ///   于是不管右键哪条标签，菜单都贴在窗口最左边——搭档实报）；
+    /// - 上边贴标签条下沿，与标签**垂直紧贴**。
+    ///
+    /// 还没量到几何（首帧）时左边界退回 0：宁可一帧贴左，也别画到窗口外。
+    pub(crate) fn tab_menu_anchor(
+        bounds: &[(f32, f32)],
+        strip_bottom: f32,
+        pos: usize,
+    ) -> (f32, f32) {
+        (
+            bounds.get(pos).map(|(left, _)| *left).unwrap_or(0.0),
+            strip_bottom,
+        )
+    }
+
+    /// 标签右键菜单浮层。
+    ///
+    /// 挂 `Shell` 根（窗口坐标），与右键菜单 / 各种下拉同一条口径：
+    /// - 坐标系是**窗口**，挂在页面里会再叠一次"页面顶部到窗口顶部"的偏移；
+    /// - 挡板是**整窗**大小，点任何地方都收得住。之前挡板只有标签条那一行高，
+    ///   点下面的表格命中不到，菜单就一直挂着（搭档报的"失去焦点后不消失"）。
+    pub(crate) fn tab_menu_overlay(
+        &self,
+        theme: crate::Theme,
+        metrics: crate::Metrics,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let target = self.tab_menu?;
+        let small = theme.font_size(FontRole::Small);
+        let gap = metrics.gap.value();
+
+        let ids: Vec<pc_core::command::SessionId> =
+            self.sessions.stack().iter().map(|e| e.id).collect();
+        let pos = ids.iter().position(|id| *id == target).unwrap_or(0);
+        let (left, top) = Self::tab_menu_anchor(&self.tab_bounds, self.tab_strip_bottom, pos);
+        // 夹右边界：最右那条标签上弹菜单时，别让面板一半出窗（那一半点不到）。
+        // 宽度按面板自己的 min_w 估：这里只要"不出窗"，不需要像素级精确。
+        let card_w = small * 9.0 + gap * 2.0;
+        let win_w = f32::from(window.viewport_size().width);
+        let left = left.min((win_w - card_w - gap).max(0.0));
+
+        let mut card = div()
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -675,7 +779,7 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
             .text_size(px(small))
             .text_color(rgb(theme.color(Role::TextPrimary)));
 
-        for (label, victims) in items {
+        for (label, victims) in self.tab_menu_items(target) {
             let on_pick = cx.listener(
                 move |this: &mut Shell,
                       _ev: &MouseDownEvent,
@@ -686,7 +790,7 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
                     cx.notify();
                 },
             );
-            list = list.child(
+            card = card.child(
                 div()
                     .px_2()
                     .py_1()
@@ -696,24 +800,34 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
             );
         }
 
-        // 点空白处关掉：菜单自己也要能被关掉，否则它永远挂在那。
-        let dismiss = cx.listener(
+        // 挡板：点别处就收。左右键各建一个监听器——`cx.listener` 返回的闭包不是
+        // `Copy`，一个挂两处编译不过。
+        let dismiss_left = cx.listener(
             |this: &mut Shell, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Shell>| {
                 this.tab_menu = None;
                 cx.notify();
             },
         );
-        deferred(
-            div()
-                .absolute()
-                .top(px(0.0))
-                .left(px(0.0))
-                .size_full()
-                .on_mouse_down(MouseButton::Left, dismiss)
-                .child(list),
-        )
-        .with_priority(20)
-        .into_any_element()
+        let dismiss_right = cx.listener(
+            |this: &mut Shell, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Shell>| {
+                this.tab_menu = None;
+                cx.notify();
+            },
+        );
+
+        let overlay = div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .size_full()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, dismiss_left)
+            .on_mouse_down(MouseButton::Right, dismiss_right)
+            .child(card.absolute().top(px(top)).left(px(left)));
+
+        // `deferred` 必须：整窗自绘没有原生弹出层，绘制顺序就是层级，
+        // 不延后会被页面内容盖住（见 CONVENTIONS 那条）。
+        Some(deferred(overlay).with_priority(21).into_any_element())
     }
 
     /// 批量关掉一批会话。**一次通知一次**：逐条 notify 会让界面连闪。
@@ -742,6 +856,9 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
         // 激活会话 = 离开主页。不清这个标志的话，点标签后还停在主页上。
         self.viewing_home = false;
         self.page = crate::Page::Home;
+        // 切过来就是"现在看这一页"：定时刷新（若开着）从这里重新算起，
+        // 否则刚点开的会话可能下一秒就被刷一遍。
+        self.arm_auto_refresh(cx);
         cx.notify();
     }
 
@@ -840,5 +957,72 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
             })
             .collect();
         serde_json::json!({ "count": items.len(), "items": items })
+    }
+
+    /// 标签右键菜单的 dump。
+    ///
+    /// 三件事必须能从数据里读，不靠截图：
+    /// - **锚点**：菜单左边界 = 被右键那条标签的左边界，上边 = 标签条下沿；
+    /// - **条目**：一条数据两处用（`tab_menu_items`），屏幕上画几条这里就报几条；
+    /// - **开没开**：判据要能断言"点别处之后它关了"。
+    pub(crate) fn dump_tab_menu(&self) -> serde_json::Value {
+        let Some(target) = self.tab_menu else {
+            return serde_json::json!({ "open": false });
+        };
+        let ids: Vec<pc_core::command::SessionId> =
+            self.sessions.stack().iter().map(|e| e.id).collect();
+        let pos = ids.iter().position(|id| *id == target).unwrap_or(0);
+        let (left, top) = Self::tab_menu_anchor(&self.tab_bounds, self.tab_strip_bottom, pos);
+        serde_json::json!({
+            "open": true,
+            "target": target.raw(),
+            "index": pos,
+            "left": left,
+            "top": top,
+            // 被对齐的那条标签的左边界（量不到就是 null，别报 0 冒充）
+            "anchor_left": self.tab_bounds.get(pos).map(|(l, _)| *l),
+            "strip_bottom": self.tab_strip_bottom,
+            "items": self
+                .tab_menu_items(target)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Shell;
+
+    /// `Shell::tab_menu_anchor` 是关联函数（它是"标签这一族"的行为，不是散落的工具），
+    /// 测试里走类型名调用。
+    fn tab_menu_anchor(bounds: &[(f32, f32)], strip_bottom: f32, pos: usize) -> (f32, f32) {
+        Shell::tab_menu_anchor(bounds, strip_bottom, pos)
+    }
+
+    /// 菜单左边对齐**被右键那条标签**，不是页面左缘（搭档实报的那条）。
+    ///
+    /// 早先写的是 `left(px(gap))`，于是不管右键哪条标签，面板都贴在窗口最左边
+    /// ——截图里第二条标签的菜单从页面左边缘弹出来。
+    #[test]
+    fn menu_aligns_to_the_clicked_tab_not_the_page_edge() {
+        // 两条标签：第一条 8..68，第二条 70..120。
+        let bounds = [(8.0, 60.0), (70.0, 50.0)];
+        assert_eq!(tab_menu_anchor(&bounds, 34.0, 0), (8.0, 34.0));
+        assert_eq!(tab_menu_anchor(&bounds, 34.0, 1), (70.0, 34.0));
+    }
+
+    /// 上边贴标签条**下沿**：菜单与标签垂直紧贴，不留缝也不压住标签。
+    #[test]
+    fn menu_hangs_flush_under_the_strip() {
+        let bounds = [(8.0, 60.0)];
+        assert_eq!(tab_menu_anchor(&bounds, 34.0, 0).1, 34.0);
+    }
+
+    /// 首帧还没量到几何：退回 0（贴左），别拿越界下标去取。
+    #[test]
+    fn missing_geometry_falls_back_to_zero() {
+        assert_eq!(tab_menu_anchor(&[], 0.0, 3), (0.0, 0.0));
     }
 }

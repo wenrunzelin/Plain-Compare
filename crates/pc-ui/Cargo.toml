@@ -19,3 +19,6 @@ serde_json.workspace = true
 
 # 取窗口原生句柄：选项窗要做成主窗的**系统级模态子窗**（见 `pc_platform::modal`）。
 raw-window-handle.workspace = true
+
+# 后台任务与界面之间的批次通道（见 workspace 里的说明：不用定时器轮询）。
+smol.workspace = true

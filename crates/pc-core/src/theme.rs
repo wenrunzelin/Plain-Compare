@@ -12,7 +12,14 @@
 /// ⚠ 名字里不许出现具体颜色（`LightGray` / `Blue`）。一旦名字绑死颜色，
 /// 暗色与高对比度就做不成——同一个用途在深色下可能是浅灰、在高对比度下可能是纯白。
 ///
-/// 数量控制在 24 个：旧栈 54 个字段的使用率是 7%（4/54），过细等于没人用。
+/// **加角色的门槛：它必须现在就有（或本阶段立刻有）消费者。** 旧栈 54 个字段的
+/// 使用率是 7%（4/54）——不是因为"令牌没用"，是因为加的时候没人问"谁会用"。
+/// 现在 29 个：容器 5 / 文字 4 / 交互 5 / 差异 8 / 表格 4 / 状态 3。
+///
+/// 差异那 8 个是**按用途**分开的，不是按颜色：字色 5 个（较新 / 较旧 / 独有 /
+/// 特别差异 / 相同）+ 整行底 3 个（特别差异 / 选中态特别差异 / 独有侧占位行）。
+/// 为什么字色与整行底必须分开：同一处"特别差异"，字压在橙黄底上要深字，
+/// 而橙黄底本身要能被一眼看见——这是两个独立决策，合成一个角色必然有一头将就。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum Role {
@@ -50,23 +57,40 @@ pub enum Role {
     /// 焦点框
     FocusRing,
 
-    // ---- 差异着色（项目的核心语义，六种状态）----
-    /// 左侧较新
+    // ---- 差异着色：字色（六种状态，见 03-§8）----
+    /// **较新的一侧**（不是"左边"或"右边"：哪侧新就用它，另一侧用 DiffOlder）
     DiffNewer,
-    /// 右侧较新
+    /// **较旧的一侧**
     DiffOlder,
-    /// 仅存在于一侧
+    /// 仅存在于一侧（左右独有同色，靠"哪一列有内容"区分，见 03-§8）
     DiffUnique,
-    /// 特别差异：时间相同但内容不同（整行橙黄底）
+    /// 特别差异（时间相同但内容不同）的**字色**；底是 [`Role::RowSpecial`]
     DiffSpecial,
-    /// 相同
+    /// 相同的字色。值等于 `TextPrimary`——相同项不该用彩色抢注意力
     DiffSame,
+
+    // ---- 差异着色：整行底 ----
+    /// 特别差异整行底（橙黄）。**盖住斑马纹**，不论奇偶行
+    RowSpecial,
+    /// 选中态的特别差异整行底。比 [`Role::RowSpecial`] 更亮一档
+    RowSpecialSelected,
+    /// 独有项那侧的占位空行底。**文件夹表格已不用它**（04-§4.1：占位格与普通格
+    /// 同底色，底色与内容解耦），保留是因为 `--dump-state` 与对比度判据仍在读这个键；
+    /// 文本比较视图的"缺失行"用什么底另定（§4.2 目前走斑马 + 斜纹）。
+    RowPlaceholder,
+    /// 光标行整行底（04-§4.1 / §9.4 第 2 层）。**全表唯一一条**，
+    /// 优先级在选中与特别差异之下、斑马之上。
+    RowCursor,
 
     // ---- 表格 ----
     /// 斑马带（偶数行底色）
     ZebraBand,
     /// 网格线
     GridLine,
+    /// 左右两半的中缝（比普通边框强，否则两半看着是同一片）
+    Seam,
+    /// 树的前导虚线（缩进引导）
+    GuideLine,
 
     // ---- 状态 ----
     /// 警告
@@ -79,7 +103,7 @@ pub enum Role {
 
 impl Role {
     /// 角色总数。取值表用它定数组长度，编译期就是定长。
-    pub const COUNT: usize = 24;
+    pub const COUNT: usize = 30;
 
     /// 全部角色，按声明顺序。
     ///
@@ -105,8 +129,14 @@ impl Role {
         Role::DiffUnique,
         Role::DiffSpecial,
         Role::DiffSame,
+        Role::RowSpecial,
+        Role::RowSpecialSelected,
+        Role::RowPlaceholder,
+        Role::RowCursor,
         Role::ZebraBand,
         Role::GridLine,
+        Role::Seam,
+        Role::GuideLine,
         Role::Warn,
         Role::Danger,
         Role::Success,
@@ -136,8 +166,14 @@ impl Role {
             Self::DiffUnique => "diff_unique",
             Self::DiffSpecial => "diff_special",
             Self::DiffSame => "diff_same",
+            Self::RowSpecial => "row_special",
+            Self::RowSpecialSelected => "row_special_selected",
+            Self::RowPlaceholder => "row_placeholder",
+            Self::RowCursor => "row_cursor",
             Self::ZebraBand => "zebra_band",
             Self::GridLine => "grid_line",
+            Self::Seam => "seam",
+            Self::GuideLine => "guide_line",
             Self::Warn => "warn",
             Self::Danger => "danger",
             Self::Success => "success",

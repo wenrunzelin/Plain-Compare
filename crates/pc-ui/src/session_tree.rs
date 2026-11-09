@@ -201,7 +201,7 @@ fn build(
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| {
-                        pc_core::session_store::time_group(r.created_at, now, tz) == g
+                        pc_core::session_store::time_group(r.last_used(), now, tz) == g
                     })
                     .collect();
                 if members.is_empty() {
@@ -256,9 +256,6 @@ pub(crate) fn panel(
     metrics: Metrics,
     cx: &mut Context<Shell>,
 ) -> Option<AnyElement> {
-    if !shell.session_tree_visible {
-        return None;
-    }
     let small = theme.font_size(FontRole::Small);
 
     let mut list = div()
@@ -751,6 +748,8 @@ mod tests {
             right: "d:/r".to_string(),
             description: String::new(),
             created_at: 0,
+            last_used_at: 0,
+            toolbar_hidden: false,
         }
     }
 

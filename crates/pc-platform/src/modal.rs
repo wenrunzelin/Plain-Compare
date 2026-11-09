@@ -49,3 +49,25 @@ pub fn release(owner: isize) {
         EnableWindow(owner, 1);
     }
 }
+
+/// 一个系统消息框（没有主窗时用）。
+///
+/// 为什么需要它：从资源管理器右键拉起的实例**没有控制台**——
+/// `eprintln!` 写了也没人看见，用户看到的只有"点了没反应"。
+/// 而失败原因（左侧失效、注册表写不进去）恰恰必须当面说。
+///
+/// 用系统自己那个框而不是开一个 gpui 窗：这时候还没建主窗，
+/// 为一句"左侧没了"先把整个应用拉起来，比问题本身更打扰。
+pub fn message_box(title: &str, body: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK};
+
+    let w = |s: &str| -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    };
+    let (t, b) = (w(title), w(body));
+    // SAFETY: 两个字符串都以 NUL 结尾且活到调用返回；`None` = 不指定属主窗口。
+    unsafe {
+        MessageBoxW(None, PCWSTR(b.as_ptr()), PCWSTR(t.as_ptr()), MB_OK | MB_ICONWARNING);
+    }
+}

@@ -135,6 +135,12 @@ pub const SPECS: &[OptionSpec] = &[
         kind: ValueKind::Choice(RECENT_MODE_VALUES),
         owner: OWNER_SHELL,
     },
+    // 任务顺利完成时不弹结果窗（失败/取消等异常照弹）。
+    OptionSpec {
+        key: "ui.hide_result_dialogs",
+        kind: ValueKind::Bool,
+        owner: OWNER_SHELL,
+    },
     // ---- 语言 ----
     OptionSpec {
         key: "ui.language",
@@ -165,13 +171,13 @@ pub const SPECS: &[OptionSpec] = &[
         owner: OWNER_FOLDER,
     },
     OptionSpec {
-        key: "diff.auto_refresh_sec",
-        kind: ValueKind::Choice(AUTO_REFRESH_VALUES),
+        key: "diff.verify_cache",
+        kind: ValueKind::Bool,
         owner: OWNER_FOLDER,
     },
     OptionSpec {
-        key: "diff.auto_refresh_level",
-        kind: ValueKind::Choice(DIFF_LEVEL_VALUES),
+        key: "diff.auto_refresh_sec",
+        kind: ValueKind::Choice(AUTO_REFRESH_VALUES),
         owner: OWNER_FOLDER,
     },
     OptionSpec {
@@ -369,7 +375,9 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
             };
             match key {
                 "ui.font_unified" => settings.ui.font_unified = b,
+                "ui.hide_result_dialogs" => settings.ui.hide_result_dialogs = b,
                 "diff.case_sensitive_sort" => settings.diff.case_sensitive_sort = b,
+                "diff.verify_cache" => settings.diff.verify_cache = b,
                 "diff.exclude_system_files" => settings.diff.exclude_system_files = b,
                 "diff.exclude_system_folders" => settings.diff.exclude_system_folders = b,
                 "text.ignore_whitespace" => settings.text.ignore_whitespace = b,
@@ -395,10 +403,6 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
                 "diff.auto_refresh_sec" => {
                     settings.diff.auto_refresh_sec = hit.parse::<u32>().map_err(|e| e.to_string())?
                 }
-                "diff.auto_refresh_level" => {
-                    settings.diff.auto_refresh_level =
-                        hit.parse::<u8>().map_err(|e| e.to_string())?
-                }
                 "text.encoding" => settings.text.encoding = hit.to_string(),
                 "text.align" => settings.text.align = hit.to_string(),
                 "text.inline" => settings.text.inline = hit.to_string(),
@@ -408,14 +412,8 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
         ValueKind::Hidden => unreachable!("已在上面拦掉"),
     }
 
-    // 改完把牵连的项一起收窄：**比较级别降下来，定时重新比较级别跟着降**。
-    //
-    // 放在这里而不是界面里，是为了三条路一致：界面点一下、命令行设一次、
-    // MCP 改一项，都得到同一个结果。界面那边只负责"只列出不高于比较级别的档位"
-    // （见 `option_view::level_choices_not_above`），值本身由这里兜。
-    if key == "diff.level" && settings.diff.auto_refresh_level > settings.diff.level {
-        settings.diff.auto_refresh_level = settings.diff.level;
-    }
+    // 已经没有"牵连项"要收窄了：定时刷新固定跟随比较级别（2026-11-06 删掉档位选择），
+    // 所以改 `diff.level` 不会再把别的项拖着降。这里保留一句说明，免得以后又有人来加。
     Ok(())
 }
 
@@ -676,21 +674,22 @@ mod tests {
         assert!(apply(&mut s, "window.width", "800").is_err());
     }
 
+    /// 定时档位那一项已经下线：**还能读进老配置，但不能写回来**。
+    ///
+    /// 老 `config.toml` 里留着 `auto_refresh_level = 3` 时，读配置不会失败
+    /// （未知字段被忽略）；而 `apply` 必须拒绝这个键——否则界面或命令行还能把它
+    /// 写回去，等于偷偷留了个后门。
     #[test]
-    fn lowering_the_level_lowers_the_timer_level() {
+    fn timer_level_key_is_no_longer_settable() {
         let mut s = Settings::default();
+        assert!(
+            apply(&mut s, "diff.auto_refresh_level", "3").is_err(),
+            "已下线的键不该还能写"
+        );
+        // 间隔本身还在，且改档位不再牵连它。
         apply(&mut s, "diff.level", "3").unwrap();
-        apply(&mut s, "diff.auto_refresh_level", "3").unwrap();
-        assert_eq!(s.diff.auto_refresh_level, 3);
-
-        // 级别降下来，定时级别必须跟着降：否则界面上"值还是三档、候选只剩一档"，
-        // 用户看到的是一个选不回去的值。
-        apply(&mut s, "diff.level", "1").unwrap();
-        assert_eq!(s.diff.auto_refresh_level, 1);
-
-        // 升回三档**不自动回升**：用户没说要更频繁地比，替他决定就是加负载。
-        apply(&mut s, "diff.level", "3").unwrap();
-        assert_eq!(s.diff.auto_refresh_level, 1);
+        apply(&mut s, "diff.auto_refresh_sec", "60").unwrap();
+        assert_eq!(s.diff.auto_refresh_sec, 60);
     }
 
     #[test]

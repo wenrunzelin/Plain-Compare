@@ -644,16 +644,7 @@ impl OptionsWindow {
         if is_open {
             // 就地展开一列：比浮层简单，也不会盖住别的行（M1 够用）。
             let mut list = div().flex().flex_col().gap(px(2.0)).pl(px(small * 1.5));
-            // 定时重新比较级别只列到"比较级别"为止——与会话编辑窗一致。
-            let shown: Vec<&'static str> = if key == "diff.auto_refresh_level" {
-                option_view::level_choices_not_above(
-                    option_view::choices_of(key),
-                    &self.value("diff.level"),
-                )
-            } else {
-                option_view::choices_of(key).to_vec()
-            };
-            for v in shown {
+            for v in option_view::choices_of(key).iter().copied() {
                 let label = choice_text(&self.i18n, key, v);
                 let selected = value.eq_ignore_ascii_case(v);
                 let pick = cx.listener(
@@ -985,7 +976,8 @@ impl OptionsWindow {
                         .gap(px(6.0))
                         .px_2()
                         .py_1()
-                        .min_w(px(180.0))
+                        // 见上：宽度按字号算，字号放大时不裁字。
+                        .min_w(px(small * 14.0))
                         .rounded_md()
                         .bg(rgb(theme.color(Role::SurfaceAlt)))
                         .border_1()
@@ -1157,7 +1149,7 @@ impl OptionsWindow {
                 .gap(px(2.0))
                 .px_2()
                 .py_1()
-                .min_w(px(180.0))
+                .min_w(px(small * 14.0))
                 .rounded_md()
                 .bg(rgb(theme.color(Role::Surface)))
                 .border_1()

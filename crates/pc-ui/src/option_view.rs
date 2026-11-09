@@ -158,6 +158,13 @@ pub const VIEWS: &[OptionView] = &[
         page: PAGE_COMMON,
         widget: Widget::Select,
     },
+    // 任务顺利完成时不弹结果窗（失败 / 取消等异常照弹）。
+    OptionView {
+        key: "ui.hide_result_dialogs",
+        label_key: "opt.ui.hide_result_dialogs",
+        page: PAGE_COMMON,
+        widget: Widget::Checkbox,
+    },
     // ---- 外观 ----
     OptionView {
         key: "ui.theme",
@@ -233,10 +240,10 @@ pub const VIEWS: &[OptionView] = &[
         widget: Widget::Select,
     },
     OptionView {
-        key: "diff.auto_refresh_level",
-        label_key: "opt.diff.auto_refresh_level",
+        key: "diff.verify_cache",
+        label_key: "opt.diff.verify_cache",
         page: PAGE_FOLDER,
-        widget: Widget::Select,
+        widget: Widget::Checkbox,
     },
     OptionView {
         key: "diff.exclude_system_files",
@@ -346,7 +353,6 @@ pub fn note_key(key: &str) -> Option<&'static str> {
         "text.ignore_eol" => Some("opt.note.text_ignore"),
         "text.exts" => Some("opt.note.text_exts"),
         "diff.tolerance_sec" => Some("opt.note.tolerance_sec"),
-        "diff.auto_refresh_level" => Some("opt.note.auto_refresh_level"),
         "log.keep_days" => Some("opt.note.log_keep"),
         "log.session_keep_days" => Some("opt.note.session_keep_days"),
         "log.session_keep_count" => Some("opt.note.session_keep_count"),
@@ -460,9 +466,6 @@ pub fn choice_label(key: &str, value: &str) -> Option<ChoiceLabel> {
         ("diff.auto_refresh_sec", "120") => Some(ChoiceLabel::Key("opt.refresh.120")),
         ("diff.auto_refresh_sec", "300") => Some(ChoiceLabel::Key("opt.refresh.300")),
         ("diff.auto_refresh_sec", "600") => Some(ChoiceLabel::Key("opt.refresh.600")),
-        ("diff.auto_refresh_level", "1") => Some(ChoiceLabel::Key("opt.level.1")),
-        ("diff.auto_refresh_level", "2") => Some(ChoiceLabel::Key("opt.level.2")),
-        ("diff.auto_refresh_level", "3") => Some(ChoiceLabel::Key("opt.level.3")),
         ("text.encoding", "auto") => Some(ChoiceLabel::Key("opt.enc.auto")),
         ("text.encoding", "utf8") => Some(ChoiceLabel::Key("opt.enc.utf8")),
         ("text.encoding", "utf16") => Some(ChoiceLabel::Key("opt.enc.utf16")),
@@ -482,28 +485,6 @@ pub fn choice_label(key: &str, value: &str) -> Option<ChoiceLabel> {
 /// 数据仍按升序存（`AUTO_REFRESH_VALUES`）：顺序是显示的事，值域是存储的事。
 /// 与会话编辑窗同一顺序——两处不一致会让人以为"选项里选的是别的档"。
 const AUTO_REFRESH_DISPLAY: &[&str] = &["0", "600", "300", "120", "60"];
-
-/// 把可选值截到**不高于 `compare_level`** 的那几项。
-///
-/// 用于「定时重新比较级别」：它不能高于比较级别（比较只做一档时，
-/// 让用户给定时任务选二档是句空话）。会话编辑窗那边是同一条约束，
-/// 由 `SessionRules::auto_refresh_choices` 给候选。
-///
-/// 解析不了就**全给**（fail-open）：这一项的合法性由 `Settings::clamp` 与
-/// `SessionRules::normalize` 兜底，界面上少列一项反而会让人以为值丢了。
-pub fn level_choices_not_above(
-    all: &[&'static str],
-    compare_level: &str,
-) -> Vec<&'static str> {
-    match compare_level.trim().parse::<u8>() {
-        Ok(cap) => all
-            .iter()
-            .copied()
-            .filter(|v| v.parse::<u8>().map(|n| n <= cap).unwrap_or(false))
-            .collect(),
-        Err(_) => all.to_vec(),
-    }
-}
 
 pub fn choices_of(key: &str) -> &'static [&'static str] {
     if key == "diff.auto_refresh_sec" {
@@ -609,14 +590,19 @@ mod tests {
         }
     }
 
+    /// 定时档位那一项已经下线：选项表里不该再有它，间隔还在。
+    ///
+    /// 这条盯的是"删干净"——`option_view` 是界面的表，`option_spec` 是数据的表，
+    /// 两张表少一张就会出现"界面上没有、命令行还能设"（或反过来）的怪状态。
     #[test]
-    fn timer_level_choices_stop_at_the_comparison_level() {
-        let all = choices_of("diff.auto_refresh_level");
-        assert_eq!(level_choices_not_above(all, "1"), vec!["1"]);
-        assert_eq!(level_choices_not_above(all, "2"), vec!["1", "2"]);
-        assert_eq!(level_choices_not_above(all, "3"), vec!["1", "2", "3"]);
-        // 值读不出来就全给：合法性由 core 兜底，界面少列一项反而像"值丢了"。
-        assert_eq!(level_choices_not_above(all, "").len(), all.len());
+    fn timer_level_option_is_gone_but_the_interval_stays() {
+        assert!(
+            view("diff.auto_refresh_level").is_none(),
+            "选项表里不该再有这一项"
+        );
+        assert!(choices_of("diff.auto_refresh_level").is_empty());
+        assert!(view("diff.auto_refresh_sec").is_some(), "定时间隔还在");
+        assert!(!choices_of("diff.auto_refresh_sec").is_empty());
     }
 
     #[test]

@@ -32,7 +32,8 @@ fn flyout(theme: Theme, small: f32, items: Vec<AnyElement>) -> AnyElement {
         .flex_col()
         .gap(px(2.0))
         .p_2()
-        .min_w(px(200.0))
+        // 最小宽度跟着字号走：写死 200 在 13px 下刚好，23px 下菜单项就被裁。
+        .min_w(px(small * 15.0))
         .bg(rgb(theme.color(Role::SurfaceRaised)))
         .border_1()
         .border_color(rgb(theme.color(Role::Border)))
@@ -63,6 +64,9 @@ fn flyout_host(
               ev: &MouseDownEvent,
               _w: &mut Window,
               cx: &mut Context<Shell>| {
+            // 打开菜单时先把工具栏的下拉收掉：两层浮层叠在一起，
+            // 点哪一层都别扭（下拉本身也是这么对菜单做的）。
+            this.close_filter_flyout();
             if this.submenu == Some(id) {
                 // 点同一行＝收起（再点一下能关，符合"点开的还能点回去"）。
                 this.submenu = None;
@@ -102,6 +106,19 @@ fn flyout_host(
         row = row.bg(rgb(theme.color(Role::Hover)));
     }
     row.into_any_element()
+}
+
+/// 「打开会话」那份列表的一行（菜单二级 / 工具栏「会话树▾」/ dump 共用）。
+#[derive(Clone, Debug)]
+pub(crate) enum SessionRow {
+    /// 组标题（「已保存」/「自动保存」）。空组不产出标题。
+    Title { key: &'static str },
+    /// 一条会话。`index` 是它在对应表里的下标（点击时按它取记录）。
+    Item {
+        label: String,
+        saved: bool,
+        index: usize,
+    },
 }
 
 impl Shell {
@@ -230,6 +247,13 @@ impl Shell {
                             | CommandId::SaveSession
                             | CommandId::CloseSession
                             | CommandId::QuitApp
+                            // 操作：复制族 | 强制覆盖 | 同侧对齐四件（04-§5.2）
+                            | CommandId::OverwriteToRight
+                            | CommandId::CutItems
+                            // 编辑：展开/折叠 | 刷新
+                            | CommandId::RefreshTree
+                            // 搜索：上/下差异 | 查找三项
+                            | CommandId::FindName
                     ) {
                         dropdown_items.push(sep());
                     }
@@ -283,8 +307,19 @@ impl Shell {
                         continue;
                     }
 
-                    let label = self.i18n.t(row.id.name_key()).to_string();
+                    // 「会话树」那一项只出现在主页（比较页不画树，见 `shown_on`），
+                    // 文案写**去哪儿**——「会话页」而不是「会话树」：它点了就是回会话页，
+                    // 按钮上写目的地永远不会有歧义。
+                    let label = if row.id == CommandId::ToggleSessionTree {
+                        self.i18n.t(keys::CMD_GOTO_SESSION).to_string()
+                    } else {
+                        self.i18n.t(row.id.name_key()).to_string()
+                    };
                     let hint = row.binding.clone();
+                    // 这条命令**此刻**能不能用（与"功能做没做"是两件事，见 `command_usable`）。
+                    // 不可用的项照样画出来、但置灰且不挂监听：直接隐藏的话，
+                    // 用户会以为菜单坏了或者功能丢了。
+                    let usable = self.command_usable(row.id);
                     // 闭包按值捕获命令 id：`row` 是借用，先取出 Copy 的 id。
                     let row_id = row.id;
                     let listener = cx.listener(
@@ -293,30 +328,45 @@ impl Shell {
                               _w: &mut Window,
                               cx: &mut Context<Shell>| {
                             this.close_menu();
+                            // 「查找文件名…」的落点**不跟着鼠标走**：
+                            // 它固定停在菜单栏右侧那片空白里，与 `Ctrl+F` 同一个位置
+                            // （2026-11-05 搭档定：两条入口弹出来的位置必须一致）。
                             this.run_command(row_id, cx);
                             cx.notify();
                         },
                     );
+                    let mut item = div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(gap * 2.0))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_size(px(small))
+                        .text_color(rgb(theme.color(if usable {
+                            Role::TextPrimary
+                        } else {
+                            Role::TextDisabled
+                        })))
+                        .child(label)
+                        .child(
+                            div()
+                                .text_size(px(theme.font_size(pc_core::FontRole::Mono)))
+                                .text_color(rgb(theme.color(if usable {
+                                    Role::TextSecondary
+                                } else {
+                                    Role::TextDisabled
+                                })))
+                                .child(hint),
+                        );
+                    // 不可用就**不挂监听**：点了不能有任何反应（含不关菜单）。
+                    if usable {
+                        item = item.on_mouse_down(MouseButton::Left, listener);
+                    }
                     dropdown_items.push(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(gap * 2.0))
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .text_size(px(small))
-                            .text_color(rgb(theme.color(Role::TextPrimary)))
-                            .child(label)
-                            .child(
-                                div()
-                                    .text_size(px(theme.font_size(pc_core::FontRole::Mono)))
-                                    .text_color(rgb(theme.color(Role::TextSecondary)))
-                                    .child(hint),
-                            )
-                            .on_mouse_down(MouseButton::Left, listener)
+                        item
                             // ⚠ 普通行**不再"移上去就收起二级面板"**。
                             // 面板在卡片右侧（x ≈ 216 起），鼠标从「打开会话」斜着往右上方走时
                             // 会先扫过下面几行——按行收起的话，面板还没碰到就没了。
@@ -491,8 +541,15 @@ impl Shell {
         theme: Theme,
         small: f32,
     ) -> Vec<AnyElement> {
-        let mut out: Vec<AnyElement> = Vec::new();
-        let mut any = false;
+        self.render_session_rows(&self.session_rows(), cx, theme, small)
+    }
+
+    /// 「打开会话」那份内容的**行数据**。
+    ///
+    /// 菜单二级面板与 dump 都从这一份来 —— 抽出来的理由不是少写一遍：
+    /// 判据要断言"这张菜单里列的就是历史里那几条"，两边必须是同一次调用产生的。
+    pub(crate) fn session_rows(&self) -> Vec<SessionRow> {
+        let mut out: Vec<SessionRow> = Vec::new();
         for (title_key, saved) in [(keys::TREE_SAVED, true), (keys::TREE_AUTO, false)] {
             let list = if saved {
                 self.store.saved()
@@ -502,20 +559,11 @@ impl Shell {
             if list.is_empty() {
                 continue;
             }
-            any = true;
-            out.push(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_size(px(small))
-                    .text_color(rgb(theme.color(Role::TextSecondary)))
-                    .child(self.i18n.t(title_key).to_string())
-                    .into_any(),
-            );
+            out.push(SessionRow::Title { key: title_key });
             // 用户保存按写入顺序；自动保存**新的在前**（文档要求）。
             let mut rows: Vec<(usize, &pc_core::SessionRecord)> = list.iter().enumerate().collect();
             if !saved {
-                rows.sort_by(|a, b| b.1.created_at.cmp(&a.1.created_at));
+                rows.sort_by(|a, b| b.1.last_used().cmp(&a.1.last_used()));
             }
             for (index, rec) in rows {
                 let label = if rec.name.trim().is_empty() {
@@ -529,31 +577,90 @@ impl Shell {
                 } else {
                     rec.name.clone()
                 };
-                let pick = cx.listener(
-                    move |this: &mut Shell,
-                          _ev: &MouseDownEvent,
-                          _w: &mut Window,
-                          cx: &mut Context<Shell>| {
-                        this.close_menu();
-                        this.open_history_entry(saved, index, cx);
-                        cx.notify();
-                    },
-                );
-                out.push(
-                    div()
-                        .pl(px(small))
-                        .pr(px(2.0))
-                        .py_1()
-                        .rounded_md()
-                        .text_size(px(small))
-                        .text_color(rgb(theme.color(Role::TextPrimary)))
-                        .child(label)
-                        .on_mouse_down(MouseButton::Left, pick)
-                        .into_any(),
-                );
+                out.push(SessionRow::Item {
+                    label,
+                    saved,
+                    index,
+                });
             }
         }
-        if !any {
+        out
+    }
+
+    /// 行数据的 JSON 形态（dump 用；判据拿它比对两处是否同源）。
+    pub(crate) fn session_rows_json(&self) -> serde_json::Value {
+        let items: Vec<serde_json::Value> = self
+            .session_rows()
+            .iter()
+            .map(|r| match r {
+                SessionRow::Title { key } => serde_json::json!({ "title": key }),
+                SessionRow::Item {
+                    label,
+                    saved,
+                    index,
+                } => serde_json::json!({
+                    "label": label,
+                    "saved": saved,
+                    "index": index,
+                }),
+            })
+            .collect();
+        serde_json::Value::Array(items)
+    }
+
+    /// 把行数据画成元素。菜单「打开会话…」的二级面板用它。
+    pub(crate) fn render_session_rows(
+        &self,
+        rows: &[SessionRow],
+        cx: &mut Context<Self>,
+        theme: Theme,
+        small: f32,
+    ) -> Vec<AnyElement> {
+        let mut out: Vec<AnyElement> = Vec::new();
+        for row in rows {
+            match row {
+                SessionRow::Title { key } => out.push(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(small))
+                        .text_color(rgb(theme.color(Role::TextSecondary)))
+                        .child(self.i18n.t(*key).to_string())
+                        .into_any(),
+                ),
+                SessionRow::Item {
+                    label,
+                    saved,
+                    index,
+                } => {
+                    // 闭包要 `'static`：值先拷一份。
+                    let (saved, index) = (*saved, *index);
+                    let pick = cx.listener(
+                        move |this: &mut Shell,
+                              _ev: &MouseDownEvent,
+                              _w: &mut Window,
+                              cx: &mut Context<Shell>| {
+                            this.close_menu();
+                            this.open_history_entry(saved, index, cx);
+                            cx.notify();
+                        },
+                    );
+                    out.push(
+                        div()
+                            .pl(px(small))
+                            .pr(px(2.0))
+                            .py_1()
+                            .rounded_md()
+                            .text_size(px(small))
+                            .text_color(rgb(theme.color(Role::TextPrimary)))
+                            .child(label.clone())
+                            .on_mouse_down(MouseButton::Left, pick)
+                            .into_any(),
+                    );
+                }
+            }
+        }
+        if out.is_empty() {
             out.push(
                 div()
                     .px_2()

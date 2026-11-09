@@ -30,9 +30,42 @@ gpui = "=0.2.2"
 # 写死反而可能在升级时与整棵依赖树的其它包要求冲突。
 serde_json = "1"
 
+# 异步通道：后台扫盘/投影把批次"推"给界面用。
+#
+# 为什么不是定时器轮询：轮询的代价是**每一批都要等一个闹钟拍子**（原来是 16ms），
+# 于是"数据已经到了"和"界面知道数据到了"之间凭空多出 16~120ms，
+# 而且是按批叠加的（百万行 100 批 = 1.6 秒的纯等待）。
+# 版本与 gpui 自己用的那一份同一大版本（2.0），不会多编一份实现。
+smol = "2"
+
+# 内容指纹：二档 CRC32、三档 MD5（见 03-§2.2/§2.3）。
+#
+# 为什么用现成的而不是手写：哈希错一位的后果是"所有文件都被判成不同"，
+# 而它不崩、不报错，只让整张表看着对——这类错误不该自己写。旧栈手写 CRC32 查表
+# 与 SHA-256，SHA-256 那段还踩过 `{$Q+}` 溢出。两个 crate 都很小、不引入平台依赖。
+crc32fast = "1"
+md-5 = "0.10"
+# SHA-256：精确比较窗的第三档（04-§11.10）。与 md-5 同一个 digest 家族（0.10），
+# 不会多编一份 `Digest` trait，否则两个 trait 版本混用会报"方法找不到"。
+sha2 = "0.10"
+
 # 配置用 TOML（人能改、能写注释、分组自然），见 docs/CONVENTIONS.md · 两处落盘。
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+
+# 原生 Windows 接口（资源管理器两项：`IContextMenu` / 隐藏归属窗口）。
+# 版本跟着 gpui 走（它已经在用 0.61）：同一版只编一次，且不用多下一份源码。
+# feature 只挑用到的那几组——这一条不写全，缺一组就是"编译报某个类型不存在"。
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # GPUI 在 debug(opt-level=0) 下渲染明显卡顿：依赖用 O3，自己的 crate 用 O1 保编译速度。
 # ⚠ 这两段不是随手调的：依赖的编译产物按 profile 算指纹，改了就等于让整棵依赖树重编一遍。

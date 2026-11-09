@@ -39,6 +39,22 @@ RE_COLOR = re.compile(
 )
 RE_FONT = re.compile(r"\.text_size\s*\(\s*px\s*\(\s*[0-9]")
 RE_PX = re.compile(r"\bpx\s*\(\s*[0-9]")
+# G-8 只该管「随字号/密度一起缩放的间距与尺寸」。下面两类**不是**：
+#   - 数值 <= 1：`px(0.0)` 是收缩下限（`.min_w(px(0.0))`），`px(1.0)` 是发丝线；
+#   - 圆角半径：`rounded(px(3.0))` 不随字号变，写死是对的。
+RE_PX_CALL = re.compile(r"\.(\w+)\s*\(\s*px\s*\(\s*([0-9.]+)\s*\)")
+G8_FREE_PROPS = {"rounded", "rounded_tl", "rounded_tr", "rounded_bl", "rounded_br"}
+# G-8 只管**尺寸**，不管**间距**。
+#
+# 为什么把 gap / padding / margin 放掉：字号放大到 23px 时，写死的 `gap(px(2.0))`
+# 不会让任何东西被裁——它只是相对变小一点，属于"比例略变"。真正会塌的是**宽高写死**：
+# `.min_w(px(180.0))` 在 13px 下刚好放下"字体"}, 23px 下文字就被裁（这条 CONVENTIONS
+# 里本来就写着）。判据盯着会塌的那一类，才不会变成"为了绿而到处加豁免"。
+G8_SIZED_PROPS = {
+    "w", "h", "min_w", "max_w", "min_h", "max_h", "size", "width", "height",
+}
+# 当行豁免：`// g8-ok: 理由`（必须写理由，免得变成"随手加个标记就绿了"）。
+RE_G8_OK = re.compile(r"//\s*g8-ok:\s*\S+")
 RE_CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 RE_TCALL = re.compile(r"\bt!\s*\(|\bt\s*\(\s*\"")
 RE_SHORTCUT = re.compile(r"\bShortcut\s*::|\bKeyBinding\s*::\s*new\b")
@@ -57,6 +73,13 @@ RE_IMPL_DUMP = re.compile(r"impl\s+DumpState\s+for\s+(\w+)")
 
 # 键表本身就是数据，不是「裸文案」。
 KEY_TABLE_FILES = {"keys.rs", "i18n.rs", "lang.rs", "locales.rs", "lang_pack.rs"}
+
+# G-6 的排除项：**只在测试里跑的文件**。判据拦的是"core 在拼用户句子"，
+# 而这两个文件里的中文是断言消息与夹具数据，一个用户也看不到：
+#   tests.rs  —— `#[cfg(test)] mod tests;` 挂进来的测试模块
+#   testfs.rs —— 内存假文件系统（测试替身），中文是注入的假错误与夹具名
+# 不放行它们，唯一的后果是判据长期红着、被人习惯性忽略——那比不设判据更糟。
+TEST_ONLY_FILES = {"tests.rs", "testfs.rs"}
 
 
 def strip_comments(text):
@@ -119,6 +142,28 @@ def is_exempt_for_values(path):
     return "theme" in rel(path).lower() or "metrics" in rel(path).lower()
 
 
+def needs_scaling(line):
+    """这一行的 `px(...)` 是不是**该跟着字号/密度缩放**的间距或尺寸。
+
+    判定从宽：只要该行有一个"真正的尺寸"就报。`px(0.0)`（收缩下限、零偏移）、
+    `px(1.0)`（发丝线）、圆角半径都不算——它们本来就该写死。
+    """
+    for prop, val in RE_PX_CALL.findall(line):
+        if prop not in G8_SIZED_PROPS:
+            continue
+        if prop in G8_FREE_PROPS:
+            continue
+        try:
+            num = float(val)
+        except ValueError:
+            return True
+        # <= 1：`px(0.0)` 是收缩下限，`px(1.0)` 是发丝线。
+        if num <= 1.0:
+            continue
+        return True
+    return False
+
+
 def scan_value_literals(paths):
     """G-1 / G-2 / G-3 / G-8 共用的逐行扫描。"""
     hits = {"G-1": [], "G-2": [], "G-3": [], "G-8": []}
@@ -128,6 +173,8 @@ def scan_value_literals(paths):
         exempt = is_exempt_for_values(p)
 
         # G-1 / G-2 / G-8 扫整份文件——测试里写死色值也是坏示范。
+        # 注释版留一份原文行：`// g8-ok:` 这种标记在剥注释之后就没了。
+        original = open(p, encoding="utf-8", errors="replace").read().split("\n")
         for no, line in enumerate(raw.split("\n"), 1):
             if exempt:
                 continue
@@ -135,8 +182,10 @@ def scan_value_literals(paths):
                 hits["G-1"].append((rel(p), no, line.strip()))
             if RE_FONT.search(line):
                 hits["G-2"].append((rel(p), no, line.strip()))
-            if RE_PX.search(line):
-                hits["G-8"].append((rel(p), no, line.strip()))
+            if RE_PX.search(line) and needs_scaling(line):
+                src_line = original[no - 1] if no - 1 < len(original) else ""
+                if not RE_G8_OK.search(src_line):
+                    hits["G-8"].append((rel(p), no, line.strip()))
 
         # G-3 只扫"渲染路径"：测试块与 panic/诊断输出不算用户可见文案。
         # 不这么分的话，写一条测试断言就报一次违规，判据会因为噪音被关掉。
@@ -363,8 +412,8 @@ def check_g6():
             continue
         for p in rs_files(src):
             base = os.path.basename(p).lower()
-            if base in KEY_TABLE_FILES:
-                continue  # 键表就是中文数据
+            if base in KEY_TABLE_FILES or base in TEST_ONLY_FILES:
+                continue  # 键表本就是中文数据；测试文件不面向用户
             code = strip_comments(open(p, encoding="utf-8", errors="replace").read())
             # 测试里的中文断言放行：断言消息只给开发者看，不是用户文案。
             cut = code.find("#[cfg(test)]")

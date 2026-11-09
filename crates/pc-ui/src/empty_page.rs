@@ -15,7 +15,7 @@
 //! 状态成组（做成独立 `EmptyPage`）与 `Page` 契约等 M2：
 //! 只有一个页面时抽象出来的契约，都是照着这一个页面猜的。
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui::*;
 
@@ -118,9 +118,14 @@ impl Shell {
                 })
                 .ok();
 
-                // ③ 让出一小段：把控制权交回事件循环，UI 才有机会绘制。
+                // ③ 让出一次：把控制权交回事件循环，UI 才有机会绘制。
                 //    少了这一句，窗口会一直白屏到任务结束——"界面卡死"就是这么来的。
-                cx.background_executor().timer(Duration::from_millis(1)).await;
+                //
+                // ⚠ 这里要的是"让出"，**不是"睡 1 毫秒"**。原来写的是
+                // `timer(Duration::from_millis(1))`：语义不对（借定时器实现让出），
+                // 而且每批平白多睡 1 ms（一万批就是 10 秒，压力演示里肉眼可见地慢）。
+                // N-02 也明写全项目不用定时器轮询，唯一例外是"用户设的定时自动刷新"。
+                smol::future::yield_now().await;
             }
 
             this.update(cx, |shell, cx| {
@@ -142,11 +147,11 @@ impl Shell {
 
     /// 打开一个确认框。提示基座的最小通路。
     // 借住（D）：提示演示是验证页的按钮，M2 由真正需要提示的模块自己发起。
-    pub(crate) fn open_prompt_demo(&mut self) {
-        self.prompt = Some(PromptRequest::confirm(
-            keys::PROMPT_DEMO_TITLE,
-            keys::PROMPT_DEMO_BODY,
-        ));
+    pub(crate) fn open_prompt_demo(&mut self, cx: &mut Context<Self>) {
+        self.show_prompt(
+            PromptRequest::confirm(keys::PROMPT_DEMO_TITLE, keys::PROMPT_DEMO_BODY),
+            cx,
+        );
     }
 
 

@@ -21,6 +21,31 @@ const SMALL_RATIO: f32 = 13.0 / 18.0;
 const HEADING_RATIO: f32 = 24.0 / 18.0;
 const MONO_RATIO: f32 = 14.0 / 18.0;
 
+/// WCAG 2.1 的**相对亮度**。输入 `0xrrggbb`。
+#[allow(dead_code)] // 暂时只被测试与 contrast_ratio 用；M6 的配色校验会接进来
+fn relative_luminance(c: u32) -> f32 {
+    let chan = |shift: u32| {
+        let v = ((c >> shift) & 0xff) as f32 / 255.0;
+        if v <= 0.039_28 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * chan(16) + 0.7152 * chan(8) + 0.0722 * chan(0)
+}
+
+/// 前景对背景的对比度（1.0–21.0）。正文与差异色按 **≥ 4.5:1** 要求（WCAG AA）。
+///
+/// 这是唯一一处算对比度的地方。**加差异色、改暗色值时先跑一遍它的测试**——
+/// 「浅色下好看」不等于「暗色下能读」，而这类问题从代码里看不出来，只能算。
+#[allow(dead_code)] // 同上：现在只有测试在调用，界面一侧还不需要算对比度
+pub fn contrast_ratio(fg: u32, bg: u32) -> f32 {
+    let (a, b) = (relative_luminance(fg), relative_luminance(bg));
+    let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 /// 一套主题取值。
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -52,13 +77,19 @@ impl Theme {
                 0xd5eaf7, // Selection
                 0xf3f4f6, // Hover
                 0x0969da, // FocusRing
-                0xc8102e, // DiffNewer
-                0x57606a, // DiffOlder
-                0x0550ae, // DiffUnique
-                0xfff278, // DiffSpecial
-                0x1f883d, // DiffSame
+                0xc8102e, // DiffNewer      5.88:1 对白底
+                0x57606a, // DiffOlder      6.39:1
+                0x0550ae, // DiffUnique     7.59:1
+                0x1f2328, // DiffSpecial    深字压在橙黄底上（10.6:1）
+                0x1f2328, // DiffSame       = TextPrimary，同项不用彩色
+                0xffcc66, // RowSpecial     橙黄整行底（普通态）
+                0xfff278, // RowSpecialSelected 选中态更亮一档
+                0xfcfcfd, // RowPlaceholder 无消费者（04-§4.1 起占位格同普通格），键留给 dump 与判据
+                0xe7f0f8, // RowCursor      04-§4.1 定稿值 RGB(231,240,248)，整行浅蓝
                 0xf8f8f8, // ZebraBand
                 0xd8dee4, // GridLine
+                0xb0b8c0, // Seam           左右两半中缝
+                0x999999, // GuideLine      树的前导虚线
                 0xbf8700, // Warn
                 0xcf222e, // Danger
                 0x1a7f37, // Success
@@ -86,13 +117,19 @@ impl Theme {
                 0x264f78, // Selection
                 0x2a2d2e, // Hover
                 0x58a6ff, // FocusRing
-                0xff7b72, // DiffNewer
-                0x9da5b0, // DiffOlder
-                0x79c0ff, // DiffUnique
-                0x9e6a03, // DiffSpecial
-                0x3fb950, // DiffSame
+                0xff7b72, // DiffNewer      6.6:1 对 #1e1e1e
+                0x8b949e, // DiffOlder      5.4:1（对齐定稿 #8B949E）
+                0x79c0ff, // DiffUnique     8.6:1
+                0xfff3c4, // DiffSpecial    浅字压在暗橙底上（7.2:1）
+                0xd4d4d4, // DiffSame       = TextPrimary
+                0x664d03, // RowSpecial     暗底上不能照抄浅色的橙黄
+                0x8a6604, // RowSpecialSelected 选中态更亮一档（4.7:1 仍在 AA 上）
+                0x1a1a1a, // RowPlaceholder 无消费者（同 light：占位格走斑马/白底）
+                0x26343e, // RowCursor      暗色等效：比斑马带明显、比选中色弱
                 0x232323, // ZebraBand
                 0x34343a, // GridLine
+                0x4a4a50, // Seam
+                0x484f58, // GuideLine
                 0xd29922, // Warn
                 0xf85149, // Danger
                 0x3fb950, // Success
@@ -202,7 +239,8 @@ mod tests {
         let t = Theme::light();
         assert_eq!(t.color(Role::Surface), 0xffffff);
         assert_eq!(t.color(Role::TextPrimary), 0x1f2328);
-        assert_eq!(t.color(Role::DiffSpecial), 0xfff278);
+        assert_eq!(t.color(Role::DiffSpecial), 0x1f2328, "特别差异字色是深字");
+        assert_eq!(t.color(Role::RowSpecialSelected), 0xfff278, "橙黄底在 Row* 上");
         assert_eq!(t.color(Role::Success), 0x1a7f37);
     }
 
@@ -306,6 +344,72 @@ mod tests {
     fn toggled_flips_between_two_themes() {
         assert_eq!(Theme::light().toggled().name, "dark");
         assert_eq!(Theme::dark().toggled().name, "light");
+    }
+
+    #[test]
+    fn diff_text_meets_aa_on_every_row_background() {
+        // 差异色是**信息编码**，按正文标准要求。而且要压在三种底上都成立：
+        // 白底、斑马带、独有侧的占位行——只测白底会放过斑马行上的那几行。
+        for t in [Theme::light(), Theme::dark()] {
+            for text in [
+                Role::DiffNewer,
+                Role::DiffOlder,
+                Role::DiffUnique,
+                Role::DiffSame,
+                Role::TextPrimary,
+                Role::TextSecondary,
+            ] {
+                for bg in [Role::Surface, Role::ZebraBand, Role::RowPlaceholder] {
+                    let c = contrast_ratio(t.color(text), t.color(bg));
+                    assert!(
+                        c >= 4.5,
+                        "{} 压在 {} 上只有 {c:.2}:1（主题 {}）",
+                        text.key(),
+                        bg.key(),
+                        t.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn special_diff_text_is_readable_on_its_own_row() {
+        // 特别差异是"深字 + 橙黄底"的一对。底换了、字不换（或反之）就会读不出来，
+        // 而这两件事在两个数组的同一位置，光看代码发现不了。
+        for t in [Theme::light(), Theme::dark()] {
+            for bg in [Role::RowSpecial, Role::RowSpecialSelected] {
+                let c = contrast_ratio(t.color(Role::DiffSpecial), t.color(bg));
+                assert!(
+                    c >= 4.5,
+                    "特别差异字压在 {} 上只有 {c:.2}:1（主题 {}）",
+                    bg.key(),
+                    t.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn special_row_stands_out_from_zebra_and_gets_brighter_when_selected() {
+        // 两件事一起测：
+        // 1. 特别差异底必须能从斑马带上"跳出来"（定稿：整行橙黄，盖住斑马纹）；
+        // 2. 选中态要比普通态**更亮**——填反了就成了"选中反而暗下去"。
+        for t in [Theme::light(), Theme::dark()] {
+            let jump = contrast_ratio(t.color(Role::RowSpecial), t.color(Role::ZebraBand));
+            assert!(
+                jump >= 1.3,
+                "特别差异底与斑马带只差 {jump:.2}:1，看不出来（主题 {}）",
+                t.name
+            );
+            let plain = relative_luminance(t.color(Role::RowSpecial));
+            let picked = relative_luminance(t.color(Role::RowSpecialSelected));
+            assert!(
+                picked > plain,
+                "选中态的特别差异底必须更亮（主题 {}）：{picked:.3} vs {plain:.3}",
+                t.name
+            );
+        }
     }
 
     #[test]

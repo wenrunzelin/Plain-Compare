@@ -3,8 +3,8 @@
 //! ## 为什么在 core
 //!
 //! 这些值是**数据约束**，不是界面细节：一条陈旧的历史记录里可能躺着
-//! `auto_refresh_level = 3` 而比较级别只有一档，界面、命令行、将来导入旧配置
-//! 三条路都得把它收窄。约束放 core，绕过界面的路径也跑得到。
+//! `compare_level = 9`、`auto_refresh_sec = 700` 这类越界值，界面、命令行、
+//! 将来导入旧配置三条路都得把它收窄。约束放 core，绕过界面的路径也跑得到。
 //!
 //! ## 快照式继承
 //!
@@ -48,12 +48,19 @@ pub struct SessionRules {
     pub tolerance_sec: u32,
     /// CRC 采样阈值（MB）：文件超过它就降级为抽样校验。默认 100。
     pub crc_sample_mb: u32,
+    /// 二、三档记住校验结果：两侧大小与修改时间都没变就不再重读。
+    ///
+    /// 默认开。它管的是"**同一个结论要不要重新算**"，与 [`Self::compare_level`]
+    /// 管"结论要多准"是两件事：开着它，三档仍给三档的结论，只是不再重读没动过的文件；
+    /// 把定时档位降成一档则是**把结论降级**（内容差异会被元数据掩盖）。
+    ///
+    /// 代价：工具保留 mtime 改内容（`copy /b` 后再 utime、部分同步软件）会漏判。
+    /// 所以它可以逐会话关掉（关掉 = 每次都真读）。
+    pub verify_cache: bool,
     /// 排序区分大小写。默认不区分（配对不受它影响，它只管排序）。
     pub case_sensitive_sort: bool,
     /// 定时重新比较的间隔（秒，`0` = 关闭）。只允许 [`AUTO_REFRESH_CHOICES`] 里的值。
     pub auto_refresh_sec: u32,
-    /// 定时重新比较用的档位，**不得高于** [`Self::compare_level`]。默认一档。
-    pub auto_refresh_level: u8,
 
     // ---- 过滤 ----
     /// 包含文件（分号分隔通配符，空 = 全部）。
@@ -81,11 +88,9 @@ impl Default for SessionRules {
             compare_level: 1,
             tolerance_sec: 2,
             crc_sample_mb: 100,
+            verify_cache: true,
             case_sensitive_sort: false,
             auto_refresh_sec: 0,
-            // 默认一档，与会话比较级别无关：比较级别是"结果要多准"，
-            // 不代表用户愿意每次后台侦测都读全文。
-            auto_refresh_level: 1,
             include_files: String::new(),
             exclude_files: String::new(),
             include_folders: String::new(),
@@ -111,9 +116,9 @@ impl SessionRules {
             compare_level: d.level,
             tolerance_sec: d.tolerance_sec,
             crc_sample_mb: d.crc_sample_mb,
+            verify_cache: d.verify_cache,
             case_sensitive_sort: d.case_sensitive_sort,
             auto_refresh_sec: d.auto_refresh_sec,
-            auto_refresh_level: d.auto_refresh_level,
             include_files: String::new(),
             exclude_files: String::new(),
             include_folders: String::new(),
@@ -133,7 +138,6 @@ impl SessionRules {
         self.tolerance_sec = self.tolerance_sec.min(86_400);
         self.crc_sample_mb = self.crc_sample_mb.clamp(1, 1_000_000);
         self.auto_refresh_sec = snap_auto_refresh_sec(self.auto_refresh_sec);
-        self.auto_refresh_level = clamp_auto_refresh_level(self.auto_refresh_level, self.compare_level);
         self.include_files = self.include_files.trim().to_string();
         self.exclude_files = self.exclude_files.trim().to_string();
         self.include_folders = self.include_folders.trim().to_string();
@@ -142,22 +146,13 @@ impl SessionRules {
         self
     }
 
-    /// 改比较级别时，定时档位的候选跟着变。
+    /// 改比较级别。
     ///
-    /// 用这个方法而不是让界面自己算：收窄是**约束**，绕过界面的路径也得一致。
+    /// 用这个方法而不是让界面直接赋值：越界值的收窄是**约束**，
+    /// 绕过界面的路径也得一致。
     pub fn with_compare_level(mut self, level: u8) -> Self {
         self.compare_level = clamp_level(level);
-        self.auto_refresh_level = clamp_auto_refresh_level(self.auto_refresh_level, self.compare_level);
         self
-    }
-
-    /// 这个级别下"定时刷新档位"能选几项（一档 1 项、二档 2 项、三档 3 项）。
-    pub fn auto_refresh_choices(&self) -> &'static [u8] {
-        match self.compare_level {
-            0 | 1 => &[1],
-            2 => &[1, 2],
-            _ => &[1, 2, 3],
-        }
     }
 }
 
@@ -178,11 +173,6 @@ pub fn snap_auto_refresh_sec(v: u32) -> u32 {
         .unwrap_or(0)
 }
 
-/// 把定时刷新档位夹到「不高于比较级别」。
-pub fn clamp_auto_refresh_level(want: u8, compare_level: u8) -> u8 {
-    clamp_level(want).min(clamp_level(compare_level))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,10 +184,22 @@ mod tests {
         assert_eq!(r.tolerance_sec, 2, "复制/同步有 1~2 秒误差，0 太严");
         assert_eq!(r.crc_sample_mb, 100);
         assert_eq!(r.auto_refresh_sec, 0, "定时侦测出厂关闭");
-        assert_eq!(r.auto_refresh_level, 1);
         assert!(r.exclude_system_files, "系统文件默认排除");
         assert!(r.exclude_system_folders, "系统文件夹默认排除");
         assert!(r.include_files.is_empty(), "留空 = 不过滤");
+        assert!(r.verify_cache, "校验缓存默认开（同全局默认）");
+    }
+
+    /// 老记录里没有 `verify_cache` 这一项：必须落回**默认开**，而不是 false。
+    ///
+    /// 这条不是形式主义：`false` 会让老会话每次刷新重读全文（39GB 对就是五分钟），
+    /// 而用户什么也没改过，只会觉得"新版变慢了"。
+    #[test]
+    fn old_records_without_the_field_default_to_on() {
+        let json = r#"{"compare_level":2,"tolerance_sec":2}"#;
+        let r: SessionRules = serde_json::from_str(json).expect("老记录要能读出来");
+        assert!(r.verify_cache, "缺字段 = 默认开");
+        assert_eq!(r.compare_level, 2, "其余字段照旧读出来");
     }
 
     #[test]
@@ -212,24 +214,16 @@ mod tests {
         assert_eq!(snap_auto_refresh_sec(9_999), 600, "超过最大档按最大档");
     }
 
+    /// 旧的会话记录里还带着 `auto_refresh_level`：**必须能读出来，且被忽略**。
+    ///
+    /// 这条不是形式主义：这个键曾经写在每条 state.json 里，用户升级后打开老会话，
+    /// 若因为一个多余的键而读失败，整条记录会被当成"文件损坏"改名重建。
     #[test]
-    fn auto_refresh_level_never_exceeds_compare_level() {
-        assert_eq!(clamp_auto_refresh_level(3, 1), 1);
-        assert_eq!(clamp_auto_refresh_level(3, 2), 2);
-        assert_eq!(clamp_auto_refresh_level(2, 3), 2);
-        assert_eq!(clamp_auto_refresh_level(0, 2), 1, "0 当一档");
-    }
-
-    #[test]
-    fn lowering_compare_level_pulls_the_refresh_level_down() {
-        let mut r = SessionRules::default();
-        r = r.with_compare_level(3);
-        r.auto_refresh_level = 3;
-        // 回到一档：定时档位必须跟着降到一档，否则后台比前台更严。
-        let r = r.with_compare_level(1);
-        assert_eq!(r.compare_level, 1);
-        assert_eq!(r.auto_refresh_level, 1);
-        assert_eq!(r.auto_refresh_choices(), &[1]);
+    fn stale_auto_refresh_level_key_is_ignored() {
+        let json = r#"{"compare_level":2,"auto_refresh_sec":60,"auto_refresh_level":3}"#;
+        let r: SessionRules = serde_json::from_str(json).expect("老记录要能读出来");
+        assert_eq!(r.compare_level, 2);
+        assert_eq!(r.auto_refresh_sec, 60, "间隔还在（自动刷新仍按比较级别走）");
     }
 
     #[test]
@@ -239,7 +233,6 @@ mod tests {
             tolerance_sec: 999_999,
             crc_sample_mb: 0,
             auto_refresh_sec: 700,
-            auto_refresh_level: 3,
             include_files: "  *.txt  ".to_string(),
             ..SessionRules::default()
         }
@@ -248,7 +241,6 @@ mod tests {
         assert_eq!(dirty.tolerance_sec, 86_400);
         assert_eq!(dirty.crc_sample_mb, 1);
         assert_eq!(dirty.auto_refresh_sec, 600);
-        assert_eq!(dirty.auto_refresh_level, 3);
         assert_eq!(dirty.include_files, "*.txt", "首尾空白要 trim");
     }
 
@@ -307,7 +299,6 @@ mod tests {
             compare_level: 2,
             tolerance_sec: 5,
             auto_refresh_sec: 120,
-            auto_refresh_level: 2,
             include_files: "*.rs;*.toml".to_string(),
             exclude_folders: "target".to_string(),
             exclude_system_files: false,

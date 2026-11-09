@@ -72,12 +72,26 @@ pub struct UiSettings {
     /// 二选一而不是两个都限：两者叠起来会出现"明明昨天刚比过，名单里却没有"
     /// （昨天条数超过了 5 条），用户读不出规律。
     pub recent_mode: String,
+    /// 任务顺利完成时**不弹结果窗**（复制 / 粘贴 / 删除共用这一个开关）。
+    ///
+    /// **只压"干净"的结果**：失败、取消、回滚失败、剪切源没删干净，一律照弹 ——
+    /// 静默的目的是少打扰，不是把"出事了"藏起来。判据见 `CONVENTIONS`。
+    pub hide_result_dialogs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct DiffSettings {
-    /// 比较档位 1/2/3。
+    /// 比较档位 1/2/3。**三档是逐档累积的，不是各自独立的三套规则**：
+    ///
+    /// - 一档 = 时间 + 大小；
+    /// - 二档 = **一档 + CRC32**（只对一档已判"相同"的文件对算指纹，大文件采样）；
+    /// - 三档 = **一档 + 全文逐字节比对**（2026-11-06 起不再算 MD5：读一块比一块，
+    ///   出现不同就收工；相同才读到底。比 MD5 快，且没有碰撞可能）。
+    ///
+    /// ⚠ 最容易被写错的地方：把二档读成"只看 CRC32"。若真那样，时间不同但内容相同的
+    /// 两个文件会被判成"相同"——而它明明不是同一时刻的版本。**前档的判定永远保留**，
+    /// 后档只是在"前档说相同"的前提下追加更强校验。
     pub level: u8,
     /// 大文件采样阈值（MB）。达到即降级为采样。
     pub crc_sample_mb: u32,
@@ -86,10 +100,18 @@ pub struct DiffSettings {
     pub tolerance_sec: u32,
     /// 排序区分大小写（只影响列表排序，不影响配对）。
     pub case_sensitive_sort: bool,
+    /// 校验缓存（**二、三档共用**）：两侧大小与修改时间都没变就不再重读。
+    ///
+    /// 默认开。它把"每次读一遍内容"变成"只读动过的"，代价是"保留 mtime 改内容"
+    /// 这类操作会漏判——想要绝对严格就关掉它（关掉 = 每次都真读）。
+    /// 二档的采样结论不会被当成三档结论（`CacheEntry::usable_at` 按档位过滤）。
+    pub verify_cache: bool,
     /// 定时重新比较的间隔（秒），0 = 关闭。只允许 0/60/120/300/600。
+    ///
+    /// **没有"定时用哪一档"这一项**（2026-11-06 删）：定时刷新按会话的比较级
+    /// 别走，与手动 F5 同一条路。降档"省一次读盘"的收益已被校验缓存吃掉，
+    /// 代价却是把全表结论静默降级——那笔账不划算。
     pub auto_refresh_sec: u32,
-    /// 定时重新比较用哪一档，不得高于 `level`。
-    pub auto_refresh_level: u8,
     /// 新建会话默认排除系统文件（desktop.ini / Thumbs.db 等）。
     pub exclude_system_files: bool,
     /// 新建会话默认排除系统文件夹（$RECYCLE.BIN / .git 等）。
@@ -156,6 +178,7 @@ impl Default for UiSettings {
             font_unified: false,
             density: "normal".to_string(),
             recent_mode: "count".to_string(),
+            hide_result_dialogs: false,
         }
     }
 }
@@ -168,8 +191,8 @@ impl Default for DiffSettings {
             // 2 秒是旧栈磨出来的值：复制/同步带来的时间差基本落在 1~2 秒内。
             tolerance_sec: 2,
             case_sensitive_sort: false,
+            verify_cache: true,
             auto_refresh_sec: 0,
-            auto_refresh_level: 1,
             // 系统名默认排除：不勾的话每对目录都会冒出 desktop.ini/Thumbs.db 的"不同"。
             exclude_system_files: true,
             exclude_system_folders: true,
@@ -360,18 +383,6 @@ impl Settings {
                 to: self.diff.auto_refresh_sec.to_string(),
             });
         }
-        // ② 定时重新比较级别不得高于比较级别（会话规则里叫 `clamp_auto_refresh_level`）。
-        let before = self.diff.auto_refresh_level;
-        self.diff.auto_refresh_level =
-            crate::session_rules::clamp_auto_refresh_level(before, self.diff.level);
-        if self.diff.auto_refresh_level != before {
-            rec.push(ClampRecord {
-                key: "diff.auto_refresh_level",
-                from: before.to_string(),
-                to: self.diff.auto_refresh_level.to_string(),
-            });
-        }
-
         if !self.ui.font_ui_size.is_finite() {
             rec.push(ClampRecord {
                 key: "ui.font_ui_size",
@@ -543,6 +554,10 @@ impl Settings {
             ("ui.font_unified", self.ui.font_unified.to_string()),
             ("ui.density", self.ui.density.clone()),
             ("ui.recent_mode", self.ui.recent_mode.clone()),
+            (
+                "ui.hide_result_dialogs",
+                self.ui.hide_result_dialogs.to_string(),
+            ),
             ("diff.level", self.diff.level.to_string()),
             ("diff.crc_sample_mb", self.diff.crc_sample_mb.to_string()),
             ("diff.tolerance_sec", self.diff.tolerance_sec.to_string()),
@@ -550,11 +565,8 @@ impl Settings {
                 "diff.case_sensitive_sort",
                 self.diff.case_sensitive_sort.to_string(),
             ),
+            ("diff.verify_cache", self.diff.verify_cache.to_string()),
             ("diff.auto_refresh_sec", self.diff.auto_refresh_sec.to_string()),
-            (
-                "diff.auto_refresh_level",
-                self.diff.auto_refresh_level.to_string(),
-            ),
             (
                 "diff.exclude_system_files",
                 self.diff.exclude_system_files.to_string(),
@@ -695,18 +707,18 @@ mod tests {
         );
     }
 
+    /// `diff.auto_refresh_level` 已经删掉：老配置文件里带着它**不能读失败**。
+    ///
+    /// 这条踩过的坑是反过来的：早先少一个键会让整条记录读失败（`serde(default)`
+    /// 就是为了这个加的）。这里确认"多一个键"是无害的——用户不会因为升级就丢配置。
     #[test]
-    fn clamp_pulls_timer_level_down_to_the_comparison_level() {
-        // 手改配置文件最容易写出的组合：级别一档、定时级别三档。
-        // 界面只列到一档，于是"显示 3、候选只有 1"——看着像控件坏了。
-        let parsed = parse("[diff]\nlevel = 1\nauto_refresh_level = 3\n").unwrap();
-        assert_eq!(parsed.settings.diff.auto_refresh_level, 1);
+    fn stale_timer_level_key_in_config_is_ignored() {
+        let parsed = parse("[diff]\nlevel = 2\nauto_refresh_sec = 60\nauto_refresh_level = 3\n").unwrap();
+        assert_eq!(parsed.settings.diff.level, 2);
+        assert_eq!(parsed.settings.diff.auto_refresh_sec, 60);
         assert!(
-            parsed
-                .clamps
-                .iter()
-                .any(|c| c.key == "diff.auto_refresh_level"),
-            "夹取要留记录：{:?}",
+            parsed.clamps.is_empty(),
+            "没有需要夹取的东西了：{:?}",
             parsed.clamps
         );
     }
@@ -811,8 +823,8 @@ theme = ""
     #[test]
     fn flatten_covers_every_documented_key() {
         let flat = Settings::default().flatten();
-        // 34 项：format + ui×9 + diff×8 + text×8 + window×3 + session×2 + log×3。
-        assert_eq!(flat.len(), 34, "登记项数变了就同步文档");
+        // 35 项：format + ui×10 + diff×8 + text×8 + window×3 + session×2 + log×3。
+        assert_eq!(flat.len(), 35, "登记项数变了就同步文档");
         for (k, _) in &flat {
             assert!(!k.is_empty());
         }

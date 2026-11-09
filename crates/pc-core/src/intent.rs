@@ -96,6 +96,34 @@ const P_PATH: Param = Param {
     about: "Absolute path of the file to write",
 };
 
+const P_LEFT: Param = Param {
+    name: "left",
+    kind: ParamKind::Text,
+    required: true,
+    about: "Left directory to compare",
+};
+
+const P_RIGHT: Param = Param {
+    name: "right",
+    kind: ParamKind::Text,
+    required: true,
+    about: "Right directory to compare",
+};
+
+const P_LEVEL: Param = Param {
+    name: "level",
+    kind: ParamKind::Text,
+    required: false,
+    about: "Comparison level 1/2/3 (default: from config)",
+};
+
+const P_FILTER: Param = Param {
+    name: "filter",
+    kind: ParamKind::Text,
+    required: false,
+    about: "View filter: all / differences / same / unique / left_only / right_only / diff_non_unique / left_newer / right_newer / left_newer_or_only / right_newer_or_only (default: all)",
+};
+
 const P_JSON: Param = Param {
     name: "json",
     kind: ParamKind::Text,
@@ -146,6 +174,34 @@ pub const INTENTS: &[Intent] = &[
         params: &[P_JSON],
         mutates: true,
         handler: Handler::Core,
+    },
+    Intent {
+        name: "compare_result",
+        about: "Scan, pair and judge both directories. Reports each row with its status and how thoroughly 'same' was verified (meta / sampled / full).",
+        params: &[P_LEFT, P_RIGHT, P_LEVEL],
+        mutates: false,
+        handler: Handler::Host,
+    },
+    Intent {
+        name: "compare_tree",
+        about: "Build the whole folder tree (recursive) and report per-node: own status, both side display categories, bubbled status, and row relation. Also reports the status-bar counts for a given view filter.",
+        params: &[P_LEFT, P_RIGHT, P_LEVEL, P_FILTER],
+        mutates: false,
+        handler: Handler::Host,
+    },
+    Intent {
+        name: "compare_pair",
+        about: "Scan both directories and pair their entries. Reports each row as both / left_only / right_only / type-conflict.",
+        params: &[P_LEFT, P_RIGHT],
+        mutates: false,
+        handler: Handler::Host,
+    },
+    Intent {
+        name: "scan_dir",
+        about: "Read one directory into entries (name / is_dir / size / mtime), sorted by the comparison name key. System items are skipped and counted.",
+        params: &[P_PATH],
+        mutates: false,
+        handler: Handler::Host,
     },
     Intent {
         name: "list_commands",

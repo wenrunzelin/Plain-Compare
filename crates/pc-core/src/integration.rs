@@ -25,11 +25,40 @@
 
 use std::fmt;
 
+/// 一个条目在文件系统里的**事实**：是不是目录、多大、什么时候改的。
+///
+/// 三个字段都是"读到的"，不带任何判断——目录大小约定为 0（目录没有跨文件系统
+/// 可比的大小，定稿 02-§5.1 也是这么定的），`mtime_ns` 是 Unix 秒。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EntryMeta {
+    pub is_dir: bool,
+    pub size: u64,
+    /// 修改时间（Unix 纳秒）。取不到时给 0——调用方要能区分"1970 年"和"不知道"，
+    /// 所以判"时间相同"之前先看 `size` 与 `is_dir`，不单靠这个字段。
+    ///
+    /// 用纳秒而不是秒：容差调成 0 时，"同一秒内改过两次"的两个文件在秒级下会被判成
+    /// 相同。Windows 的 FILETIME 本来就是 100ns 精度，降成秒是我们自己丢的。
+    pub mtime_ns: i64,
+}
+
+/// 目录里的一个子项：名字 + 属性。**列目录必须连属性一起给。**
+///
+/// 为什么不做成"先列名字、再逐项问属性"：十万项 × 两侧 × 3 次 `stat` 是六十万次
+/// 系统调用，而 `read_dir` 在 Windows 上本来就顺带读到了这些属性。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawEntry {
+    pub name: String,
+    pub meta: EntryMeta,
+}
+
 /// 文件系统抽象（规格里的 `IFileSystem`）。
 ///
 /// 路径一律用 `&str` 而不是 `Path`：这一层只关心"能不能读到"，不做路径拼接，
 /// 也就不需要平台路径类型。真正的路径运算在 `pc-platform`。
-pub trait FileSystem {
+/// `Send + Sync` 不是可选的：建树要放到后台线程上跑（否则十万行会把界面冻住），
+/// 而"后台"在 Rust 里的含义就是 `Send`。这一条约束是**段 6 用得上**才加的，
+/// 加得晚一点就意味所有实现都要改一遍。
+pub trait FileSystem: Send + Sync {
     /// 实现名（`std` / `mem` / `zip`）。进 dump，用来确认跑的是哪个实现。
     fn impl_name(&self) -> &'static str;
 
@@ -45,6 +74,29 @@ pub trait FileSystem {
     /// 排序放在实现里而不是调用方：不同实现的目录枚举顺序不同，
     /// 让调用方各自排一次，就会出现"两边排序规则不一致"导致的假差异。
     fn list_names(&self, path: &str) -> Vec<String>;
+
+    /// 列出子项**连同属性**。这是比较引擎真正要用的入口。
+    ///
+    /// **必须实现，不给默认实现**：默认实现只能拿 `list_names` + 逐项 `size` 拼，
+    /// 拿不到修改时间，只能给 0 —— 而一档判定全靠时间，属性全 0 会让"所有文件都相同"，
+    /// 这种错不会报错、只会让整张表看起来对。宁可在实现处麻烦一次。
+    fn list_entries(&self, dir: &str) -> Vec<RawEntry>;
+
+    /// 单个条目的属性。取不到返回 `None`。
+    ///
+    /// 默认实现用 `size` + `is_dir` 拼，`mtime_ns` 给 0——只用于"检查某一侧路径
+    /// 是不是目录"这种单点查询，**不要拿它去喂比较引擎**（用 [`Self::list_entries`]）。
+    fn meta(&self, path: &str) -> Option<EntryMeta> {
+        if !self.exists(path) {
+            return None;
+        }
+        let size = self.size(path);
+        Some(EntryMeta {
+            is_dir: size.is_none(),
+            size: size.unwrap_or(0),
+            mtime_ns: 0,
+        })
+    }
 
     /// 这一侧是目录吗？不存在或读不了返回 `None`。
     ///
@@ -159,6 +211,21 @@ mod tests {
             let mut v: Vec<String> = self.0.iter().map(|(p, _)| p.to_string()).collect();
             v.sort();
             v
+        }
+        fn list_entries(&self, _path: &str) -> Vec<RawEntry> {
+            // 这个假实现只关心"名字 + 大小"，时间给 0——它测的是剪贴板格式表，
+            // 不是比较判定；判定用的假实现在 `compare::scan` 的单测里。
+            self.0
+                .iter()
+                .map(|(p, s)| RawEntry {
+                    name: p.to_string(),
+                    meta: EntryMeta {
+                        is_dir: false,
+                        size: *s,
+                        mtime_ns: 0,
+                    },
+                })
+                .collect()
         }
     }
 

@@ -18,7 +18,7 @@
 //! | 页 | 内容 | 谁用 |
 //! |---|---|---|
 //! | 规范 | 名称 / 左右路径 / 描述 | 两种会话都有 |
-//! | 比较 | 级别、时间容差、CRC 阈值、排序大小写、定时刷新 + 档位 | 文件夹（文本页等 D2） |
+//! | 比较 | 级别、时间容差、CRC 阈值、排序大小写、校验缓存、定时间隔 | 文件夹（文本页等 D2） |
 //! | 过滤 | 四个通配符串 + 两个系统排除开关 | 仅文件夹 |
 //!
 //! 每一栏的口径与反例来自旧栈实机对照，逐条写在下面（"为什么是这样"），
@@ -31,7 +31,7 @@
 //! 现在名称、描述、通配符只能打 ASCII；自动名（左路径最后一段）本身可以是中文。
 //! 路径仍然只靠「浏览…」选：手打路径收益低，拼错一个字符就是一条打不开的会话。
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::*;
 
@@ -136,7 +136,7 @@ const KEY_ERR_NUMBER: &str = "cmp.err.number";
 pub struct SessionEditWindow {
     kind: ModuleKind,
     doc: CompareDoc,
-    fs: Rc<dyn FileSystem>,
+    fs: Arc<dyn FileSystem>,
     i18n: I18n,
     theme: Theme,
     metrics: Metrics,
@@ -185,7 +185,7 @@ impl SessionEditWindow {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         kind: ModuleKind,
-        fs: Rc<dyn FileSystem>,
+        fs: Arc<dyn FileSystem>,
         pack: LangPack,
         theme: Theme,
         metrics: Metrics,
@@ -556,7 +556,6 @@ impl DumpState for SessionEditWindow {
                 "crc_sample_mb": self.rules.crc_sample_mb,
                 "case_sensitive_sort": self.rules.case_sensitive_sort,
                 "auto_refresh_sec": self.rules.auto_refresh_sec,
-                "auto_refresh_level": self.rules.auto_refresh_level,
                 "include_files": self.rules.include_files,
                 "exclude_files": self.rules.exclude_files,
                 "include_folders": self.rules.include_folders,
@@ -869,9 +868,15 @@ fn side_row(
 
 impl Render for SessionEditWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `dump_state` 拿不到 `cx`，所以每帧把两个输入框的值抄到字段上，
+        // 供 dump 与判据读（差一帧，下一帧就一致）。
+        // ⚠ 这两行**一直是漏的**：字段声明了、dump 也报了，但从来没人赋值，
+        // 于是 dump 里 `name` / `description` 永远是空串。2026-11-04 名称搬到标题时补上。
+        self.shown_name = self.name.read(cx).text();
+        self.shown_desc = self.description.read(cx).text();
+
         let theme = self.theme;
         let small = theme.font_size(FontRole::Small);
-        let body = theme.font_size(FontRole::Body);
         let gap = self.metrics.gap.value();
         let pad = self.metrics.cell_padding_x.value();
         // 字段名列宽：4 倍字号时"包含文件夹"会折成两行、7 倍时"CRC 阈值（MB）"
@@ -880,11 +885,6 @@ impl Render for SessionEditWindow {
         let label_w = small * 11.0;
         let num_w = small * 3.5;
 
-        let title = if self.kind == ModuleKind::Text {
-            keys::CMP_TITLE_TEXT
-        } else {
-            keys::CMP_TITLE_FOLDER
-        };
 
         // 两侧各一个监听：先建好再传给 `side_row`，避免闭包里借 `cx` 两次。
         let browse = |side: Side| {
@@ -992,20 +992,6 @@ impl Render for SessionEditWindow {
         // ---- 规范页 ----
         let spec_page = {
             let mut col = div().w_full().flex().flex_col().gap(px(gap));
-            col = col.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(gap))
-                    .child(field_label(
-                        self.i18n.t("cmp.rule.name").to_string(),
-                        theme,
-                        small,
-                        label_w,
-                    ))
-                    .child(self.name.clone()),
-            );
             col = col
                 .child(side_row(self, Side::Left, left_browse))
                 .child(side_row(self, Side::Right, right_browse));
@@ -1062,8 +1048,6 @@ impl Render for SessionEditWindow {
             })
             .collect();
         let level_now = self.rules.compare_level;
-        let refresh_on = self.rules.auto_refresh_sec > 0;
-        let short_levels: Vec<u8> = self.rules.auto_refresh_choices().to_vec();
 
         // 每个可点项都要自己的监听：先建好，再按顺序拼进页面。
         let level_picks: Vec<_> = (1..=3u8)
@@ -1095,24 +1079,16 @@ impl Render for SessionEditWindow {
                 )
             })
             .collect();
-        let short_picks: Vec<_> = short_levels
-            .iter()
-            .map(|lv| {
-                let lv = *lv;
-                cx.listener(
-                    move |this: &mut Self,
-                        _ev: &MouseDownEvent,
-                        _w: &mut Window,
-                        cx: &mut Context<Self>| {
-                        this.rules.auto_refresh_level = lv;
-                        cx.notify();
-                    },
-                )
-            })
-            .collect();
         let case_toggle = cx.listener(
             |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
                 this.rules.case_sensitive_sort = !this.rules.case_sensitive_sort;
+                cx.notify();
+            },
+        );
+        // 校验缓存（二、三档）：关掉就等于每次都真读。
+        let cache_toggle = cx.listener(
+            |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
+                this.rules.verify_cache = !this.rules.verify_cache;
                 cx.notify();
             },
         );
@@ -1143,7 +1119,7 @@ impl Render for SessionEditWindow {
 
         let compare_page = {
             let mut col = div().w_full().flex().flex_col().gap(px(gap));
-            // 比较级别：三行单选（级联到定时档位）
+            // 比较级别：三行单选（定时刷新跟着它走，不再单独选档）
             let mut levels = div().w_full().flex().flex_col().gap(px(gap / 2.0));
             let mut picks = level_picks.into_iter();
             for lv in 1..=3u8 {
@@ -1234,6 +1210,20 @@ impl Render for SessionEditWindow {
                 small,
                 case_toggle,
             ));
+            // 校验缓存：**二、三档共用**的一条开关（它管"要不要重新算"，不管"结论多准"）。
+            col = col.child(check_item(
+                self.rules.verify_cache,
+                self.i18n.t("cmp.rule.verify_cache").to_string(),
+                theme,
+                small,
+                cache_toggle,
+            ));
+            col = col.child(
+                div()
+                    .text_size(px(small))
+                    .text_color(rgb(theme.color(Role::TextDisabled)))
+                    .child(self.i18n.t("cmp.rule.verify_cache_hint").to_string()),
+            );
             // 定时重新比较：五档
             let mut chips = div().flex().flex_row().items_center().gap(px(gap));
             let mut picks = refresh_picks.into_iter();
@@ -1261,49 +1251,16 @@ impl Render for SessionEditWindow {
                     ))
                     .child(chips),
             );
-            // 定时用的档位：**只列不高于比较级别的档**；定时关闭时整组禁用。
-            let mut shorts = div().flex().flex_row().items_center().gap(px(gap));
-            let mut picks = short_picks.into_iter();
-            for lv in short_levels {
-                let text = self
-                    .i18n
-                    .t(match lv {
-                        1 => "cmp.rule.level.short.1",
-                        2 => "cmp.rule.level.short.2",
-                        _ => "cmp.rule.level.short.3",
-                    })
-                    .to_string();
-                shorts = shorts.child(radio_item(
-                    self.rules.auto_refresh_level == lv,
-                    text,
-                    refresh_on,
-                    theme,
-                    small,
-                    picks.next().unwrap(),
-                ));
-            }
+            // 定时刷新**不再单独选档**（2026-11-06 删）：它按会话的比较级别走，
+            // 与手动 F5 同一条路。原来那个"更低的档"省下的只是一次读盘，
+            // 代价却把全表结论静默降级——校验缓存上线之后这笔账就不划算了。
+            // 这里留一句说明，因为"定时到底按几档比"是用户会问的问题。
             col = col.child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(gap))
-                    .child(field_label(
-                        self.i18n.t("cmp.rule.refresh.level").to_string(),
-                        theme,
-                        small,
-                        label_w,
-                    ))
-                    .child(shorts),
+                    .text_size(px(small))
+                    .text_color(rgb(theme.color(Role::TextDisabled)))
+                    .child(self.i18n.t("cmp.rule.refresh_hint").to_string()),
             );
-            if !refresh_on {
-                col = col.child(
-                    div()
-                        .text_size(px(small))
-                        .text_color(rgb(theme.color(Role::TextDisabled)))
-                        .child(self.i18n.t("cmp.rule.refresh_hint").to_string()),
-                );
-            }
             col.into_any()
         };
 
@@ -1917,10 +1874,24 @@ impl Render for SessionEditWindow {
                 },
             ))
             .child(
+                // 名称放在标题位置（页签**外面**）：切到「比较 / 过滤」也看得见。
+                //
+                // 用常规输入框（有底色和边框）而不是"看起来像标题的裸文字"：
+                // 那块地方得让人一眼知道可以改。左侧标签与下面「左 / 右」
+                // 共用同一列宽，于是四行的标签是一条竖线。
                 div()
-                    .text_size(px(body))
-                    .text_color(rgb(theme.color(Role::TextPrimary)))
-                    .child(self.i18n.t(title).to_string()),
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(gap))
+                    .child(field_label(
+                        self.i18n.t("cmp.rule.name").to_string(),
+                        theme,
+                        small,
+                        label_w,
+                    ))
+                    .child(self.name.clone()),
             )
             .child(
                 div()

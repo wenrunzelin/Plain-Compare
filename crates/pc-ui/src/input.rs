@@ -17,11 +17,25 @@
 //!    将来文本比较页那种带滚动的，要在 `bounds_for_range` 里减掉滚动偏移，
 //!    否则候选窗会贴在窗口左上角（探针 P3/P5）。
 //!
+//! ## 已经调教好的行为（要输入框就直接用这个，不要另写一套）
+//!
+//! 这一条是**复用纪律**：GPUI 不提供控件，所有行为都得自己调；调好之后它必须
+//! 沉淀在这里，页面只当"带这些能力的框"用。下面是已经沉淀的部分：
+//!
+//! - **IME 全链路**：组字、候选窗定位、上屏（区间一律 UTF-16，见下）；
+//! - **点哪落哪**：点击坐标按同一套排版换算成字符下标（`caret_for_click`）；
+//! - **单行横向滚动**：初始/失焦左对齐、点击不改对齐、一次挪一个字、
+//!   可滚范围含光标那一格（`compute_scroll`，细则见 04-§7.1）；
+//! - **按键归属**：自己处理的键 `stop_propagation`（`field_owns_key`）——
+//!   光标键不再漏到容器里带动表格光标行；
+//! - **多行纵向滚动条**：自绘、可拖、`max_offset` 变化补一帧（`bar_max_off`）。
+//!
 //! ## 现在不支持（写清楚，别让人以为是坏的）
 //!
 //! - 选择区（点击只定位光标，不拖选）、剪贴板、撤销；
 //! - 组字串下划线用主题色画一条线，不做行内富文本；
-//! - 横向滚动：文字超宽时按左对齐裁剪（单行输入框够用）。
+//! - `Ctrl+A` 不抢：选区没做，抢了等于把页面的"全选本侧"吃掉（容器那一层用
+//!   `Shell::text_input_focused` 兜）。
 
 use std::ops::Range;
 
@@ -49,6 +63,11 @@ pub struct TextField {
     /// 占满剩余宽度（名称、路径用），还是固定宽（数字用）。
     width: Option<f32>,
     placeholder: String,
+    /// **无壳模式**：不画边框 / 圆角 / 内边距 / 背景，只留文字与光标。
+    ///
+    /// 给"原位编辑"用（表格里改文件名）。带壳的话，那一格的文字会整体右移
+    /// （`px_2` + `border_1`），看着就不像"原来那行字在改"，而像"上面贴了一个框"。
+    bare: bool,
     /// 多行：回车换行、按行渲染。描述与过滤条目用它。
     multiline: bool,
     /// 最少显示几行（高度 = 行高 × 行数，内容再多也不撑高）。
@@ -64,6 +83,18 @@ pub struct TextField {
     /// 行数刚超过框高的那一帧 `max_offset` 还是 0，滚动条会被判成"没有溢出"，
     /// 不补的话它要等到下一次按键才出现。
     bar_max_off: std::cell::Cell<f32>,
+    /// 文字起点在**窗口坐标**里的 x（每帧由 `on_children_prepainted` 量；0 = 还没量到）。
+    ///
+    /// 只为"点哪落哪"服务：`MouseDownEvent` 给的是窗口坐标，而判"点在哪个字之间"
+    /// 要把这个坐标换成文字内的偏移，缺一个基准就只能一律落到末尾。
+    text_left: std::rc::Rc<std::cell::Cell<f32>>,
+    /// 单行时给文字用的**可见宽度**（窗口坐标下裁切框的宽）。
+    avail_w: std::rc::Rc<std::cell::Cell<f32>>,
+    /// 单行文本当前向左滚了多少像素（路径超出框宽时用）。
+    ///
+    /// 每帧由 `caret_metrics` 重算：光标在视野内就滚回 0，跑到右边就把左边藏起来
+    /// ——"改的正好是看不见的那一段"是最难受的一种编辑（2026-11-07 搭档实报）。
+    scroll_x: std::cell::Cell<f32>,
 }
 
 impl TextField {
@@ -86,13 +117,23 @@ impl TextField {
             size,
             width,
             placeholder: String::new(),
+            bare: false,
             multiline: false,
             rows: 1,
             scroll: ScrollHandle::new(),
             bar_drag: crate::scroll::DragState::shared(),
             // -1 而不是 0：第一帧 `max_offset` 就是 0，用 0 起头会"看起来没变"。
             bar_max_off: std::cell::Cell::new(-1.0),
+            text_left: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            avail_w: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            scroll_x: std::cell::Cell::new(0.0),
         }
+    }
+
+    /// 无壳（原位编辑用）。见 `bare` 字段的注记。
+    pub fn bare(mut self, on: bool) -> Self {
+        self.bare = on;
+        self
     }
 
     /// 多行输入框（描述、过滤条目）。
@@ -118,14 +159,41 @@ impl TextField {
     }
 
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.set_text_with_caret(text, None, cx);
+    }
+
+    /// 设一次文本，并把光标停在**指定字符下标**（`None` = 末尾）。
+    ///
+    /// 重命名要的是"光标停在扩展名之前"（资源管理器的习惯）：用户按 F2 十有八九
+    /// 是改主名、扩展名不动，光标落在末尾等于每次都得先按几个左键。
+    pub fn set_text_with_caret(
+        &mut self,
+        text: impl Into<String>,
+        caret: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         self.text = text.into();
-        self.caret = self.text.chars().count();
+        let n = self.text.chars().count();
+        self.caret = caret.unwrap_or(n).min(n);
         self.marked = None;
         cx.notify();
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus.clone()
+    }
+
+    /// 一行占多高。渲染与外部布局共用这一份算式。
+    fn line_height(size: f32, metrics: Metrics) -> f32 {
+        (size * 1.6).max(metrics.row_height.value() * 0.7)
+    }
+
+    /// **单行**框排出来的总高（含内边距）。
+    ///
+    /// 外部要摆一个固定高度、又不想跟输入框差一两像素时用它（查找条就是这么干的）：
+    /// 自己再写一遍 `size * 1.6 + pad`，两边迟早对不上。
+    pub fn single_line_height(size: f32, metrics: Metrics) -> f32 {
+        Self::line_height(size, metrics) + metrics.cell_padding_x.value()
     }
 
     // ---- 下标换算（唯一两处） ----
@@ -178,6 +246,114 @@ impl TextField {
     }
 
     /// 把光标所在那一行滚进视野（多行才有意义）。
+    /// 单行文本的排版结果：`(光标左边界, 整段宽度)`，单位像素。
+    ///
+    /// 与真正画字用的是**同一条**排版通路（`TextSystem::shape_line` + 同一字体字号），
+    /// 所以"算出来的光标位置"和"屏幕上看到的光标位置"是同一处。
+    fn caret_metrics(&self, window: &Window) -> Option<(f32, f32)> {
+        if self.multiline || self.text.is_empty() {
+            return None;
+        }
+        let run = TextRun {
+            len: self.text.len(),
+            font: font(self.family.clone()),
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window.text_system().shape_line(
+            self.text.clone().into(),
+            px(self.size),
+            &[run],
+            None,
+        );
+        let caret_byte: usize = self.text.chars().take(self.caret).map(char::len_utf8).sum();
+        Some((
+            f32::from(shaped.x_for_index(caret_byte)),
+            f32::from(shaped.width),
+        ))
+    }
+
+    /// 这一帧单行文字该往左滚多少像素（**粘性**：不动光标就不改对齐）。
+    ///
+    /// 三条口径（2026-11-07 搭档定，两轮改定）：
+    /// 1. **初始 / 失焦一律左对齐**（偏移 0）：一进页面先看到开头，符合读路径的习惯
+    ///    ——早先"没聚焦显示尾巴"是反的；
+    /// 2. **点一下不改变对齐**：这次滚动量是**沿用上一帧**的，只有光标被挤出可视区
+    ///    才挪，而且只挪到"刚好露出来"（右侧留 0.6 字宽余量）；
+    /// 3. 光标回到左半段、缩进视野内时**不会**被强行拉回 0（粘性），
+    ///    只有失焦才回到左对齐——否则刚滚到尾巴、点一下中间，视图会跳回去。
+    fn compute_scroll(&self, window: &Window) -> f32 {
+        let avail = self.avail_w.get();
+        if self.multiline || avail <= 0.0 || !self.focus.is_focused(window) {
+            // 没聚焦 = 初始状态：左对齐。多行有自己的纵向滚动，不参与。
+            return 0.0;
+        }
+        let Some((caret_x, total)) = self.caret_metrics(window) else {
+            return 0.0;
+        };
+        // ⚠ 滚到最右时**要连光标那一格一起算**：光标是画在文字后面的一个独立元素，
+        // 只按"文字右缘贴框缘"收尾（`total - avail`）时，末尾那一格光标就整根在框外
+        // ——长路径把光标放到最右边会看不见自己，短路径因为压根不滚所以看不出问题
+        // （2026-11-07 搭档实报）。
+        let caret_w = (self.size * 0.1).max(1.0);
+        let max = (total + caret_w - avail).max(0.0);
+        if max <= 0.0 {
+            return 0.0;
+        }
+        // 滚动量只按**一个光标宽**留余量，不多留：光标每右移一个字，
+        // 视图就跟着走一个字。留 0.6 个字宽的余量会在第一次越界时一次跳两个字符，
+        // 而且越长越容易把左边正在看的那截顶出去（2026-11-07 搭档补充要求）。
+        let mut off = self.scroll_x.get().clamp(0.0, max);
+        if caret_x < off {
+            // 光标被左边界挡住：把它推到左边界上。
+            off = caret_x.max(0.0);
+        } else if caret_x + caret_w > off + avail {
+            // 光标被右边界挡住：挪到**刚好露出来**（多一个像素都不挪）。
+            off = (caret_x + caret_w - avail).min(max);
+        }
+        off
+    }
+
+    /// 把"窗口坐标里的 x"换算成**字符下标**（点哪落哪）。
+    ///
+    /// 做法：用**同一套字体/字号**把这段文字排一遍（`TextSystem::shape_line`），
+    /// 再问它"这个横坐标最近的字缝在哪"。不自己按字宽估：路径里 `i` 和 `W` 差三倍，
+    /// 估出来的落点会偏一两个字，用户第一下就点不准（那正是这次要修的事）。
+    ///
+    /// 两个兜底：还没量到文字起点（首帧）或文字为空 → 落到末尾（老行为）。
+    fn caret_for_click(&self, x: f32, window: &Window) -> usize {
+        let n = self.text.chars().count();
+        let left = self.text_left.get();
+        if left <= 0.0 || n == 0 {
+            return n;
+        }
+        // 颜色不影响度量，拿主题的主字色即可（`run` 只用来定字体）。
+        let run = TextRun {
+            len: self.text.len(),
+            font: font(self.family.clone()),
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window.text_system().shape_line(
+            self.text.clone().into(),
+            px(self.size),
+            &[run],
+            None,
+        );
+        // 文字被左移了 `scroll_x`：点在屏幕上的 x，对应文字内的 `x - (left - off)`。
+        let rel = x - left + self.scroll_x.get();
+        let mut byte = shaped.closest_index_for_x(px(rel)).min(self.text.len());
+        // 字形边界理论上就是字符边界，仍然夹一道：切在半路上会 panic。
+        while byte > 0 && !self.text.is_char_boundary(byte) {
+            byte -= 1;
+        }
+        self.text[..byte].chars().count().min(n)
+    }
+
     fn reveal_caret(&self) {
         if !self.multiline {
             return;
@@ -278,7 +454,8 @@ impl EntityInputHandler for TextField {
         let prefix: String = self.text.chars().take(at).collect();
         let x = f32::from(element_bounds.origin.x)
             + self.padded()
-            + crate::estimate_width(&prefix, self.size);
+            + crate::estimate_width(&prefix, self.size)
+            - self.scroll_x.get();
         let top = element_bounds.origin.y;
         let h = element_bounds.size.height;
         Some(Bounds::new(
@@ -313,10 +490,12 @@ impl EntityInputHandler for TextField {
 }
 
 impl Render for TextField {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let size = self.size;
-        let focused = self.focus.is_focused(_window);
+        let focused = self.focus.is_focused(window);
+        // 每帧重算横向滚动量：光标一动、字一改，可视范围就得跟着走。
+        self.scroll_x.set(self.compute_scroll(window));
         let caret = if self.caret >= self.text.chars().count() {
             ""
         } else {
@@ -328,31 +507,40 @@ impl Render for TextField {
             .flex()
             .flex_row()
             .items_center()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .border_1()
             .text_size(px(size))
             .font_family(self.family.clone())
-            .bg(rgb(theme.color(if focused {
-                Role::Surface
-            } else {
-                Role::SurfaceAlt
-            })))
-            .border_color(rgb(theme.color(if focused {
-                Role::Accent
-            } else {
-                Role::Border
-            })))
             .text_color(rgb(theme.color(Role::TextPrimary)));
+        if !self.bare {
+            base = base
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .bg(rgb(theme.color(if focused {
+                    Role::Surface
+                } else {
+                    Role::SurfaceAlt
+                })))
+                .border_color(rgb(theme.color(if focused {
+                    Role::Accent
+                } else {
+                    Role::Border
+                })));
+        }
         base = match self.width {
             Some(w) => base.w(px(w)).flex_none(),
             None => base.flex_1(),
         };
         // 高度：多行按行数给，单行一行。
-        let line_h = (self.size * 1.6).max(self.metrics.row_height.value() * 0.7);
+        let line_h = Self::line_height(self.size, self.metrics);
         let rows = if self.multiline { self.rows } else { 1 };
-        base = base.h(px(line_h * rows as f32 + self.metrics.cell_padding_x.value()));
+        // 无壳模式**不加内边距**：加了就是"框比行高"，那一行会被撑起来。
+        let extra = if self.bare {
+            0.0
+        } else {
+            self.metrics.cell_padding_x.value()
+        };
+        base = base.h(px(line_h * rows as f32 + extra));
         if self.multiline {
             // 多行：内容顶对齐，并给下面的滚动容器一个**有界高度**。
             // 原来这里写的是 `items_center`——内容一超过框高就会被上下各挤出半截，
@@ -479,17 +667,37 @@ impl Render for TextField {
                         .children(bar),
                 );
             } else {
-                base = base.child(div().w_full().flex().flex_col().children(rows_el));
+                // 单行：文字放进一个**裁切框**，超出时整体左移 `scroll_x`
+                // （光标跑到右边 / 路径比框长时，尾巴必须看得见）。
+                let off = self.scroll_x.get();
+                let row = rows_el
+                    .into_iter()
+                    .next()
+                    .map(|r| div().child(r))
+                    .unwrap_or_else(|| div());
+                base = base.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .child(row.ml(px(-off))),
+                );
             }
         }
 
         let focus = self.focus.clone();
-        // 点一下 = 拿焦点（不拿焦点，输入通路永远不生效：`handle_input` 只看 focus）。
-        // 光标先落到末尾：精确落点要元素的绝对坐标，这一版不值得为它多绕一层。
+        // 点一下 = 拿焦点（不拿焦点，输入通路永远不生效：`handle_input` 只看 focus），
+        // 光标落到**点中的那个字之间**。
+        //
+        // 早先一律落到末尾：改中间某个字符（换盘符、改目录名）得先按一串方向键，
+        // 「编辑到一半再点回来」也会被顶到末尾（2026-11-07 搭档实报）。
         let on_down = cx.listener(
-            |this: &mut Self, _ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+            |this: &mut Self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
                 window.focus(&this.focus);
-                this.caret = this.text.chars().count();
+                this.caret = this.caret_for_click(f32::from(ev.position.x), window);
                 this.reveal_caret();
                 cx.notify();
             },
@@ -497,6 +705,12 @@ impl Render for TextField {
         let on_key = cx.listener(
             |this: &mut Self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
                 // 字符输入走 IME/平台通路（`replace_text_in_range`），这里只管光标与删除。
+                //
+                // **自己管的那一类键按完就掐断冒泡**（判定见 `field_owns_key`）：
+                // 这是控件的行为，不该由每个用到输入框的页面各列一张白名单。
+                if field_owns_key(ev.keystroke.key.as_str()) {
+                    cx.stop_propagation();
+                }
                 match ev.keystroke.key.as_str() {
                     "enter" if this.multiline => {
                         this.splice(Some((this.caret, this.caret)), "\n");
@@ -542,6 +756,19 @@ impl Render for TextField {
                 }
             },
         );
+        let mut base = base;
+        if !self.multiline {
+            // 量**裁切框**（不是文字那一行）：框的左缘就是"文字起点 + 滚动量"的基准，
+            // 框的宽才是可见宽。文字行自己会被左移，拿它当基准会把偏移算两遍。
+            let slot_left = self.text_left.clone();
+            let slot_w = self.avail_w.clone();
+            base = base.on_children_prepainted(move |b: Vec<Bounds<Pixels>>, _w, _cx: &mut App| {
+                if let Some(first) = b.first() {
+                    slot_left.set(f32::from(first.origin.x));
+                    slot_w.set(f32::from(first.size.width));
+                }
+            });
+        }
         let base = base
             .track_focus(&focus)
             .on_mouse_down(MouseButton::Left, on_down)
@@ -637,6 +864,28 @@ impl Element for FieldElement {
     }
 }
 
+/// 这个键是不是**归输入框负责**（按下去就该由框吃掉，不再往容器冒）。
+///
+/// 为什么要有这条：`on_key_down` 不掐冒泡的话，事件会一路走到根节点，于是
+/// "在框里按左右键，表格的光标行跟着动"——页面只能在自己那层列一张白名单
+/// 写着"这些键别管"。地址栏列过、查找框也列过，每加一个输入框就重列一遍，
+/// 漏一个就多一个 bug（2026-11-07 连着报了两处）。
+///
+/// **只认框确实会处理的键**：
+/// - 光标与删除：`left` / `right` / `home` / `end` / `backspace` / `delete`；
+/// - `up` / `down`：单行没有上下，但**必须吃掉**——不然容器的"上/下一行"会跟着动。
+///
+/// 三样**故意不吃**：
+/// - `enter` / `escape`：输入框的契约是"交给持有者提交 / 取消"（地址栏回车换路径、
+///   查找框 `Esc` 收起）；吃掉等于把契约废掉；
+/// - `ctrl+a`：选区还没做（见模块头），吃掉就等于把页面的"全选本侧"抢走。
+pub(crate) fn field_owns_key(key: &str) -> bool {
+    matches!(
+        key,
+        "left" | "right" | "up" | "down" | "home" | "end" | "backspace" | "delete"
+    )
+}
+
 /// 建一个输入框实体。调用点不用自己写 `cx.new(|cx| TextField::new(...))`。
 pub fn text_field(
     theme: Theme,
@@ -665,7 +914,40 @@ impl DumpState for TextField {
                 "y": f32::from(self.scroll.offset().y),
                 "max": f32::from(self.scroll.max_offset().height),
                 "dragging": self.bar_drag.active(),
+                // 单行的**横向**滚动量（像素）：0 = 左对齐。判"点一下有没有改变对齐"、
+                // "右移一个字是不是只滚一个字"都看它，比截图稳。
+                "x": self.scroll_x.get(),
+                "avail": self.avail_w.get(),
+                "text_left": self.text_left.get(),
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::field_owns_key;
+
+    /// 光标键与删除键必须由框吃掉：漏一个，容器那边的"上/下一行""换侧"就会被带动。
+    #[test]
+    fn caret_and_delete_keys_belong_to_the_field() {
+        for k in ["left", "right", "up", "down", "home", "end", "backspace", "delete"] {
+            assert!(field_owns_key(k), "{k} 应该归输入框");
+        }
+    }
+
+    /// 回车 / `Esc` 是控件与持有者的**契约**：框不吃，冒上去由页面提交或取消。
+    /// 吃掉它们，地址栏回车就不换路径、查找框 `Esc` 就收不起来。
+    #[test]
+    fn enter_and_escape_still_bubble_up() {
+        assert!(!field_owns_key("enter"));
+        assert!(!field_owns_key("escape"));
+    }
+
+    /// 普通字符键不在这里判（它们走 IME 通路，本来就不会进 `on_key_down`）。
+    #[test]
+    fn plain_characters_are_not_claimed_here() {
+        assert!(!field_owns_key("a"));
+        assert!(!field_owns_key("f5"));
     }
 }

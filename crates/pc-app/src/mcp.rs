@@ -189,6 +189,293 @@ fn host_intent(
     args: &Args,
 ) -> Result<serde_json::Value, String> {
     match name {
+        // 整棵树 + 统计。段 4 的交付物：递归读、分侧冒泡、行关系与计数口径。
+        "compare_tree" => {
+            let left = args
+                .get("left")
+                .ok_or_else(|| "missing argument: left".to_string())?;
+            let right = args
+                .get("right")
+                .ok_or_else(|| "missing argument: right".to_string())?;
+            let level = args
+                .get("level")
+                .map(|v| v.parse::<u8>().map_err(|e| format!("level: {e}")))
+                .transpose()?
+                .unwrap_or(settings.diff.level);
+            let filter = match args.get("filter") {
+                Some(k) => pc_core::ViewFilter::ALL
+                    .into_iter()
+                    .find(|f| f.key() == k)
+                    .ok_or_else(|| format!("filter: unknown key {k}"))?,
+                None => pc_core::ViewFilter::All,
+            };
+
+            let fs = pc_platform::std_fs::StdFileSystem::new();
+            let opts = pc_core::TreeOptions {
+                scan: pc_core::ScanOptions::default(),
+                judge: pc_core::JudgeOptions {
+                    level: pc_core::JudgeLevel::from_u8(level),
+                    tolerance_sec: settings.diff.tolerance_sec,
+                    crc_sample_mb: settings.diff.crc_sample_mb,
+                },
+                // 能力层是"一次性比较"，没有会话历史，所以账目与基线都是空的
+                // （也正因为空，谁都不会被标成可疑）。
+                ..Default::default()
+            };
+            let out = pc_core::build_tree(
+                &fs,
+                left,
+                right,
+                &opts,
+                &pc_platform::file_hash::FileHasher::new(),
+            );
+            let counts = pc_core::count_tree(&out.root, filter);
+
+            // 两条输出：嵌套树（看结构）+ 前序平表（判据比对行序）。
+            //
+            // 平表**不再自己走一遍**，直接用 `pc_core::flatten`：它才是屏幕上那一串行
+            // （含"文件夹在前"的显示分组与前导线的形状）。自己走一遍就会和
+            // `--dump-state` 的 `tree.rows` 分家——两条路径的行序一旦不同，
+            // 判据就不知道该信哪一个。
+            //
+            // 全展开：引擎 dump 要能看到每个节点，折叠是界面的事。
+            let mut ex = pc_core::Expanded::default();
+            fn expand_all(node: &pc_core::Node, ex: &mut pc_core::Expanded) {
+                for c in &node.children {
+                    if c.is_dir && !c.children.is_empty() {
+                        ex.expand(c);
+                    }
+                    expand_all(c, ex);
+                }
+            }
+            expand_all(&out.root, &mut ex);
+            let flat: Vec<serde_json::Value> = pc_core::flatten(&out.root, &ex, filter)
+                .iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "rel": r.node.rel_path,
+                        "depth": r.depth,
+                        "kind": r.node.kind.key(),
+                        "relation": r.node.relation().key(),
+                        "left_disp": r.node.left_disp.key(),
+                        "right_disp": r.node.right_disp.key(),
+                        "bubbled": r.node.bubbled.key(),
+                    })
+                })
+                .collect();
+
+            fn tree_json(node: &pc_core::Node) -> serde_json::Value {
+                let kids: Vec<serde_json::Value> =
+                    node.children.iter().map(tree_json).collect();
+                serde_json::json!({
+                    "rel": node.rel_path,
+                    "name": node.name(),
+                    "kind": node.kind.key(),
+                    "is_dir": node.is_dir,
+                    "group_is_dir": node.group_is_dir,
+                    "status": node.verdict.status.key(),
+                    "resolution": node.verdict.status.resolution().map(|r| r.key()),
+                    "level_used": node.verdict.level_used,
+                    "relation": node.relation().key(),
+                    "left_disp": node.left_disp.key(),
+                    "right_disp": node.right_disp.key(),
+                    "bubbled": node.bubbled.key(),
+                    "left": node.left.as_ref().map(|e| e.name.clone()),
+                    "right": node.right.as_ref().map(|e| e.name.clone()),
+                    "children": kids,
+                })
+            }
+            let tree: Vec<serde_json::Value> = out.root.children.iter().map(tree_json).collect();
+
+            Ok(serde_json::json!({
+                "left": { "path": left },
+                "right": { "path": right },
+                "level": pc_core::JudgeLevel::from_u8(level).key(),
+                "stats": {
+                    "dirs_scanned": out.stats.dirs_scanned,
+                    "skipped_files": out.stats.skipped_files,
+                    "skipped_dirs": out.stats.skipped_dirs,
+                    "read_failed": out.stats.read_failed,
+                },
+                "counts": {
+                    "filter": filter.key(),
+                    "total": counts.total,
+                    "same": counts.same,
+                    "diff": counts.diff,
+                    "left_only": counts.left_only,
+                    "right_only": counts.right_only,
+                    "special": counts.special,
+                    "containers": counts.containers,
+                },
+                "tree": tree,
+                "flat": flat,
+            }))
+        }
+        // 三档判定。段 3 的交付物：每行带状态 + 「相同」验到哪一步。
+        "compare_result" => {
+            let left = args
+                .get("left")
+                .ok_or_else(|| "missing argument: left".to_string())?;
+            let right = args
+                .get("right")
+                .ok_or_else(|| "missing argument: right".to_string())?;
+            let level = args
+                .get("level")
+                .map(|v| v.parse::<u8>().map_err(|e| format!("level: {e}")))
+                .transpose()?
+                .unwrap_or(settings.diff.level);
+
+            let fs = pc_platform::std_fs::StdFileSystem::new();
+            let scan_opts = pc_core::ScanOptions::default();
+            let lo = pc_core::scan_dir(&fs, left, &scan_opts);
+            let ro = pc_core::scan_dir(&fs, right, &scan_opts);
+            if lo.read_failed || ro.read_failed {
+                return Ok(serde_json::json!({
+                    "left": { "path": left, "read_failed": lo.read_failed },
+                    "right": { "path": right, "read_failed": ro.read_failed },
+                }));
+            }
+
+            let (rows, pair_stats) = pc_core::pair_rows(&lo.entries, &ro.entries);
+            // core 不拼路径：完整路径由装配层给。
+            let join = |root: &str, name: &str| {
+                format!("{}/{}", root.trim_end_matches(['\\', '/']), name)
+            };
+            let lp: Vec<String> = lo.entries.iter().map(|e| join(left, &e.name)).collect();
+            let rp: Vec<String> = ro.entries.iter().map(|e| join(right, &e.name)).collect();
+            let input = pc_core::JudgeInput {
+                options: pc_core::JudgeOptions {
+                    level: pc_core::JudgeLevel::from_u8(level),
+                    tolerance_sec: settings.diff.tolerance_sec,
+                    crc_sample_mb: settings.diff.crc_sample_mb,
+                },
+                cache: None,
+                left: &lo.entries,
+                right: &ro.entries,
+                left_paths: &lp,
+                right_paths: &rp,
+                rows: &rows,
+            };
+            let verdicts = pc_core::judge_rows(&input, &pc_platform::file_hash::FileHasher::new());
+
+            let mut by_status: std::collections::BTreeMap<&str, usize> = Default::default();
+            let mut same_by_resolution: std::collections::BTreeMap<&str, usize> =
+                Default::default();
+            let named = |side: &[pc_core::RawEntry], i: Option<usize>| match i {
+                Some(i) => serde_json::Value::String(side[i].name.clone()),
+                None => serde_json::Value::Null,
+            };
+            let rows_json: Vec<serde_json::Value> = rows
+                .iter()
+                .zip(&verdicts)
+                .map(|(r, v)| {
+                    *by_status.entry(v.status.key()).or_insert(0) += 1;
+                    if let Some(res) = v.status.resolution() {
+                        *same_by_resolution.entry(res.key()).or_insert(0) += 1;
+                    }
+                    serde_json::json!({
+                        "left": named(&lo.entries, r.left),
+                        "right": named(&ro.entries, r.right),
+                        "kind": r.kind.key(),
+                        "status": v.status.key(),
+                        "resolution": v.status.resolution().map(|x| x.key()),
+                        "level_used": v.level_used,
+                    })
+                })
+                .collect();
+
+            Ok(serde_json::json!({
+                "left": { "path": left, "count": lo.entries.len() },
+                "right": { "path": right, "count": ro.entries.len() },
+                "level": pc_core::JudgeLevel::from_u8(level).key(),
+                "pair": {
+                    "both": pair_stats.both,
+                    "left_only": pair_stats.left_only,
+                    "right_only": pair_stats.right_only,
+                    "conflicts": pair_stats.conflicts,
+                    "rows": rows.len(),
+                },
+                "by_status": by_status,
+                "same_by_resolution": same_by_resolution,
+                "rows": rows_json,
+            }))
+        }
+        // 两侧配对。段 2 的交付物：还没有判定与界面，但"哪一行配上了、
+        // 哪一行是独有、哪一处类型冲突拆成了两行"必须能看见。
+        "compare_pair" => {
+            let left = args
+                .get("left")
+                .ok_or_else(|| "missing argument: left".to_string())?;
+            let right = args
+                .get("right")
+                .ok_or_else(|| "missing argument: right".to_string())?;
+            let fs = pc_platform::std_fs::StdFileSystem::new();
+            let opts = pc_core::ScanOptions::default();
+            let lo = pc_core::scan_dir(&fs, left, &opts);
+            let ro = pc_core::scan_dir(&fs, right, &opts);
+            if lo.read_failed || ro.read_failed {
+                return Ok(serde_json::json!({
+                    "left": { "path": left, "read_failed": lo.read_failed },
+                    "right": { "path": right, "read_failed": ro.read_failed },
+                }));
+            }
+            let (rows, stats) = pc_core::pair_rows(&lo.entries, &ro.entries);
+            let named = |side: &[pc_core::RawEntry], i: Option<usize>| match i {
+                Some(i) => serde_json::Value::String(side[i].name.clone()),
+                None => serde_json::Value::Null,
+            };
+            let rows_json: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "left": named(&lo.entries, r.left),
+                        "right": named(&ro.entries, r.right),
+                        "kind": r.kind.key(),
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({
+                "left": { "path": left, "count": lo.entries.len(), "skipped": lo.skipped_files + lo.skipped_dirs },
+                "right": { "path": right, "count": ro.entries.len(), "skipped": ro.skipped_files + ro.skipped_dirs },
+                "stats": {
+                    "both": stats.both,
+                    "left_only": stats.left_only,
+                    "right_only": stats.right_only,
+                    "conflicts": stats.conflicts,
+                    "rows": rows.len(),
+                },
+                "rows": rows_json,
+            }))
+        }
+        // 把一侧目录读成条目。段 1 的交付物就是这个：还没有界面，
+        // 但"读到了什么"必须能看见——判据只看条目数会漏掉属性错。
+        "scan_dir" => {
+            let path = args
+                .get("path")
+                .ok_or_else(|| "missing argument: path".to_string())?;
+            let fs = pc_platform::std_fs::StdFileSystem::new();
+            let out = pc_core::scan_dir(&fs, path, &pc_core::ScanOptions::default());
+            let entries: Vec<serde_json::Value> = out
+                .entries
+                .iter()
+                .map(|e| {
+                    serde_json::json!({
+                        "name": e.name,
+                        "is_dir": e.meta.is_dir,
+                        "size": e.meta.size,
+                        "mtime": e.meta.mtime_ns,
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({
+                "dir": path,
+                "read_failed": out.read_failed,
+                "skipped_files": out.skipped_files,
+                "skipped_dirs": out.skipped_dirs,
+                "count": entries.len(),
+                "entries": entries,
+            }))
+        }
         // 导出一份初始语言文件：内置原文 + 用法头。**不放进 lang/**，
         // 因为放进去就会被程序当成"用户覆盖"，以后内置文案升级全看不见——
         // 什么时候放进 lang/ 是用户自己的决定（导出结果里写清了放哪）。

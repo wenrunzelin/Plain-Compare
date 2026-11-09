@@ -351,6 +351,12 @@ pub fn left_path() -> Option<String> {
 ///
 /// 左侧不存在就顺手清掉记录（不留点了必然失败的死项）。
 fn refresh_with(exe: &Path, text: &ShellMenuText) -> Result<(), String> {
+    // **没注册就什么都不写**：`set_left` 会调到这里，用户只是选了左侧，
+    // 不该因此凭空长出一项"与 X 比较"（那会是一条两头都不完整的菜单：
+    // 有"与它比"，却没有"设为左侧"，点错了还没处改）。
+    if read_value(REG_ROOT, V_EXE).is_none() {
+        return Ok(());
+    }
     for (shell_base, _) in slots() {
         delete_tree(&format!("{shell_base}\\{KEY_WITH}"))?;
     }

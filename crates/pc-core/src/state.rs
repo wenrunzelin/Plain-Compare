@@ -262,12 +262,24 @@ pub struct ViewState {
 pub struct UiState {
     /// 会话树宽度（逻辑像素）。用户拖过分隔线就是他的值，没拖过是默认值。
     pub tree_width: f64,
+    /// 地址栏用过的路径（最近在前，最多 [`MAX_PATH_MRU`] 条）。
+    ///
+    /// 放在**全局**而不是每条会话：用户心里的"最近去过哪"是跨会话的一件事——
+    /// 在会话 A 里量过 `D://Tools`，切到会话 B 还想从那个下拉里直接选。
+    #[serde(default)]
+    pub path_mru: Vec<String>,
 }
+
+/// 地址栏 MRU 的条数上限。
+///
+/// 20 条：再多下拉就要滚，而"最近 20 个目录"已经覆盖了绝大多数来回切的场景。
+pub const MAX_PATH_MRU: usize = 20;
 
 impl Default for UiState {
     fn default() -> Self {
         Self {
             tree_width: DEFAULT_TREE_WIDTH,
+            path_mru: Vec::new(),
         }
     }
 }

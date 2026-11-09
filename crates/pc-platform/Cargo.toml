@@ -8,3 +8,12 @@ rust-version.workspace = true
 
 [dependencies]
 pc-core.workspace = true
+# 内容指纹（二档 CRC32 / 三档 MD5）。只在平台层：core 定"要不要比内容"，
+# 这里负责"怎么读字节"。见 docs/CONVENTIONS.md · 谁碰磁盘。
+crc32fast.workspace = true
+md-5.workspace = true
+sha2.workspace = true
+
+# 原生窗口 / 菜单 API：资源管理器两项（「打开所在位置」与「请系统画右键菜单」）。
+# 只有这一层声明它——`unsafe` 与系统接口是本层的活儿。
+windows.workspace = true

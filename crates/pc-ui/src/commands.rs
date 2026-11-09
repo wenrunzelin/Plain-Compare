@@ -32,13 +32,21 @@ actions!(
         About,
         ToggleSessionTree,
         ToggleLogPanel,
+        ToggleToolbar,
         NewFolderCompare,
         NewTextCompare,
         CloseSession,
         CloseAllSessions,
         SaveSession,
         SaveAsSession,
-        EditSession
+        EditSession,
+        // 过滤器三连与交换：`Ready` 但没有默认键位（交换有 `ctrl-shift-x`）。
+        // 给它们 action 是为了 **`--diag-dispatch` 能调**——判据要能绕过鼠标
+        // 触发工具栏那条路，否则"点工具栏「差别」"只能靠截图。
+        SwapSides,
+        FilterAll,
+        FilterDifferences,
+        FilterSame
     ]
 );
 
@@ -206,6 +214,9 @@ impl CommandTable {
                 CommandId::EditSession => {
                     out.push(KeyBinding::new(&row.binding, EditSession, Some(ctx)))
                 }
+                CommandId::SwapSides => {
+                    out.push(KeyBinding::new(&row.binding, SwapSides, Some(ctx)))
+                }
                 // 另存为 / 关闭所有会话**没有键位**：`Keystroke::parse` 收到空串会跳过，
                 // 走不到这里。列出来只为穷尽。
                 CommandId::SaveAsSession | CommandId::CloseAllSessions => {}
@@ -215,6 +226,11 @@ impl CommandTable {
                 | CommandId::ToggleLogPanel
                 | CommandId::RegisterShellMenu
                 | CommandId::HelpDocs => {}
+                // 过滤器三连是**工具栏专用的**，故意不占键位（见 `default_binding`）。
+                // 它们有 action 只为 `--diag-dispatch` 能调。
+                CommandId::FilterAll | CommandId::FilterDifferences | CommandId::FilterSame => {}
+                // 其余全是 `Planned`（键位为空串，上面已挡掉）。加命令时不用回来改。
+                _ => {}
             }
         }
         out
@@ -305,20 +321,33 @@ mod tests {
     }
 
     #[test]
-    fn empty_groups_are_kept_on_compare_pages() {
-        // 比较页的「操作 / 编辑 / 搜索」现在一条命令都没有，但**组要在**
-        // （菜单栏按骨架立住，展开显示"还没接上"）。主页没有这三组。
+    fn folder_groups_are_filled_and_text_groups_are_still_skeletons() {
+        // 两个方向一起钉：
+        // 1. 文件夹页的「操作 / 编辑 / 搜索」**已经有占位项**（2026-11-04）——
+        //    这里红了说明有人把占位命令的 `menu()` 或 `shown_on()` 改回去了；
+        // 2. 文本页的「文件 / 编辑 / 搜索」**仍是空组**——骨架留着，展开画
+        //    "还没接上"。文本页那一档还没开工，空组是对现状最诚实的画法。
         use pc_core::command::MenuPage;
+        use pc_core::lang::keys as k;
         let t = CommandTable::build(&BTreeMap::new());
+        for want in [k::MENU_OPERATE, k::MENU_EDIT, k::MENU_SEARCH] {
+            let items = t
+                .menu_groups(MenuPage::FolderCompare)
+                .into_iter()
+                .find(|(g, _)| *g == want)
+                .map(|(_, items)| items.len())
+                .unwrap_or(0);
+            assert!(items > 0, "文件夹页的 {want} 该有占位项了");
+        }
         let empty: Vec<&str> = t
-            .menu_groups(MenuPage::FolderCompare)
+            .menu_groups(MenuPage::TextCompare)
             .into_iter()
             .filter(|(_, items)| items.is_empty())
             .map(|(g, _)| g)
             .collect();
         assert!(
             !empty.is_empty(),
-            "比较页应该有空组（骨架）——如果这里为空，说明有人把空组过滤掉了"
+            "文本页应该有空组（骨架）——如果这里为空，说明有人把空组过滤掉了"
         );
         for (group, _) in t.menu_groups(MenuPage::Home) {
             assert!(
