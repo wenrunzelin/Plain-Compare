@@ -39,6 +39,13 @@ pub(crate) struct PromptWindow {
 }
 
 impl PromptWindow {
+    /// 配置变更（主题 / 密度 / 字体）后由所属域控制器/门面转交新样式。
+    pub(crate) fn set_style(&mut self, style: &crate::ViewStyle) {
+        self.theme = style.theme;
+        self.metrics = style.metrics;
+        self.ui_family = style.ui_family.clone();
+    }
+
     pub(crate) fn new(
         req: PromptRequest,
         pack: LangPack,

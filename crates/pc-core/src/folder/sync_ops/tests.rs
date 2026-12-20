@@ -106,6 +106,32 @@ fn overwrite_makes_then_removes_the_backup() {
 }
 
 #[test]
+fn backup_before_copy_off_overwrites_without_a_backup() {
+    // 配置项 file_ops.backup_before_copy=false 的消费者：覆盖照写，但不再留/删备份。
+    let fs = fs_with_pair();
+    fs.file("/L/a.txt", b"new", 900).file("/R/a.txt", b"old", 100);
+    let cancel = CancelToken::new();
+    let items = vec![RowRef::file("a.txt")];
+    let report = execute_copy_items_with_backup(
+        &fs,
+        "/L",
+        "/R",
+        &items,
+        ConflictMode::ForceOverwrite,
+        "S",
+        &cancel,
+        &mut |_| {},
+        false,
+        false,
+    );
+    assert!(report.ok);
+    assert_eq!(report.backups, 0);
+    assert_eq!(report.counts.overwritten, 1);
+    assert_eq!(fs.body("/R/a.txt").as_deref(), Some(&b"new"[..]));
+    assert!(fs.backups().is_empty());
+}
+
+#[test]
 fn backup_failure_touches_nothing() {
     let fs = fs_with_pair();
     fs.file("/L/a.txt", b"new", 900).file("/R/a.txt", b"old", 100);

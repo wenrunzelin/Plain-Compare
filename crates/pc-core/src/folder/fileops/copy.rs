@@ -63,6 +63,22 @@ pub fn safe_copy_file(
     cancel: &CancelToken,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> (CopyOutcome, Option<String>) {
+    safe_copy_file_with_backup(fs, src, dst, stamp, cancel, on_progress, true)
+}
+
+/// 同 [`safe_copy_file`]，但允许按配置关闭「覆盖前备份目标」。
+///
+/// 关掉备份后覆盖失败/取消无法还原原目标（旧目标已被新内容替换）；这是用户在
+/// 「复制前先备份目标文件」里明确选择的代价，调用方在确认框事实段会写明。
+pub fn safe_copy_file_with_backup(
+    fs: &dyn OpFs,
+    src: &str,
+    dst: &str,
+    stamp: &str,
+    cancel: &CancelToken,
+    on_progress: &mut dyn FnMut(u64, u64),
+    backup_before_copy: bool,
+) -> (CopyOutcome, Option<String>) {
     let src_attr = fs.attr(src);
     if !src_attr.is_file() {
         return (CopyOutcome::SourceMissing, None);
@@ -71,7 +87,7 @@ pub fn safe_copy_file(
     // ---- 第 1 步：目标已存在 → 先备份（改名），失败就中止 ----
     // 这一步没成功，后面一步都不许做 ——「原目标不得丢失」就靠这个次序。
     let had_target = fs.attr(dst).exists;
-    let backup = if had_target {
+    let backup = if had_target && backup_before_copy {
         match make_backup(fs, dst, stamp) {
             Some(b) => Some(b),
             None => return (CopyOutcome::BackupFailed, None),

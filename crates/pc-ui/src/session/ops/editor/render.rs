@@ -123,7 +123,6 @@ impl Render for SessionEditWindow {
         };
         let start_tol = start(Field::Tolerance);
         let start_crc = start(Field::Crc);
-        let start_huge = start(Field::Huge);
         let editing = self.editing;
 
         // ---- 规范页 ----
@@ -403,11 +402,11 @@ impl Render for SessionEditWindow {
 
         // ---- 比较页（文本）----
         //
-        // 五组：编码（四选一）、超大文件阈值（数值 + 说明）、对齐方式（二选一）、
+        // 五组：编码（四选一）、超大文件阈值（只读固定 128）、对齐方式（二选一）、
         // 行内差异粒度（三选一）、三项忽略（三个开关 + 一行说明）。
         //
         // **不编联动**：项目旧栈这五组互相不牵连，谁也不能替谁改值。
-        // 唯一"约束"是阈值的 1..=20，那是硬线，夹在 core（`TextRules::clamp_huge`）。
+        // 阈值本版固定 128 MB、不可修改，夹在 core（`TextRules::clamp_huge`）。
         let text_page = {
             let mut col = div().w_full().flex().flex_col().gap(px(gap));
 
@@ -453,21 +452,8 @@ impl Render for SessionEditWindow {
                     .child(chips),
             );
 
-            // 超大文件阈值：± 与"点数字直接改"，与文件夹页那两个数值格同一套
-            let huge_dec = cx.listener(
-                |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
-                    let v = this.rules.text.huge_file_mb.saturating_sub(1);
-                    this.rules.text.huge_file_mb = pc_core::TextRules::clamp_huge(v);
-                    cx.notify();
-                },
-            );
-            let huge_inc = cx.listener(
-                |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
-                    let v = this.rules.text.huge_file_mb.saturating_add(1);
-                    this.rules.text.huge_file_mb = pc_core::TextRules::clamp_huge(v);
-                    cx.notify();
-                },
-            );
+            // 超大文件阈值：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。
+            // 只读展示数字，不给 ± 与输入格；`TextRules::clamp_huge` 固定回 128。
             col = col.child(
                 div()
                     .flex()
@@ -480,17 +466,15 @@ impl Render for SessionEditWindow {
                         small,
                         label_w,
                     ))
-                    .child(step_button("−", theme, small, huge_dec))
-                    .child(text_cell(
-                        self.rules.text.huge_file_mb.to_string(),
-                        editing == Some(Field::Huge),
-                        &self.buf,
-                        theme,
-                        small,
-                        Some(num_w),
-                        start_huge,
-                    ))
-                    .child(step_button("+", theme, small, huge_inc)),
+                    .child(
+                        div()
+                            .w(px(num_w))
+                            .flex()
+                            .justify_center()
+                            .text_size(px(small))
+                            .text_color(rgb(theme.color(Role::TextPrimary)))
+                            .child(format!("{}", pc_core::text_rules::HUGE_LIMIT_MB)),
+                    ),
             );
             // 上限是常量（`HUGE_LIMIT_MB`），数字从代码来——文案里写死一个 20，
             // 哪天改常量就变成"界面说 20、程序按 30 办"。
@@ -745,6 +729,86 @@ impl Render for SessionEditWindow {
                     small,
                     huge_warn_toggle,
                 ));
+
+            // TAB 显示宽度（1..=16，出厂 4）与差异段间距（0..=10，出厂 2）：只管显示。
+            // 用 ± 步进（步长 1）：都只需微调，点一下最直接。
+            let tab_dec = cx.listener(
+                |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
+                    let v = this.rules.text.tab_width.saturating_sub(1);
+                    this.rules.text.tab_width = pc_core::TextRules::clamp_tab_width(v);
+                    cx.notify();
+                },
+            );
+            let tab_inc = cx.listener(
+                |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
+                    let v = this.rules.text.tab_width.saturating_add(1);
+                    this.rules.text.tab_width = pc_core::TextRules::clamp_tab_width(v);
+                    cx.notify();
+                },
+            );
+            let gap_dec = cx.listener(
+                |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
+                    let v = this.rules.text.diff_gap.saturating_sub(1);
+                    this.rules.text.diff_gap = pc_core::TextRules::clamp_diff_gap(v);
+                    cx.notify();
+                },
+            );
+            let gap_inc = cx.listener(
+                |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
+                    let v = this.rules.text.diff_gap.saturating_add(1);
+                    this.rules.text.diff_gap = pc_core::TextRules::clamp_diff_gap(v);
+                    cx.notify();
+                },
+            );
+            col = col
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(gap / 2.0))
+                        .child(field_label(
+                            self.i18n.t("opt.text.tab_width").to_string(),
+                            theme,
+                            small,
+                            label_w,
+                        ))
+                        .child(step_button("−", theme, small, tab_dec))
+                        .child(
+                            div()
+                                .w(px(num_w))
+                                .flex()
+                                .justify_center()
+                                .text_size(px(small))
+                                .text_color(rgb(theme.color(Role::TextPrimary)))
+                                .child(self.rules.text.tab_width.to_string()),
+                        )
+                        .child(step_button("+", theme, small, tab_inc)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(gap / 2.0))
+                        .child(field_label(
+                            self.i18n.t("opt.text.diff_gap").to_string(),
+                            theme,
+                            small,
+                            label_w,
+                        ))
+                        .child(step_button("−", theme, small, gap_dec))
+                        .child(
+                            div()
+                                .w(px(num_w))
+                                .flex()
+                                .justify_center()
+                                .text_size(px(small))
+                                .text_color(rgb(theme.color(Role::TextPrimary)))
+                                .child(self.rules.text.diff_gap.to_string()),
+                        )
+                        .child(step_button("+", theme, small, gap_inc)),
+                );
             col.into_any()
         };
 

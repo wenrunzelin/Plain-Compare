@@ -354,10 +354,14 @@ impl Shell {
             return;
         }
 
+        let delete_mode = pc_core::align_ops::DeleteMode::from_config(
+            &self.settings().file_ops.delete_mode,
+        );
         let args = DeleteArgs {
             roots: (root.clone(), other),
             root,
             items,
+            mode: delete_mode,
             asks_permanent: false,
         };
         // 预演统一入口：量体量 + 回收站预判都在预演里完成；UI 模式一律后台（dump 同步）。
@@ -613,6 +617,28 @@ impl Shell {
             // 真的走开了：提交（与文件管理器一致——点别处等于确认）。
             cx.defer_in(window, |this, _w, cx| this.commit_rename(cx));
         }
+    }
+
+    /// 配置生效后的样式分发（文件夹壳层侧）：刷新行内改名框。
+    ///
+    /// 会话文档名下的地址栏/查找框/操作对话框由 `CompareDoc::apply_style` 自己管；
+    /// 行内改名框挂在 `Shell` 上（不属于某个会话文档），所以由这里转交。
+    pub(crate) fn restyle_folder_shell(
+        &mut self,
+        style: &crate::ViewStyle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = self.rename_edit().map(|e| e.field.clone()) else {
+            return;
+        };
+        let theme = style.theme;
+        let metrics = style.metrics;
+        let family = style.content_family.clone();
+        let small = theme.font_size(pc_core::FontRole::Small);
+        field.update(cx, |f, cx| {
+            f.set_style(theme, metrics, family, small);
+            cx.notify();
+        });
     }
 
     /// 给表格的"哪一格正在编辑"。

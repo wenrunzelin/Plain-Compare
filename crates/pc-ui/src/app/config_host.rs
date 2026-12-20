@@ -91,9 +91,9 @@ mod tests {
     #[test]
     fn service_write_via_deref_and_sync_live() {
         let mut host = ConfigHost::new(ConfigService::boot(None), None, None);
-        host.set("ui.theme", "dark").unwrap();
-        assert_eq!(host.live.borrow().ui.theme, "light", "未同步前共享单元不动");
+        host.set("ui.theme", "深色").unwrap();
+        assert_eq!(host.live.borrow().ui.theme, "浅色", "未同步前共享单元不动");
         host.sync_live();
-        assert_eq!(host.live.borrow().ui.theme, "dark");
+        assert_eq!(host.live.borrow().ui.theme, "深色");
     }
 }

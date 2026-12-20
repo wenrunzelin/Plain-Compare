@@ -163,6 +163,23 @@ impl TextField {
     }
 
     /// 无壳（原位编辑用）。见 `bare` 字段的注记。
+    /// 换主题 / 度量 / 字体族与字号（配置变更后由持有方转交）。
+    ///
+    /// 输入框是独立实体，渲染每帧读的是自己字段里的那份拷贝，不回头问 `Shell`；
+    /// 主题/密度/字体一改必须显式推过来，否则会停在旧配色（切主题后地址栏不变色实测）。
+    pub fn set_style(
+        &mut self,
+        theme: Theme,
+        metrics: Metrics,
+        family: SharedString,
+        size: f32,
+    ) {
+        self.theme = theme;
+        self.metrics = metrics;
+        self.family = family;
+        self.size = size;
+    }
+
     pub fn bare(mut self, on: bool) -> Self {
         self.bare = on;
         self

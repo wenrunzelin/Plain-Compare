@@ -180,6 +180,14 @@ mod tests {
     fn missing_time_is_blank_not_1970() {
         assert_eq!(format_unix_ns(0), "");
         assert_eq!(format_unix_ns(-1), "");
+        assert_eq!(format_unix_ns_iso(0), "");
+        assert_eq!(format_unix_ns_iso(-1), "");
+    }
+
+    #[test]
+    fn iso8601_is_utc_with_z_suffix() {
+        let s = format_unix_ns_iso(1_700_000_000 * 1_000_000_000);
+        assert_eq!(s, "2023-11-14T22:13:20Z");
     }
 }
 
@@ -228,4 +236,27 @@ pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Unix 纳秒 -> `YYYY-MM-DDTHH:MM:SSZ`（UTC）。日期格式选 ISO 8601 时表格「已修改」列读它。
+///
+/// 固定 UTC（带 `Z`）是为了跨机比较日志/文件时间时没有歧义；本地口径仍走
+/// `format_unix_ns`。两者共用 `civil_from_days`，不另写第二套日历。
+pub fn format_unix_ns_iso(ns: i64) -> String {
+    if ns <= 0 {
+        return String::new();
+    }
+    let secs = ns / 1_000_000_000;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        y,
+        m,
+        d,
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
 }

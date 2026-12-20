@@ -222,7 +222,8 @@ impl EntityInputHandler for TextView {
             _ => (f.row, f.side, vm.cell(f.row, f.side)?.text.clone()),
         };
         let byte = u16_to_byte(&snap, range_utf16.start);
-        let (disp, src_of) = display_row(&snap);
+        let tab_width = vm.tab_width();
+        let (disp, src_of) = display_row(&snap, tab_width);
         let at = byte_to_disp(&snap, &src_of, byte);
         let vp = self.viewport.get();
         let vp_w = if vp.0 > 0.0 { vp.0 } else { 900.0 };

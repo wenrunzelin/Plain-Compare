@@ -27,6 +27,7 @@ use super::{BarDrag, TextCtxAct, TextView};
 pub(super) struct CachedFold {
     pub(super) w: f32,
     pub(super) text: String,
+    pub(super) tab: usize,
     pub(super) segs: Vec<(usize, usize)>,
 }
 
@@ -97,7 +98,7 @@ impl TextView {
             Some(b) => Some(b.col),
             None => caret_focus,
         };
-        let (disp, src_of) = display_row(&text);
+        let (disp, src_of) = display_row(&text, vm.tab_width());
         let segs = if present {
             self.segs_for(row, side, &text, text_w, window)
         } else {
@@ -223,6 +224,8 @@ impl Render for TextView {
         let inspect = self.page.view_with(|vm, a| vm.inspect(a)).flatten();
         let status: Option<StatusBar> = self.page.view().status().cloned();
         let shown = self.page.view().shown();
+        let tab_width = self.page.view().tab_width();
+        let diff_gap = self.page.view().diff_gap();
         let hover = self.hover_row.get();
         // 导航条：差异段按**对齐表行下标**（0..total）定位，不按文件 x% / 块号。
         let nav_roles = self.page.view().nav_roles();
@@ -293,6 +296,7 @@ impl Render for TextView {
         let mut used_h = 0.0f32;
         {
             let vm = self.page.view();
+            let al = self.page.aligner();
             let base = vm.base();
             let nrows = vm.rows().len();
             let start_i = vm.view_top().saturating_sub(base).min(nrows);
@@ -306,6 +310,29 @@ impl Render for TextView {
                 };
                 let pair = &vm.rows()[i];
                 let kind = pair.kind;
+                // 差异段之间的间距（`text.diff_gap`，只管显示）：
+                // 连续非 `Same` 行算一个差异段；某差异行的**上一对齐行是 Same** →
+                // 它是新段的首行，在它上方留 `diff_gap` 行高的空白（整行宽的空白块，
+                // 不占行号、不进对齐表、不参与点击命中）。显示行的第 0 行前不留白。
+                let is_display_first = base == 0 && i == 0;
+                let prev_kind = if row > 0 {
+                    al.and_then(|a| a.row_meta(row - 1)).map(|(k, _)| k)
+                } else {
+                    None
+                };
+                let seg_lead =
+                    diff_gap > 0 && crate::view::gap_before_row(kind, prev_kind, is_display_first);
+                if seg_lead {
+                    let gap_h = diff_gap as f32 * line_h;
+                    used_h += gap_h;
+                    row_els.push(
+                        div()
+                            .flex_none()
+                            .w_full()
+                            .h(px(gap_h))
+                            .into_any_element(),
+                    );
+                }
                 let minor_row = row_is_minor(pair);
                 let focus_row = vm.focus().map(|f| f.row) == Some(row);
                 let active = focus_row || hover == Some(row);
@@ -479,7 +506,7 @@ impl Render for TextView {
             let avail = (vp_w - pad_w * 2.0 - label_w - font * 0.5).max(1.0);
             let text_w = |side: &Option<crate::view::InspectSide>| -> f32 {
                 let Some(s) = side else { return 0.0 };
-                let (disp, _) = display_row(&s.text);
+                let (disp, _) = display_row(&s.text, tab_width);
                 let text: String = disp.iter().collect();
                 if text.is_empty() {
                     0.0
@@ -494,7 +521,7 @@ impl Render for TextView {
             let mut row_for = |label: &'static str, side: Option<crate::view::InspectSide>| -> AnyElement {
                 let (cap, body): (String, AnyElement) = match side {
                     Some(s) => {
-                        let (disp, src_of) = display_row(&s.text);
+                        let (disp, src_of) = display_row(&s.text, tab_width);
                         let disp_text: String = disp.iter().collect();
                         let cap = format!(
                             "{} {}{}",

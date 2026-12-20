@@ -65,7 +65,7 @@ pc-app → pc-ui → pc-platform → pc-core
 外部靠 Rust 可见性**编译期就调不到**（不是靠约定或注释）。门面类型的状态字段私有，只经方法读写；
 `foundation_verify.py` F-17 会跑门面判据。改回 `pub(crate) mod` 或新增穿透路径即红。
 
-**域界收口（2026-12-20，`tools/criteria/domain_boundary_verify.py` DB-01…DB-08）**：
+**域界收口（2026-12-20，`tools/criteria/domain_boundary_verify.py` DB-01…DB-09）**：
 域内共享类型的字段只允许私有或 `pub(in crate::<域>)`——`CompareDoc`/`FolderView`/`FolderChrome`/`FolderTree`/`FolderDiag`/`RenameEdit`/`DriveState` 归
 `folder`，`SessionChrome`/`HomeView` 归 `session`，`TextState`/`TextShellState`/`PendingSaves` 归 `text`；`CompareDoc` 不实现 `DerefMut`，
 `FolderView` 方法与 `FolderChrome`/`FolderTree` 字段不再对域外可见，`Shell` 的 `chrome()/chrome_mut()` 收 `pub(in crate::folder)`。
@@ -163,6 +163,32 @@ pc-app → pc-ui → pc-platform → pc-core
 
 判定由 `tools/check_ui_rules.py` 的 **G-11** 机械保证：三张表任一漏项即报错。
 历史教训是一份 77 项的配置表里，23 项「功能有、界面上没入口」——加一项要改四处，第四处总被忘。
+
+**加配置项前先确认有消费者**（2026-12-20 定）：没有实际读取并改变行为的代码，就不加配置项、不挂选项——
+「加了等于没有」的假开关不如不加。选项窗占用行与配置项必须一一对应：
+`ui.datetime_format` 只作用于文件夹比较表「已修改」列；`file_ops.delete_mode` / `backup_before_copy` / `confirm_overwrite`
+分别由删除事务（`AlignTxn`→`DeleteMode`）、覆盖前备份（`safe_copy_file_with_backup`）、文本保存覆盖确认（`save_text_side`）消费。
+
+**本版固定的值（2026-12-20 定）**：文本比较的「超大文件阈值」与「块大小 / 一次载入」都**固定 128 MB、不可修改**——
+`DEFAULT_HUGE_MB = DEFAULT_CHUNK_MB = 128`；`option_spec` 范围均为 128..=128（CLI/导入传别的值报范围错），
+`TextRules::clamp_huge` 固定回 128，配置/旧记录里的旧值（5、64）在 `clamp` 拉回 128 并留 `ClampRecord`；
+选项页「文本比较」两行与文本会话编辑窗的阈值都是**只读展示**（`Widget::ReadOnly` / 纯数字格，无 ± 与输入格）。
+块大小同时决定地址粒度、扫描网格、驻留预算（128 → 单侧驻留 3 块 384 MB），放开要等下一版。
+「编辑改动占用的内存上限（`text.dirty_budget_mb`）」= 编辑时改过的行必须留在内存里（块被逐出后靠它把改动盖回去），
+占用随改动量涨、与文件大小无关；两侧池化共享，8..=1024 MB 默认 128，撞线提示保存（可继续编辑并在本次后自动保存）。
+
+**TAB 宽度与差异段间距（2026-12-20 实现）**：两项都是**显示层**口径，不改对齐/编辑/文件——
+`text.tab_width`（1..=16 默认 4，旧层 OPT-E-11）与 `text.diff_gap`（0..=10 默认 2，旧层 OPT-E-12/TD-048），
+既在全局 `TextSettings`（选项页「文本比较」两行，步进）也在会话 `TextRules`（会话编辑窗文本比较页两行，步进）；
+`TextPage::set_text_rules` 经 `ViewManager::set_display_rules` 写入视图，不触发对齐重建。
+TAB 宽度：`display_row(line, tab_width)` 展开 TAB（画行 / 列映射 / IME / 高亮）、`wrap_text(..., tab_width)` 软换行、
+`outdent` 反缩进单位，折行缓存键含 tab 宽。差异段间距：`gap_before_row(kind, prev_kind, display_first)` 判定
+段首（差异行且上一对齐行是 Same、非显示首行），渲染循环在该行前插 `diff_gap × line_h` 的整行宽空白块，
+不占行号、不进对齐表、不参与点击命中；0 = 不留。`PAGE_TEXT` 欠项清空（`opt.pending.tab_width` 文案键保留不用）。
+
+**删除键位口径（2026-12-20 定）**：文件夹页删除条目与文本页删除统一为「主键 `Ctrl+D` + 固定附加键 `Delete`」
+（`CommandId::hidden_bindings()` 声明，不可改；二站/`hit_for`/gpui 全收，菜单与右键提示只显示主键 `Ctrl+D`）；
+选项窗「快捷键」页在主键位框后把固定附加键一并显示（`固定 [delete]`，`opt.keys.fixed` 在键位框前，只读、不响应改键）。
 
 **隐藏项必须写明理由。**「用户看不见」有两种：决定不做、忘了做，两者在代码里长得一模一样。
 
@@ -639,7 +665,8 @@ prepaint 时消费。`uniform_list` 自己排、自己画，永远不看这个�
 
 `pc-ui::theme::contrast_ratio(fg, bg)` 是唯一一处算对比度的地方，门槛 **4.5:1**（WCAG AA，
 差异色按正文标准）。三条测试盯着它：差异字色 × 三种行底（表面 / 斑马 / 占位）、
-特别差异字 × 它的两种底、特别差异底与斑马带的区分度（≥1.3，保证"跳得出来"）。
+特别差异字 × 它的两种底、特别差异底与斑马带的区分度（≥1.3，保证"跳得出来"）——
+**遍历全部内置主题**（索引 0..18：浅/深两套基线 + 16 套样本配色），不是只测深浅两套。
 
 判据验过会红：把 `diff_same` 从 `#1F2328` 换回绿色 `#1F883D`，测试立刻报
 `diff_same 压在 zebra_band 上只有 4.25:1`。**"浅色下好看"不等于"暗色下能读"**——
@@ -658,7 +685,91 @@ prepaint 时消费。`uniform_list` 自己排、自己画，永远不看这个�
 于是"加一套皮肤 = 加一份取值表"，业务代码 0 处改动。护栏 G-1 / G-2 拦字面量就是在守这条：
 它们不是为了整洁，是为了让"换一套令牌值、整个产品一致变样"这件事**在结构上成立**。
 
+内置 18 套主题**按索引识别（索引 0 = 浅色基线、1 = 深色基线、2..=17 = 16 套样本配色）**，
+程序内部不用英文代号当键：`Theme::builtin(index)` 取主题，`Theme::builtin_index()` 返回索引。
+16 套样本配色取自 `Hy网址大全 - 配色优化6.html`（顺序固定：暖阳、拿铁、莫兰迪、樱粉、夏荷、
+丁香、科技蓝、湖蓝、青瓷、青竹、青玉、松石、靛青、群青、午夜、黑曜石）。
+**界面显示什么，配置里就写什么**：内置主题的显示名走语言包 `theme.builtin.<索引>`（zh-CN/en-US
+各一份），配置 `ui.theme`、`[themes.<名字>]` 键、`base` 里写的都是这个名字（如 `浅色` / `暖阳`）；
+`Settings::canonicalize_theme_names` 会把其它语言的写法统一成当前界面语言的显示名，切 `ui.language`
+时自动翻译这些名字（自定义主题名不翻译）。配置格式 `format = 3` 起生效；`migrate_2_to_3` 负责把
+旧配置里的英文代号（light/warm/…）按当前语言译成显示名。写回 TOML 时非裸键安全的名字写成引号键
+（`[themes."浅色-1"]`）。`PALETTES` 只存用到的 CSS 变量子集，
+其余角色按统一规则从底色混合派生。差异字色与行内差异底**按各主题色板派生**
+（浅色主题：左独有=head-text、右独有=h1-text、行内底=h1-tint；青玉的 head-text 近白改用
+visited；深色主题保留亮语义色、行内底取该主题 h1-tint 并按对比压暗；状态色与特别差异行底
+仍是固定语义色），且要过全主题对比度测试（含 `inline_hit_keeps_its_text_readable_in_every_theme`）。
+
+**颜色主题编辑（2026-12-20 定）**：选项窗把原「外观」页拆成「字体字号」与「颜色主题」两页；
+「颜色主题」页就是主题颜色编辑器（`app/options_window/theme_page.rs`）：
+
+- 页面标题行（`render.rs` 渲染「颜色主题」）：标题右边紧跟**简短使用说明**（`theme.roles_note`：
+  角色表改的是左栏选中的主题、改色后点「保存主题色」写回、未保存时再点左栏本主题即可恢复）。
+- 左栏（整页不滚动，列表自带滚动条且滚动条只在列表区域内）：顶部「新增主题 / 删除主题」→
+  主题列表（显示顺序：浅色打头 → 暖阳…黑曜石 16 套彩色 → 深色垫底，自定义按名字追加；顺序只是显示，
+  内置身份仍按固定索引）→ 底部固定主题备注「列表中选中的主题就是当前主题」。
+  **选中即改工作副本 `ui.theme`**（点「应用」生效）；**再点一次当前选中主题 = 放弃未保存的
+  改色草稿**（不设「恢复本主题默认」按钮）。
+- 右栏（整页不滚动，角色表自带滚动条且滚动条只在角色表区域内）：首行左「当前主题」标签 +
+  **短文本框**（固定约 12 个小字号宽，与左栏新增/删除同一行）、右「保存主题色」（有未保存改动时
+  按钮左侧显示提示）→ 36 个角色的色表（含全部文字颜色，按容器/文字/交互/差异字色/差异行底/
+  表格/状态/文本比较/导航条分组；**每个角色占一行** = 角色名 + 色块 + HEX 文本框 +
+  **R/G/B 三个数字文本框**，0..=255，点一下进入输入、Enter 提交 / Esc 放弃，不再用只能拖的滑条）→ 底部选项「点击应用时
+  未保存的主题自动保存」（`ui.theme_autosave_on_apply`，默认开）。
+- **当前主题文本框**平时显示选中主题的名字（界面与配置同一个名字）；点击进入编辑（Enter 结束、
+  Esc 还原），改成别的名字后点「保存主题色」= 以当前选中主题显示色为底**新建自定义主题**并切为
+  当前主题（与其它内置主题名重名或非法字符提示并中止）；「新增主题」按钮把文本框填成
+  `<当前主题名>-1`（已占用则 `-2`/`-3`…），是否改名都由「保存主题色」创建。自定义主题名
+  `valid_theme_name`：裁剪后 1..=32 字符，任意语言/空格可，只拒控制字符、`"`、`\`。
+- 存储与解析（`app/theme_roles.rs`）：配置 `[themes.<名字>]` 表（不进 `flatten`，同 `keymap`
+  是表结构；`to_toml` 整段重写）。内置主题条目只存改过的角色（键 = 当前语言显示名，`base` 为空）；
+  自定义主题新增时**携带**当前选中主题的显示色（`base` 记基底、`colors` 存全部 36 色）。
+  解析优先级 **用户覆盖 > 主题包 > 内置默认**；环/过深退回默认内置主题（索引 0）。
+  只允许删除自定义主题，删当前主题回退默认内置主题。
+- **身份规则（2026-12-20 定）**：内置主题身份 = 编译期序数（0..17，只查静态语言表与色板），
+  自定义主题身份 = 显示名；配置里不落列表下标/位置，主题列表顺序只是显示顺序，
+  选中/删除/保存一律按名字。增删自定义主题只动 `themes` 表与 `ui.theme` 名字，不挤偏内置序数，
+  也不让剩余自定义主题串位；删掉一个主题后，以它为 `base` 的自定义主题因存了全部 36 色，
+  颜色不变（`clamp` 下次加载时把失效 `base` 改成默认主题名）。锁不变量测试：
+  `adding_and_deleting_custom_themes_keeps_builtin_identity`。
+
+**选项页行分隔线（2026-12-20 定）**：左右分散对齐的设置行（左标签、右控件）在密集页面里
+没有横线容易看串行（右侧的值被当成下一项的），所以：通用选项页每一项（说明文字跟行算一组）
+底部一条 `Role::Divider` 1px 细线（`render.rs` 行循环，键位表除外）；快捷键表逐行同款细线
+（`key_table`）；颜色主题页角色表每个角色行底部同款细线（`theme_page.rs`）。
+
+**主题变更必须经域控制器/门面转交所有自带样式拷贝的实体**：壳层页面每帧读 `Shell.theme` /
+`metrics`，改完 `adopt_config` 自然刷新；但 `TextView`、`TextField`、会话编辑窗、复制/对齐/精确比较/
+提示对话框建时把 `Theme` / `Metrics` / 字体拷进了自己的字段，必须由**视图归属的域**接收 `ViewStyle`
+快照后逐个 `set_style` + `cx.notify()`：
+
+- `app::adopt_config` 只生成一份 `ViewStyle`（`Theme` + `Metrics` + 界面/内容字体与字号），交给各域入口；
+- `SessionController::apply_style` 协调会话内视图：文档走 `CompareDoc::apply_style`（地址栏两格、查找框、
+  文件夹三个操作窗），文本视图走 `TextView::set_style`（含文本页行号地址框）；
+- 文件夹薄入口 `Shell::restyle_folder_shell` 管行内改名框；会话薄入口 `Shell::restyle_session_editor`
+  管会话编辑窗及其输入框；应用侧管提示窗与选项窗多行框（选项窗还按 `seen_effective` 自愈）。
+
+**`app` / `Shell` 不得再遍历 `session.docs()` 逐个拿 `text_view` / `text_inputs` / `op_handle_*` 去推样式**
+（`domain_boundary_verify` DB-09 锁死）。**新增缓存样式的实体时同时登记到所属域的分发入口**，
+否则切主题后会出现"主窗变了、子实体还是旧配色"（实测：地址栏输入框停在旧主题色）。
+
 ## 配置边界
+
+**域归属**：本产品配置的 schema/默认值/校验/版本迁移/写盘时机归**应用域**
+（`pc-core::app::{config,config_service,option_spec}`、`pc-ui::app::config_host` / `shell_cmd`）；
+基座域只提供通用机制（`pc-platform::foundation::config_io` 读写与损坏留档、`fs_write` 原子写、
+`theme` 角色表），不持有本软件的配置项，也不决定何时写盘。配置文件路径（`config.toml`）
+是产品目录策略，归应用域 `pc-platform::app::paths`。
+
+配置格式 `format = 3`（2026-12-20）：主题名从英文代号改为界面显示名（见主题章节）；
+`migrate_2_to_3` 负责旧配置翻译，`Settings::clamp` 负责别名统一与非法主题名回落默认主题。
+
+`Settings.themes`（`[themes.<名字>]` 表）是表结构配置（同 `keymap`）：不进出 `flatten()`、
+不占单值选项，由颜色主题页的纯函数写入口（`pc-ui::app::theme_roles` 的
+`save_theme_colors_into` / `create_custom_into` / `delete_custom_into`，经
+`ConfigService::edit_themes` 只交出主题表与当前主题名）
+改；`option_spec::differs/diff` 必须把它算作配置变化，`to_toml` 整段重写该表，
+`Settings::clamp` 校验名字/角色键/色值（`#rrggbb`）并留痕。
 
 配置模块（`pc-core::config_service`）**管「值」，不管「用途」与「呈现」**：
 

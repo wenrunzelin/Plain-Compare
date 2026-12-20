@@ -107,8 +107,20 @@ pub(crate) fn panel(
     }
 
     // 滚动条：自绘（gpui 不画），与编辑窗共用 `crate::scroll` 那一份实现。
-    // 内容高是确定的（行数 × 定高），直接算，不去反推 `bounds()`。
-    let content_h = rows(shell).len() as f32 * metrics.row_height.value();
+    // 行高现在是**最小高**：长标题在窄树里会换行、行跟着变高（宽松密度下
+    // 两行小字放不进原定高）。所以内容总高不能再按 `行数 × 定高` 算——那会
+    // 低估、滑块偏大。先量实际布局（`measured_content_h`），首帧没量到再退回
+    // 估算值，跟主页「最近会话」与选项窗滚动条同一做法。
+    let row_count = rows(shell).len();
+    let measured = crate::scroll::measured_content_h(
+        &shell.session_chrome.tree.scroll,
+        row_count,
+    );
+    let content_h = if measured > 0.0 {
+        measured
+    } else {
+        row_count as f32 * metrics.row_height.value()
+    };
     crate::scroll::repaint_once(&shell.session_chrome.tree.geom_settled, cx);
     let bar = crate::scroll::v_scroll_bar(
         &shell.session_chrome.tree.scroll,
@@ -286,7 +298,10 @@ fn row_view(
 
     let mut item = div()
         .w_full()
-        .h(px(row_height))
+        // 最小行高是"树的样子"，但不能写死 `h`：标题在窄树里换行成两行时，
+        // 固定高 + overflow_hidden 会把第二行裁掉半截（截图实测，宽松密度下最明显）。
+        // 用 `min_h` 让行随文字自然长高，单行时仍与定高一致。
+        .min_h(px(row_height))
         // **不许被压缩**：行的定高是"树的样子"，而 flex 子项默认 shrink=1——
         // 行数一多，它们会挤进可视区（每行矮一点），于是永远"没有溢出"，
         // 滚动条也就永远不会出现（实测 `max_offset = 0`，滚轮毫无反应）。
@@ -301,7 +316,15 @@ fn row_view(
         .text_color(rgb(theme.color(color)))
         .overflow_hidden()
         .child(opener)
-        .child(div().flex_1().overflow_hidden().child(row.label));
+        .child(
+            div()
+                .flex_1()
+                // `min_w(0)`：不加的话 flex 子项按 min-content 撑宽，长英文名
+                // 会顶出行而不是在行内换行。
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .child(row.label),
+        );
     if selected {
         item = item.bg(rgb(theme.color(Role::Selection)));
     }

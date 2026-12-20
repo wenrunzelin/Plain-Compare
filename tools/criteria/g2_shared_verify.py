@@ -14,7 +14,7 @@
 3. **共用件一致**（同一份空 `PC_DATA_DIR`、默认配置下）：
    - 主题：名字 / 角色色表 / 字体表完全一致；
    - 语言：tag 与词条数一致；
-   - 配置：顶层 `config`（`flatten()` 的 42 项）完全一致，且 `format` 为当前版本；
+   - 配置：顶层 `config`（`flatten()` 的全部配置项）完全一致，且 `format` 为当前版本；
    - 命令表：`view.commands`（id/name_key/binding/scope）一致；
    - 键位探针：`keymap` 的 command/binding/parsed/hits 一致（两页都全部解析成功）；
    - 菜单结构：各自 7 组、组内非空；菜单按页不同（`menu_page` 不同：`text_compare` vs `folder_compare`）；
@@ -30,6 +30,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -157,7 +158,11 @@ def main():
     check("shared.config_equal", t.get("config") == f.get("config"),
           "keys=%d/%d" % (len(t.get("config") or {}), len(f.get("config") or {})))
     fmt = (t.get("config") or {}).get("format")
-    check("shared.config_format_current", fmt == "2", "format=%s" % fmt)
+    # 当前配置版本从 core 源码读（SUPPORTED_FORMAT），升版不用回来改脚本。
+    with open(os.path.join(REPO, "crates", "pc-core", "src", "app", "config.rs"), encoding="utf-8") as cfg_fh:
+        m = re.search(r"pub const SUPPORTED_FORMAT: u32 = (\d+);", cfg_fh.read())
+    want_fmt = m.group(1) if m else "3"
+    check("shared.config_format_current", fmt == want_fmt, "format=%s want=%s" % (fmt, want_fmt))
 
     tc = vt.get("commands") or []
     fc = vf.get("commands") or []

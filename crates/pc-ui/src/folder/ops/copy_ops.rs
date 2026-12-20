@@ -142,6 +142,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.pending_async_leave();
+        let backup_before_copy = self.settings().file_ops.backup_before_copy;
         // P-04：预演在后台跑，回来时可能另两个框之一已经开了（模态互斥要在**开窗前**再查一次；
         // 入口那次查的是"预演开始时"）。忙则不开窗，ticket 在此返回时释放写槽。
         if self.other_op_dialog_alive(cx, crate::app::shell_prompt::OpDialog::Copy) {
@@ -222,8 +223,8 @@ impl Shell {
                 cx.new(|cx| {
                     CopyDialogWindow::new(
                         src_root, dst_root, items, mode, src, plan,
-                        hide_results, pack, theme, metrics, ui_family, focus, shell,
-                        owner_session, ticket, cx,
+                        hide_results, backup_before_copy, pack, theme, metrics, ui_family,
+                        focus, shell, owner_session, ticket, cx,
                     )
                 })
             },
@@ -508,7 +509,12 @@ pub(crate) fn summary(report: &CopyReport, i18n: &I18n) -> String {
 ///
 /// 与提示框的标题正文分开放：**正文是键名、句子在语言包里**，数字进附注。
 /// 与清单分开是为了布局——事实块固定不动，清单要能滚（见 [`planned_lines`]）。
-pub(crate) fn plan_facts(report: &CopyReport, mode: ConflictMode, i18n: &I18n) -> String {
+pub(crate) fn plan_facts(
+    report: &CopyReport,
+    mode: ConflictMode,
+    backup_before_copy: bool,
+    i18n: &I18n,
+) -> String {
     let c = report.counts;
     let mut lines = vec![
         tf!(i18n, keys::FACTS_NEW_FILES, c.new),
@@ -538,12 +544,16 @@ pub(crate) fn plan_facts(report: &CopyReport, mode: ConflictMode, i18n: &I18n) -
     }
 
     lines.push(tf!(i18n, keys::FACTS_MODE, i18n.t(mode.word_key())));
-    lines.push(i18n.t(if mode == ConflictMode::FillMissing {
-        keys::FACTS_NO_BACKUP
-    } else {
-        keys::FACTS_BACKUP
-    })
-    .to_string());
+    lines.push(
+        i18n.t(if mode == ConflictMode::FillMissing {
+            keys::FACTS_NO_BACKUP
+        } else if !backup_before_copy {
+            keys::FACTS_BACKUP_OFF
+        } else {
+            keys::FACTS_BACKUP
+        })
+        .to_string(),
+    );
     lines.join("\n")
 }
 

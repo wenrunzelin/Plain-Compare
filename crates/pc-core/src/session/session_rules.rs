@@ -250,6 +250,7 @@ mod tests {
         // 否则那张页就是死设置（用户改了、新会话还是出厂值）。
         let mut s = crate::Settings::default();
         s.text.encoding = "ansi".to_string();
+        // 阈值本版固定 128，不随配置走（旧值会被 clamp_huge 拉回 128）。
         s.text.huge_file_mb = 7;
         s.text.align = "strict".to_string();
         s.text.inline = "char".to_string();
@@ -257,7 +258,11 @@ mod tests {
 
         let r = crate::SessionRules::from_settings(&s);
         assert_eq!(r.text.encoding, crate::Encoding::Ansi);
-        assert_eq!(r.text.huge_file_mb, 7);
+        assert_eq!(
+            r.text.huge_file_mb,
+            crate::text_rules::HUGE_LIMIT_MB,
+            "本版固定 128，配置里的旧值不生效"
+        );
         assert_eq!(r.text.align, crate::TextAlign::Strict);
         assert_eq!(r.text.inline, crate::Inline::Char);
         assert!(r.text.ignore_case);

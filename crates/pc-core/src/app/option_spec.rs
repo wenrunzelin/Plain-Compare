@@ -14,9 +14,10 @@
 //!
 //! ## 为什么 `Choice` 存的是裸值
 //!
-//! `Choice(&["light", "dark"])` 只回答"哪些值是合法的"，不回答"light 显示成什么"。
-//! 后者是翻译（语言键）与呈现（下拉框）的事，都在界面层。
-//! 这样同一个值换语言、换控件形态都不用动配置模块。
+//! `Choice(&["compact", "normal", "comfortable"])` 只回答"哪些值是合法的"，不回答
+//! "compact 显示成什么"——后者是翻译（语言键）与呈现（下拉框）的事，都在界面层。
+//! 主题是唯一例外（`ValueKind::Theme`）：它的"合法值"就是当前的显示名本身
+//! （内置主题的语言包名字 / 自定义主题的名字），所以没有静态取值表。
 
 use crate::config::Settings;
 use crate::error::Level;
@@ -34,6 +35,8 @@ pub enum ValueKind {
     Bool,
     /// 枚举：**合法取值**列表（不含显示名）。
     Choice(&'static [&'static str]),
+    /// 主题名：合法值 = 当前语言的内置主题显示名或已登记的自定义主题名（动态，无静态表）。
+    Theme,
     /// 不参与编辑：结构复杂（表），或由程序维护（版本号）。
     ///
     /// 不是"忘了做"——每一项都要在字段描述里写明理由。
@@ -55,8 +58,115 @@ pub const OWNER_FOLDER: &str = "folder";
 pub const OWNER_TEXT: &str = "text";
 pub const OWNER_SESSION: &str = "session";
 
-/// 主题的可选值。显示名在界面层。
-pub const THEME_VALUES: &[&str] = &["light", "dark"];
+/// 内置主题数量：0..=1 是浅/深基线，2..=17 是 16 套样本配色。
+///
+/// 内置主题**只用索引做身份**（不再用英文代号 light / warm / ... 当键）；
+/// 显示名走语言包 `theme.builtin.<索引>`，配置里写的也是这个显示名。
+pub const BUILTIN_THEME_COUNT: usize = 18;
+
+/// 内置主题显示名的语言键（`theme.builtin.<索引>`）。
+pub fn builtin_theme_key(index: usize) -> String {
+    format!("theme.builtin.{index}")
+}
+
+/// 每个内置语言的「索引 → 显示名」表（只解析一次，之后全走缓存）。
+fn builtin_name_table() -> &'static [(String, Vec<String>)] {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<Vec<(String, Vec<String>)>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        crate::lang::BUILTIN_TAGS
+            .iter()
+            .map(|tag| {
+                let (pack, _) = crate::lang::load(tag, None);
+                let names = (0..BUILTIN_THEME_COUNT)
+                    .map(|i| pack.t(&builtin_theme_key(i)).to_string())
+                    .collect::<Vec<_>>();
+                (tag.to_string(), names)
+            })
+            .collect()
+    })
+}
+
+fn names_for_lang(language: &str) -> &'static [String] {
+    let table = builtin_name_table();
+    table
+        .iter()
+        .find(|(tag, _)| tag == language)
+        .map(|(_, names)| names.as_slice())
+        .unwrap_or(table[0].1.as_slice())
+}
+
+/// 当前语言下某内置主题的显示名。
+pub fn builtin_theme_name(index: usize, language: &str) -> String {
+    names_for_lang(language)
+        .get(index)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// 当前语言下全部内置主题显示名（下标即内置索引）。
+pub fn builtin_theme_names(language: &str) -> Vec<String> {
+    names_for_lang(language).to_vec()
+}
+
+/// 名字 → 内置主题索引：先认当前语言的显示名，再认其它内置语言的显示名。
+///
+/// 认别名是为了"用户用记事本把另一种语言的名字抄进来 / 切了界面语言"仍能解析；
+/// 认出后由 `Settings::canonicalize_theme_names` 统一成当前语言写法。
+pub fn builtin_theme_index_of(name: &str, language: &str) -> Option<usize> {
+    if name.is_empty() {
+        return None;
+    }
+    if let Some(i) = names_for_lang(language).iter().position(|n| n == name) {
+        return Some(i);
+    }
+    for (_, names) in builtin_name_table() {
+        if let Some(i) = names.iter().position(|n| n == name) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Theme name (built-in display name or user-defined): 1..=32 characters, trimmed,
+/// any script / spaces allowed (what the UI shows is what the config stores).
+///
+/// Only control characters, double quotes and backslashes are rejected; names that
+/// are not TOML bare-key safe are written as quoted keys by `append_themes`
+/// (`[themes."浅色-1"]`), which `toml::from_str` reads back transparently.
+pub fn valid_theme_name(name: &str) -> bool {
+    let count = name.chars().count();
+    count > 0
+        && count <= 32
+        && name.trim() == name
+        && !name
+            .chars()
+            .any(|c| c.is_control() || c == '"' || c == '\\')
+}
+
+/// 色值规范化：接受 `#rgb` / `rgb` / `#rrggbb` / `rrggbb`，统一成小写 `#rrggbb`。
+/// 不合法返回 `None`（调用方提示"值不合法并保持原值"）。
+pub fn normalize_hex_color(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    let h = t.strip_prefix('#').unwrap_or(t);
+    if h.is_empty() || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match h.len() {
+        3 => {
+            let mut out = String::with_capacity(7);
+            out.push('#');
+            for c in h.chars() {
+                let c = c.to_ascii_lowercase();
+                out.push(c);
+                out.push(c);
+            }
+            Some(out)
+        }
+        6 => Some(format!("#{}", h.to_ascii_lowercase())),
+        _ => None,
+    }
+}
 /// 「最近会话」的取法：按条数 / 按日期（二选一）。
 pub const RECENT_MODE_VALUES: &[&str] = &["count", "days"];
 
@@ -72,6 +182,10 @@ pub const TEXT_ENCODING_VALUES: &[&str] = &["auto", "utf8", "utf16", "ansi"];
 pub const TEXT_ALIGN_VALUES: &[&str] = &["diff", "strict"];
 /// 行内差异粒度的可选值。
 pub const TEXT_INLINE_VALUES: &[&str] = &["token", "char", "off"];
+/// 日期时间格式的可选值。
+pub const DATETIME_FORMAT_VALUES: &[&str] = &["system", "iso8601", "relative"];
+/// 删除方式的可选值。
+pub const DELETE_MODE_VALUES: &[&str] = &["recycle", "recycle_else_permanent", "permanent"];
 
 /// 定时重新比较的可选间隔（秒）。0 = 关闭。
 ///
@@ -87,7 +201,13 @@ pub const SPECS: &[OptionSpec] = &[
     // ---- 外观 ----
     OptionSpec {
         key: "ui.theme",
-        kind: ValueKind::Choice(THEME_VALUES),
+        kind: ValueKind::Theme,
+        owner: OWNER_SHELL,
+    },
+    // 颜色主题页：点「应用」时，未点「保存主题色」的主题色改动也一并保存。
+    OptionSpec {
+        key: "ui.theme_autosave_on_apply",
+        kind: ValueKind::Bool,
         owner: OWNER_SHELL,
     },
     OptionSpec {
@@ -138,6 +258,28 @@ pub const SPECS: &[OptionSpec] = &[
     // 任务顺利完成时不弹结果窗（失败/取消等异常照弹）。
     OptionSpec {
         key: "ui.hide_result_dialogs",
+        kind: ValueKind::Bool,
+        owner: OWNER_SHELL,
+    },
+    // 主表「已修改」列的时间格式。
+    OptionSpec {
+        key: "ui.datetime_format",
+        kind: ValueKind::Choice(DATETIME_FORMAT_VALUES),
+        owner: OWNER_SHELL,
+    },
+    // 文件操作：删除方式 / 复制前备份 / 覆盖确认（三项都有真实消费者）。
+    OptionSpec {
+        key: "file_ops.delete_mode",
+        kind: ValueKind::Choice(DELETE_MODE_VALUES),
+        owner: OWNER_FOLDER,
+    },
+    OptionSpec {
+        key: "file_ops.backup_before_copy",
+        kind: ValueKind::Bool,
+        owner: OWNER_FOLDER,
+    },
+    OptionSpec {
+        key: "file_ops.confirm_overwrite",
         kind: ValueKind::Bool,
         owner: OWNER_SHELL,
     },
@@ -196,15 +338,18 @@ pub const SPECS: &[OptionSpec] = &[
         kind: ValueKind::Choice(TEXT_ENCODING_VALUES),
         owner: OWNER_TEXT,
     },
+    // 超大文件阈值与块大小：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。
+    // 范围写成 128..=128：界面只读展示，CLI/导入传其它值直接报范围错，配置里的旧值
+    // 由 `clamp` 拉回 128 并留痕；下一版放开时改这里与 `TextRules::clamp_huge`。
     OptionSpec {
         key: "text.huge_file_mb",
         kind: ValueKind::Int {
-            min: 1,
+            min: crate::text_rules::DEFAULT_HUGE_MB as i64,
             max: crate::text_rules::HUGE_LIMIT_MB as i64,
         },
         owner: OWNER_TEXT,
     },
-    // 每块读写的 MB 数：**唯一出处**，默认 5。
+    // 每块读写的 MB 数：**唯一出处**，本版固定 128（范围 128..=128，界面只读）。
     //
     // 界面把它渲染成只读（`Widget::ReadOnly`）：它同时决定地址粒度（`X%-Y-Z` 的 Y）、
     // 扫描网格、驻留预算，改了说不清后果。但**规格上是可写的**——配置文件与命令行
@@ -235,7 +380,8 @@ pub const SPECS: &[OptionSpec] = &[
     OptionSpec {
         key: "text.chunk_mb",
         kind: ValueKind::Int {
-            min: crate::text_rules::CHUNK_MIN_MB as i64,
+            // 本版固定 128（128..=128），见上方 huge_file_mb 的说明。
+            min: crate::text_rules::DEFAULT_CHUNK_MB as i64,
             max: crate::text_rules::CHUNK_MAX_MB as i64,
         },
         owner: OWNER_TEXT,
@@ -277,6 +423,24 @@ pub const SPECS: &[OptionSpec] = &[
     OptionSpec {
         key: "text.wrap_cols",
         kind: ValueKind::Int { min: 0, max: 400 },
+        owner: OWNER_TEXT,
+    },
+    // TAB 显示宽度（旧层 OPT-E-11，1..=16，默认 4）：只管显示——展开列数、软换行、反缩进单位。
+    OptionSpec {
+        key: "text.tab_width",
+        kind: ValueKind::Int {
+            min: crate::text_rules::TAB_WIDTH_MIN as i64,
+            max: crate::text_rules::TAB_WIDTH_MAX as i64,
+        },
+        owner: OWNER_TEXT,
+    },
+    // 差异段之间的间距行数（旧层 OPT-E-12，0..=10，默认 2）：段首上方留白，只管显示。
+    OptionSpec {
+        key: "text.diff_gap",
+        kind: ValueKind::Int {
+            min: 0,
+            max: crate::text_rules::DIFF_GAP_MAX as i64,
+        },
         owner: OWNER_TEXT,
     },
     // 配对相似度门槛（0..=1000 的 Dice 分）。低于它的两行不配成"改过"，
@@ -429,8 +593,8 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
                     settings.text.huge_file_mb =
                         crate::text_rules::TextRules::clamp_huge(n as u32)
                 }
-                // 块大小：规格里 min = max = 5，走到这里只可能是 5（别的值上面已经被
-                // 范围校验挡掉）。仍然写一句，免得"能校验却写不进"。
+                // 块大小：范围 1..=128 已在上面校验；这里写进设置，clamp 时再把
+                // whole_load_mb（已退役）拉回与它一致。
                 "text.chunk_mb" => settings.text.chunk_mb = n as u32,
                 "text.dirty_budget_mb" => {
                     settings.text.dirty_budget_mb =
@@ -439,11 +603,34 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
                 // 软换行每行最多几列。0 = 自动（跟随窗口）；正数只是**上限**，
                 // 窗口放不下时界面会降到能放下的列数（主视图没有横滚，必须保底）。
                 "text.wrap_cols" => settings.text.wrap_cols = n as u32,
+                "text.tab_width" => {
+                    settings.text.tab_width = crate::text_rules::TextRules::clamp_tab_width(n as u32)
+                }
+                "text.diff_gap" => {
+                    settings.text.diff_gap = crate::text_rules::TextRules::clamp_diff_gap(n as u32)
+                }
                 "text.pair_min" => settings.text.pair_min = n as u32,
                 "log.keep_days" => settings.log.keep_days = n as u32,
                 "log.session_keep_days" => settings.log.session_keep_days = n as u32,
                 "log.session_keep_count" => settings.log.session_keep_count = n as u32,
                 _ => return Err(format!("no setter: {key}")),
+            }
+        }
+        ValueKind::Theme => {
+            // 主题名 = 界面显示的名字：认当前语言（或其它内置语言）的内置名，
+            // 或主题表里登记过的自定义主题名；内置别名统一成当前语言写法。
+            let language = settings.ui.language.clone();
+            if let Some(idx) = builtin_theme_index_of(v, &language) {
+                settings.ui.theme = builtin_theme_name(idx, &language);
+            } else if settings
+                .themes
+                .get(v)
+                .map(|e| !e.base.is_empty())
+                .unwrap_or(false)
+            {
+                settings.ui.theme = v.to_string();
+            } else {
+                return Err(format!("not a theme name: {v}"));
             }
         }
         ValueKind::Bool => {
@@ -454,7 +641,10 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
             };
             match key {
                 "ui.font_unified" => settings.ui.font_unified = b,
+                "ui.theme_autosave_on_apply" => settings.ui.theme_autosave_on_apply = b,
                 "ui.hide_result_dialogs" => settings.ui.hide_result_dialogs = b,
+                "file_ops.backup_before_copy" => settings.file_ops.backup_before_copy = b,
+                "file_ops.confirm_overwrite" => settings.file_ops.confirm_overwrite = b,
                 "diff.case_sensitive_sort" => settings.diff.case_sensitive_sort = b,
                 "diff.verify_cache" => settings.diff.verify_cache = b,
                 "diff.exclude_system_files" => settings.diff.exclude_system_files = b,
@@ -468,25 +658,28 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
             }
         }
         ValueKind::Choice(values) => {
-            // 大小写不敏感：手打 `Light` 不该被拒；落盘一律用表里的写法。
-            let hit = values
-                .iter()
-                .find(|c| c.eq_ignore_ascii_case(v))
-                .ok_or_else(|| format!("not one of: {values:?}"))?;
+            // 大小写不敏感：手打 `Normal` 不该被拒；落盘一律用表里的写法。
+            let hit: String = match values.iter().find(|c| c.eq_ignore_ascii_case(v)) {
+                Some(c) => c.to_string(),
+                None => return Err(format!("not one of: {values:?}")),
+            };
             match key {
-                "ui.theme" => settings.ui.theme = hit.to_string(),
-                "ui.language" => settings.ui.language = hit.to_string(),
-                "ui.density" => settings.ui.density = hit.to_string(),
-                "ui.recent_mode" => settings.ui.recent_mode = hit.to_string(),
-                "diff.level" => {
-                    settings.diff.level = hit.parse::<u8>().map_err(|e| e.to_string())?
+                "ui.language" => {
+                    settings.ui.language = hit;
+                    // 内置主题显示名跟着语言走：把已存的主题名/主题表键/base 译成新语言写法。
+                    let _ = settings.canonicalize_theme_names();
                 }
+                "ui.density" => settings.ui.density = hit,
+                "ui.recent_mode" => settings.ui.recent_mode = hit,
+                "ui.datetime_format" => settings.ui.datetime_format = hit,
+                "file_ops.delete_mode" => settings.file_ops.delete_mode = hit,
+                "diff.level" => settings.diff.level = hit.parse::<u8>().map_err(|e| e.to_string())?,
                 "diff.auto_refresh_sec" => {
                     settings.diff.auto_refresh_sec = hit.parse::<u32>().map_err(|e| e.to_string())?
                 }
-                "text.encoding" => settings.text.encoding = hit.to_string(),
-                "text.align" => settings.text.align = hit.to_string(),
-                "text.inline" => settings.text.inline = hit.to_string(),
+                "text.encoding" => settings.text.encoding = hit,
+                "text.align" => settings.text.align = hit,
+                "text.inline" => settings.text.inline = hit,
                 _ => return Err(format!("no setter: {key}")),
             }
         }
@@ -508,7 +701,7 @@ fn render_value(kind: ValueKind, v: &str) -> String {
         // 枚举里存数字的那几个（`diff.level`）必须写成裸数字，
         // 写成 `"2"` 会让下一轮解析报 `invalid type: string, expected u8`。
         ValueKind::Choice(_) if v.chars().all(|c| c.is_ascii_digit()) => v.to_string(),
-        ValueKind::Choice(_) => format!("\"{v}\""),
+        ValueKind::Choice(_) | ValueKind::Theme => format!("\"{v}\""),
         // 字号写 `18.0` 而不是 `18`：读的人一眼知道它是小数。
         ValueKind::Number { .. } => format!("{:.1}", v.parse::<f64>().unwrap_or(0.0)),
         ValueKind::Int { .. } | ValueKind::Bool => v.to_string(),
@@ -534,14 +727,25 @@ pub fn to_toml(settings: &Settings, template: &str) -> String {
     let values = settings.flatten();
     let mut out = String::with_capacity(template.len() + 256);
     let mut section = String::new();
+    // 旧文件里的 `[themes...]` 段整段略过：主题表每次按当前值整段重新输出
+    // （否则删掉的主题/还原的覆盖会残留在文件里，下次启动又回来）。
+    let mut skipping_themes = false;
 
     for line in template.lines() {
         let trimmed = line.trim();
 
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
             section = trimmed[1..trimmed.len() - 1].to_string();
+            if section == "themes" || section.starts_with("themes.") {
+                skipping_themes = true;
+                continue;
+            }
+            skipping_themes = false;
             out.push_str(line);
             out.push('\n');
+            continue;
+        }
+        if skipping_themes {
             continue;
         }
 
@@ -578,7 +782,60 @@ pub fn to_toml(settings: &Settings, template: &str) -> String {
 
     append_missing(&mut out, settings, &values);
     ensure_format_line(&mut out, settings.format);
+    append_themes(&mut out, settings);
     out
+}
+
+/// 把主题名写成 TOML 段键：纯 ASCII 字母数字/`-`/`_` 用裸键，其余加引号转义。
+///
+/// 自定义主题名现在可以是界面显示名派生的中文名（`浅色-1`），裸键放不进 TOML，
+/// 必须写成 `[themes."浅色-1"]`；`toml::from_str` 两种都认。
+fn toml_key(name: &str) -> String {
+    let bare = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if bare {
+        return name.to_string();
+    }
+    let mut out = String::with_capacity(name.len() + 2);
+    out.push('"');
+    for c in name.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// 把主题表整段追加到配置文件末尾（`[themes.<名字>]` + `[themes.<名字>.colors]`）。
+///
+/// 表结构不走 `flatten()` 的单值键替换，所以单独序列化；色值在
+/// `Settings::clamp` 里已规整成 `#rrggbb`，名字经 `toml_key` 决定裸键或引号键。
+fn append_themes(out: &mut String, settings: &Settings) {
+    if settings.themes.is_empty() {
+        return;
+    }
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    for (name, entry) in &settings.themes {
+        let key = toml_key(name);
+        out.push('\n');
+        out.push_str(&format!("[themes.{key}]\n"));
+        if !entry.base.is_empty() {
+            out.push_str(&format!("base = \"{}\"\n", entry.base));
+        }
+        if !entry.colors.is_empty() {
+            out.push_str(&format!("\n[themes.{key}.colors]\n"));
+            for (role, hex) in &entry.colors {
+                out.push_str(&format!("{role} = \"{hex}\"\n"));
+            }
+        }
+    }
 }
 
 /// 配置版本号键名（历史名 `format`，已进旧配置文件与 dump，不改名）。
@@ -738,13 +995,15 @@ pub struct SettingChange {
 }
 
 pub fn differs(a: &Settings, b: &Settings) -> bool {
-    a.flatten() != b.flatten()
+    // 主题表不在 flatten 里，但改了它就是改了配置（保存主题色/增删主题都要算）。
+    a.flatten() != b.flatten() || a.themes != b.themes
 }
 
 pub fn diff(before: &Settings, after: &Settings) -> Vec<SettingChange> {
     let a = before.flatten();
     let b = after.flatten();
-    a.iter()
+    let mut out: Vec<SettingChange> = a
+        .iter()
         .filter_map(|(k, from)| {
             let to = b.iter().find(|(k2, _)| k2 == k).map(|(_, v)| v)?;
             if from == to {
@@ -756,7 +1015,15 @@ pub fn diff(before: &Settings, after: &Settings) -> Vec<SettingChange> {
                 to: to.clone(),
             })
         })
-        .collect()
+        .collect();
+    if before.themes != after.themes {
+        out.push(SettingChange {
+            key: "themes",
+            from: format!("{} theme(s)", before.themes.len()),
+            to: format!("{} theme(s)", after.themes.len()),
+        });
+    }
+    out
 }
 
 /// 改配置属于"用户做了什么"，用 Info 记录。
@@ -822,8 +1089,9 @@ mod tests {
     #[test]
     fn apply_accepts_and_normalizes() {
         let mut s = Settings::default();
+        // 其它语言的写法也认（英文包里的 Dark），统一成当前语言显示名
         apply(&mut s, "ui.theme", "Dark").unwrap();
-        assert_eq!(s.ui.theme, "dark", "大小写应归一化");
+        assert_eq!(s.ui.theme, "深色", "别名统一成当前语言显示名");
         apply(&mut s, "ui.font_ui_size", "24").unwrap();
         assert_eq!(s.ui.font_ui_size, 24.0);
         apply(&mut s, "ui.font_unified", "1").unwrap();
@@ -835,13 +1103,13 @@ mod tests {
     #[test]
     fn toml_round_trip_keeps_comments_and_values() {
         let mut s = Settings::default();
-        apply(&mut s, "ui.theme", "dark").unwrap();
+        apply(&mut s, "ui.theme", "深色").unwrap();
         apply(&mut s, "ui.font_ui_size", "24").unwrap();
         apply(&mut s, "log.keep_days", "30").unwrap();
 
         let text = to_toml(&s, &default_template());
         assert!(text.contains('#'), "注释必须还在");
-        assert!(text.contains("theme = \"dark\""));
+        assert!(text.contains("theme = \"深色\""));
         assert!(text.contains("font_ui_size = 24.0"));
         assert!(text.contains("keep_days = 30"));
         assert_eq!(parse(&text).unwrap().settings, s);
@@ -924,12 +1192,151 @@ mod tests {
     fn diff_reports_only_changed_keys() {
         let a = Settings::default();
         let mut b = a.clone();
-        apply(&mut b, "ui.theme", "dark").unwrap();
+        apply(&mut b, "ui.theme", "深色").unwrap();
         let d = diff(&a, &b);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].key, "ui.theme");
         assert!(differs(&a, &b));
         assert!(!differs(&a, &a.clone()));
+    }
+
+    #[test]
+    fn themes_roundtrip_through_toml_without_duplicating_sections() {
+        use crate::config::ThemeEntry;
+        let mut s = Settings::default();
+        s.themes.insert(
+            "浅色".into(),
+            ThemeEntry {
+                base: String::new(),
+                colors: map1("surface", "#010203"),
+            },
+        );
+        s.themes.insert(
+            "MyTheme".into(),
+            ThemeEntry {
+                base: "樱粉".into(),
+                colors: map2("surface", "#112233", "accent", "#abcdef"),
+            },
+        );
+        s.themes.insert(
+            "浅色-1".into(),
+            ThemeEntry {
+                base: "浅色".into(),
+                colors: map1("surface", "#445566"),
+            },
+        );
+        let text = to_toml(&s, &default_template());
+        // 非裸键安全的名字一律引号键；纯 ASCII 名字裸键
+        assert!(text.contains("[themes.\"浅色\".colors]"), "{text}");
+        assert!(text.contains("[themes.MyTheme]"), "{text}");
+        assert!(text.contains("[themes.\"浅色-1\"]"), "{text}");
+        assert!(text.contains("[themes.\"浅色-1\".colors]"), "{text}");
+        assert!(text.contains("base = \"樱粉\""), "{text}");
+        let back = parse(&text).unwrap().settings;
+        assert_eq!(back.themes, s.themes, "写出去再读回来主题表要一致");
+
+        // 再存一次（模板里已带旧的 themes 段）：不能重复，也不能把删掉的条目留下。
+        let mut s2 = back.clone();
+        s2.themes.remove("MyTheme");
+        let text2 = to_toml(&s2, &text);
+        assert!(!text2.contains("MyTheme"), "删掉的主题不能残留在文件里：{text2}");
+        assert_eq!(
+            text2.matches("[themes.\"浅色\"").count(),
+            2,
+            "只该有一份 浅色 条目：{text2}"
+        );
+        assert_eq!(parse(&text2).unwrap().settings.themes, s2.themes);
+    }
+
+    #[test]
+    fn ui_theme_accepts_only_registered_custom_themes() {
+        use crate::config::ThemeEntry;
+        let mut s = Settings::default();
+        assert!(apply(&mut s, "ui.theme", "MyTheme").is_err(), "还没登记的自定义名不行");
+        s.themes.insert(
+            "MyTheme".into(),
+            ThemeEntry {
+                base: "浅色".into(),
+                colors: map1("surface", "#112233"),
+            },
+        );
+        apply(&mut s, "ui.theme", "MyTheme").expect("登记过的自定义主题可选");
+        assert_eq!(s.ui.theme, "MyTheme");
+    }
+
+    #[test]
+    fn clamp_sanitizes_theme_entries() {
+        use crate::config::ThemeEntry;
+        let mut s = Settings::default();
+        // 合法自定义主题 + 合法内置覆盖（含别的语言写法：会被统一成当前语言显示名）
+        s.themes.insert(
+            "mine".into(),
+            ThemeEntry {
+                base: "浅色".into(),
+                colors: map1("surface", "#AABBCC"),
+            },
+        );
+        s.themes.insert(
+            "浅色".into(),
+            ThemeEntry {
+                base: "ignored".into(),
+                colors: map1("accent", "#123"),
+            },
+        );
+        s.themes.insert(
+            "Light".into(),
+            ThemeEntry {
+                base: String::new(),
+                colors: map1("surface", "#010101"),
+            },
+        );
+        // 非法：名字含控制字符、自定义缺 base、坏色值、未知基底
+        s.themes.insert("bad\nname".into(), ThemeEntry { base: "浅色".into(), colors: Default::default() });
+        s.themes.insert("nobase".into(), ThemeEntry { base: String::new(), colors: map1("surface", "#000000") });
+        s.themes.insert("orphan".into(), ThemeEntry { base: "missing".into(), colors: map1("surface", "#445566") });
+        let mut bad_colors = map2("surface", "#nothex", "bogus_role", "#111111");
+        bad_colors.insert("accent".into(), "xyz".into());
+        s.themes.insert("mine2".into(), ThemeEntry { base: "浅色".into(), colors: bad_colors });
+
+        let recs = s.clamp();
+        assert!(!s.themes.contains_key("bad\nname"));
+        assert!(!s.themes.contains_key("nobase"));
+        assert!(!s.themes.contains_key("Light"), "别的语言写法合并到当前语言键");
+        assert_eq!(s.themes["浅色"].colors["accent"], "#112233", "三位简写补成六位");
+        assert_eq!(s.themes["浅色"].base, "", "内置主题条目只能是覆盖");
+        assert!(
+            !s.themes["浅色"].colors.contains_key("surface"),
+            "当前语言写法的条目优先，别名不覆盖它"
+        );
+        assert_eq!(s.themes["mine"].colors["surface"], "#aabbcc", "色值统一成小写 #rrggbb");
+        assert_eq!(s.themes["orphan"].base, "浅色", "找不到的基底退回默认主题");
+        assert!(s.themes["mine2"].colors.is_empty(), "坏角色/坏色值全剔除");
+        assert!(recs.iter().any(|r| r.key == "themes"), "剔除/改值都要留痕");
+    }
+
+    #[test]
+    fn pane_autosave_option_defaults_true_and_roundtrips() {
+        let s = Settings::default();
+        assert!(s.ui.theme_autosave_on_apply);
+        let mut s2 = s.clone();
+        apply(&mut s2, "ui.theme_autosave_on_apply", "false").unwrap();
+        assert!(!s2.ui.theme_autosave_on_apply);
+        assert!(differs(&s, &s2));
+        let text = to_toml(&s2, &default_template());
+        assert!(text.contains("theme_autosave_on_apply = false"), "{text}");
+        assert_eq!(parse(&text).unwrap().settings.ui.theme_autosave_on_apply, false);
+    }
+
+    fn map1(k: &str, v: &str) -> std::collections::BTreeMap<String, String> {
+        let mut m = std::collections::BTreeMap::new();
+        m.insert(k.to_string(), v.to_string());
+        m
+    }
+
+    fn map2(k1: &str, v1: &str, k2: &str, v2: &str) -> std::collections::BTreeMap<String, String> {
+        let mut m = map1(k1, v1);
+        m.insert(k2.to_string(), v2.to_string());
+        m
     }
 
     #[test]

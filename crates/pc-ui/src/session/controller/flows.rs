@@ -19,6 +19,24 @@ use crate::session::ops::{SaveMeta, SessionIntent, SessionOps};
 use crate::session::RecordRef;
 use crate::Shell;
 
+impl super::SessionController {
+    /// 配置生效后的样式分发（会话控制器）：协调会话内各页视图刷新。
+    ///
+    /// 放在 `flows` 而不是控制器装配层 `mod.rs`（`sm_session_verify` C 条：
+    /// 控制器装配层不引用 gpui）；控制器只做协调，不碰视图内部字段：
+    /// 文件夹文档交给 `CompareDoc::apply_style`（地址栏/查找框/文件夹对话框），
+    /// 文本视图交给 `TextView::set_style`（文本域门面能力）。
+    pub(crate) fn apply_style(&mut self, style: &crate::ViewStyle, cx: &mut gpui::App) {
+        for (_, doc) in self.host.docs() {
+            doc.apply_style(style, cx);
+            let Some(view) = doc.text_view() else {
+                continue;
+            };
+            view.update(cx, |tv, cx| tv.set_style(style, cx));
+        }
+    }
+}
+
 /// 主页/树显示名里的时间分组文案（与页级 `group_label` 同口径）。
 fn group_label(t: &dyn Fn(&'static str) -> String, group: u8) -> String {
     match group {

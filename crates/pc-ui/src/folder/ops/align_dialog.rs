@@ -14,7 +14,7 @@
 //! 三段：确认 → 执行（进度/取消）→ 结果。窗口关掉即取消（`Drop` 立旗）。
 
 use gpui::*;
-use pc_core::align_ops::{DeleteReport, PasteDest, PasteReport};
+use pc_core::align_ops::{DeleteMode, DeleteReport, PasteDest, PasteReport};
 use pc_core::bytes::human;
 use pc_core::command::SessionId;
 use pc_core::lang::{keys, LangPack};
@@ -48,6 +48,13 @@ pub(crate) struct AlignDialogWindow {
 }
 
 impl AlignDialogWindow {
+    /// 配置变更（主题 / 密度 / 字体）后由所属域控制器/门面转交新样式。
+    pub(crate) fn set_style(&mut self, style: &crate::ViewStyle) {
+        self.theme = style.theme;
+        self.metrics = style.metrics;
+        self.ui_family = style.ui_family.clone();
+    }
+
     /// 执行段是否在跑（异步验收静止判据用）。
     pub(crate) fn is_running(&self) -> bool {
         self.txn.phase() == TxnPhase::Running
@@ -108,6 +115,8 @@ impl AlignDialogWindow {
                     }
                 } else if self.asks_permanent() {
                     keys::DLG_DELETE_TITLE_ASK
+                } else if self.txn.delete_mode() == Some(DeleteMode::Permanent) {
+                    keys::DLG_DELETE_TITLE_PERMANENT
                 } else {
                     keys::DLG_DELETE_TITLE_CONFIRM
                 }
@@ -329,6 +338,14 @@ impl AlignDialogWindow {
             TxnPhase::Confirm if self.asks_permanent() => {
                 // 回收站不可用：**这一句必须先在文件还在的时候说**。
                 Some(self.i18n.t(keys::DLG_DELETE_BODY_ASK).to_string())
+            }
+            TxnPhase::Confirm if self.txn.delete_mode() == Some(DeleteMode::Permanent) => {
+                Some(self.i18n.t(keys::DLG_DELETE_BODY_PERMANENT).to_string())
+            }
+            TxnPhase::Confirm
+                if self.txn.delete_mode() == Some(DeleteMode::RecycleElsePermanent) =>
+            {
+                Some(self.i18n.t(keys::DLG_DELETE_BODY_FALLBACK).to_string())
             }
             TxnPhase::Confirm => Some(self.i18n.t(keys::DLG_DELETE_BODY_CONFIRM).to_string()),
             TxnPhase::Running => Some(
@@ -739,7 +756,9 @@ impl AlignDialogWindow {
                 ));
                 let label = if self.is_paste() {
                     self.i18n.t(keys::PROMPT_YES).to_string()
-                } else if self.asks_permanent() {
+                } else if self.asks_permanent()
+                    || self.txn.delete_mode() == Some(DeleteMode::Permanent)
+                {
                     self.i18n.t(keys::DLG_DELETE_FORCE).to_string()
                 } else {
                     self.i18n.t(keys::DLG_DELETE_OK).to_string()

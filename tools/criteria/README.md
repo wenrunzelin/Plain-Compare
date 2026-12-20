@@ -34,7 +34,7 @@
 | `facade_verify.py` | 门面真伪（FA-01~FA-05：内部子模块私有、无穿透路径、门面字段私有、登记门面结构/非空） |
 | `facade_debt_verify.py` | 现场字段封装（FD-01~FD-07：`SessionController`/`HomeView` 字段私有、`SessionChrome`/`CompareDoc`/`FolderView` 域内可见、控制器外无直读、`session_shell` 只走文档页门面） |
 | `app_split_verify.py` | 应用域拆分与通用件抽取（AS-01~AS-08：33 个产品专有文件已迁出 foundation、白名单清空、app 落位与根重导出、`foundation/form.rs` 通用控件、`foundation/pane.rs` 通用几何） |
-| `domain_boundary_verify.py` | 域界收口（DB-01~DB-08：字段私有到域、无 DerefMut/内部 &mut 出口、域外不穿透、CompareDoc/Shell 窄门面名单、SessionChrome 出口、基座不碰业务域、文档口径） |
+| `domain_boundary_verify.py` | 域界收口（DB-01~DB-09：字段私有到域、无 DerefMut/内部 &mut 出口、域外不穿透、CompareDoc/Shell 窄门面名单、SessionChrome 出口、基座不碰业务域、文档口径、样式分发归域） |
 
 ## 注意
 

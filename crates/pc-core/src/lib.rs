@@ -62,7 +62,7 @@ pub use compare::{
     audit_tree, audit_tree_strict, strict_tree_enabled_from, strict_tree_on, AuditIssue,
     refresh_scoped, ScopedOutcome,
 };
-pub use config::{ConfigError, ParsedConfig, Settings};
+pub use config::{ConfigError, ParsedConfig, Settings, ThemeEntry};
 pub use config_service::{ConfigNote, ConfigService};
 pub use dragdrop::{DropRecord, DropTargetSpec, DropTargets, PayloadKind};
 pub use dump::DumpState;
@@ -93,7 +93,8 @@ pub use align_ops::{
 };
 pub use sync_ops::{
     ConflictMode, CopyCounts, CopyReport, DiskFacts, PlanAction, PlanEntry, decide_entry,
-    dedupe_items, execute_copy_items, plan_copy_items, should_overwrite_exist,
+    dedupe_items, execute_copy_items, execute_copy_items_with_backup, plan_copy_items,
+    should_overwrite_exist,
 };
 pub use theme::{FontRole, Role};
 pub use units::{LogicalPx, PhysicalPx, ScaleFactor};

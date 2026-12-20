@@ -11,8 +11,8 @@
 //!
 //! ## 八页从哪来
 //!
-//! `选项配置规划.md` §20.1 定的八页：常用 / 外观 / 会话 / 文件（夹）比较 /
-//! 文本比较 / 快捷键 / 配置管理 / 关于。
+//! 原「外观」页拆成两页（2026-12-20）：字体字号 / 颜色主题——后者是主题颜色编辑器，
+//! 由 `options_window::theme_page` 整页自绘；其余页仍按本表逐行渲染。
 //!
 //! M1 只有前四页与后三页有内容，**会话与文本比较先立空壳并写明缺什么**——
 //! 页结构一次对齐规划，比"以后再加页"省一次返工。
@@ -27,7 +27,10 @@ pub struct Page {
 }
 
 pub const PAGE_COMMON: &str = "common";
-pub const PAGE_APPEARANCE: &str = "appearance";
+/// 字体字号页（原「外观」页的字体/疏密部分）。
+pub const PAGE_FONTS: &str = "fonts";
+/// 颜色主题页：主题列表 + 角色色编辑器（`options_window/theme_page.rs` 整页渲染）。
+pub const PAGE_THEME: &str = "theme";
 pub const PAGE_SESSION: &str = "session";
 pub const PAGE_FOLDER: &str = "folder";
 pub const PAGE_TEXT: &str = "text";
@@ -43,8 +46,12 @@ pub const PAGES: &[Page] = &[
         label_key: keys::PAGE_COMMON,
     },
     Page {
-        key: PAGE_APPEARANCE,
-        label_key: keys::PAGE_APPEARANCE,
+        key: PAGE_FONTS,
+        label_key: keys::PAGE_FONTS,
+    },
+    Page {
+        key: PAGE_THEME,
+        label_key: keys::PAGE_THEME,
     },
     Page {
         key: PAGE_SESSION,
@@ -115,6 +122,8 @@ pub enum Widget {
     KeyTable,
     /// 一组按钮（导入/导出/恢复默认）。
     Buttons,
+    /// 主题选择（整页自绘：主题列表 + 角色色编辑器）。
+    ThemePicker,
 }
 
 /// 一条呈现规格。
@@ -165,48 +174,82 @@ pub const VIEWS: &[OptionView] = &[
         page: PAGE_COMMON,
         widget: Widget::Checkbox,
     },
-    // ---- 外观 ----
+    // 日期时间格式：只作用于文件夹表格「已修改」列。
     OptionView {
-        key: "ui.theme",
-        label_key: "opt.ui.theme",
-        page: PAGE_APPEARANCE,
+        key: "ui.datetime_format",
+        label_key: "opt.ui.datetime_format",
+        page: PAGE_COMMON,
+        widget: Widget::Select,
+    },
+    // 文件操作默认行为（每项都有真实消费者）。
+    OptionView {
+        key: "file_ops.delete_mode",
+        label_key: "opt.file_ops.delete_mode",
+        page: PAGE_COMMON,
         widget: Widget::Select,
     },
     OptionView {
+        key: "file_ops.backup_before_copy",
+        label_key: "opt.file_ops.backup_before_copy",
+        page: PAGE_COMMON,
+        widget: Widget::Checkbox,
+    },
+    OptionView {
+        key: "file_ops.confirm_overwrite",
+        label_key: "opt.file_ops.confirm_overwrite",
+        page: PAGE_COMMON,
+        widget: Widget::Checkbox,
+    },
+    // ---- 字体字号（原「外观」页的字体/疏密部分）----
+    OptionView {
         key: "ui.font_ui_family",
         label_key: "opt.ui.font_ui_family",
-        page: PAGE_APPEARANCE,
+        page: PAGE_FONTS,
         widget: Widget::FontSelect,
     },
     OptionView {
         key: "ui.font_ui_size",
         label_key: "opt.ui.font_ui_size",
-        page: PAGE_APPEARANCE,
+        page: PAGE_FONTS,
         widget: Widget::Stepper,
     },
     OptionView {
         key: "ui.font_content_family",
         label_key: "opt.ui.font_content_family",
-        page: PAGE_APPEARANCE,
+        page: PAGE_FONTS,
         widget: Widget::FontSelect,
     },
     OptionView {
         key: "ui.font_content_size",
         label_key: "opt.ui.font_content_size",
-        page: PAGE_APPEARANCE,
+        page: PAGE_FONTS,
         widget: Widget::Stepper,
     },
     OptionView {
         key: "ui.font_unified",
         label_key: "opt.ui.font_unified",
-        page: PAGE_APPEARANCE,
+        page: PAGE_FONTS,
         widget: Widget::Checkbox,
     },
     OptionView {
         key: "ui.density",
         label_key: "opt.ui.density",
-        page: PAGE_APPEARANCE,
+        page: PAGE_FONTS,
         widget: Widget::Select,
+    },
+    // ---- 颜色主题（整页由 `theme_page` 自绘；这两项供规格对账与页面恢复默认）----
+    OptionView {
+        key: "ui.theme",
+        label_key: "opt.ui.theme",
+        page: PAGE_THEME,
+        // 主题页整页自绘（主题列表 + 角色表）；这个标记只表示"值不是静态枚举"。
+        widget: Widget::ThemePicker,
+    },
+    OptionView {
+        key: "ui.theme_autosave_on_apply",
+        label_key: "opt.ui.theme_autosave_on_apply",
+        page: PAGE_THEME,
+        widget: Widget::Checkbox,
     },
     // ---- 文件（夹）比较 ----
     OptionView {
@@ -287,11 +330,12 @@ pub const VIEWS: &[OptionView] = &[
         page: PAGE_TEXT,
         widget: Widget::Select,
     },
+    // 超大文件阈值：**本版固定 128 MB，不可修改**（只读展示；规格范围 128..=128）。
     OptionView {
         key: "text.huge_file_mb",
         label_key: "opt.text.huge",
         page: PAGE_TEXT,
-        widget: Widget::Stepper,
+        widget: Widget::ReadOnly,
     },
     // **块大小 = 一次载入多少**（2026-12-08 合并）：整篇就是"一块"，
     // 所以"整篇上限"不再单独设一个量——文件 ≤ 一块走整篇，> 一块走分块。
@@ -302,7 +346,8 @@ pub const VIEWS: &[OptionView] = &[
         key: "text.chunk_mb",
         label_key: "opt.text.chunk",
         page: PAGE_TEXT,
-        widget: Widget::Stepper,
+        // 本版固定 128 MB，只读展示（与 huge_file_mb 同线）。
+        widget: Widget::ReadOnly,
     },
     OptionView {
         key: "text.align",
@@ -365,6 +410,20 @@ pub const VIEWS: &[OptionView] = &[
         page: PAGE_TEXT,
         widget: Widget::Stepper,
     },
+    // TAB 显示宽度（1..=16，默认 4）：只管显示——展开列数、软换行宽度、反缩进单位。
+    OptionView {
+        key: "text.tab_width",
+        label_key: "opt.text.tab_width",
+        page: PAGE_TEXT,
+        widget: Widget::Stepper,
+    },
+    // 差异段之间的间距行数（0..=10，默认 2）：段首上方留白，只管显示（不占行号）。
+    OptionView {
+        key: "text.diff_gap",
+        label_key: "opt.text.diff_gap",
+        page: PAGE_TEXT,
+        widget: Widget::Stepper,
+    },
     // 脏行临时区的上限（MB，两侧池化共享）。
     //
     // 用步进：它是"内存安全阀"，用户多半只在老机器上往下调一档；
@@ -408,6 +467,8 @@ pub fn note_key(key: &str) -> Option<&'static str> {
         // 说明挂在最后一项上：三项忽略是一组，各挂一条会显得像三个不同的事。
         "text.ignore_eol" => Some("opt.note.text_ignore"),
         "text.pair_min" => Some("opt.note.text_pair_min"),
+        "text.dirty_budget_mb" => Some("opt.note.text_dirty_budget"),
+        "text.diff_gap" => Some("opt.note.text_diff_gap"),
         "text.exts" => Some("opt.note.text_exts"),
         "diff.tolerance_sec" => Some("opt.note.tolerance_sec"),
         "log.keep_days" => Some("opt.note.log_keep"),
@@ -450,10 +511,8 @@ pub fn page_note(page: &str) -> Option<&'static str> {
 pub fn pending_of(page: &str) -> &'static [(&'static str, &'static str)] {
     match page {
         // 右键菜单已经不在这页挂着"待做"了：它自己成了「右键菜单」页（见 PAGE_SHELL）。
-        PAGE_COMMON => &[
-            ("opt.pending.date_format", "opt.pending.m6"),
-            ("opt.pending.file_ops", "opt.pending.m6"),
-        ],
+        // 日期时间格式与文件操作三项都已接上消费者，本页不再挂待做。
+        PAGE_COMMON => &[],
         // 这一页没有配置值，整页就是一个动作区（注册 / 注销），没有"缺什么"。
         PAGE_SHELL => &[],
         // 会话页：**这一页不缺东西**。
@@ -462,9 +521,9 @@ pub fn pending_of(page: &str) -> &'static [(&'static str, &'static str)] {
         // 曾经在这里挂过一条"会话清单与逐条编辑暂不提供"——那是假未做，
         // 用户看到会以为功能缺了，实际是他找错了地方。
         PAGE_SESSION => &[],
-        // 编码 / 阈值 / 忽略三项都已接上（见上面的 `text.*`）；
-        // 只剩 TAB 宽度——它属于"显示"而不是"比较"，等文本比较页的排版定稿再说。
-        PAGE_TEXT => &[("opt.pending.tab_width", "opt.pending.m2")],
+        // 编码 / 阈值 / 忽略三项 / TAB 宽度 / 差异段间距都已接上；
+        // 本版文本比较页没有欠项。
+        PAGE_TEXT => &[],
         // 快捷键页已经能改键、能看冲突（2026-11-01），不再有"缺什么"。
         PAGE_KEYS => &[],
         PAGE_MANAGE => &[
@@ -494,14 +553,12 @@ pub enum ChoiceLabel {
     Native(&'static str),
 }
 
-/// 枚举值的显示名（`light` → `opt.theme.light`）。
+/// 枚举值的显示名（如 `compact` → `opt.density.compact`）。
 ///
 /// 值的**合法列表**在 `pc_core::option_spec`，这里只补显示名——
 /// 两者分开，换语言不用动配置模块。
 pub fn choice_label(key: &str, value: &str) -> Option<ChoiceLabel> {
     match (key, value) {
-        ("ui.theme", "light") => Some(ChoiceLabel::Key("opt.theme.light")),
-        ("ui.theme", "dark") => Some(ChoiceLabel::Key("opt.theme.dark")),
         // 语言：名字来自 `lang::native_name`，**不进语言包**——
         // 进了就会跟着界面语言被翻译，那正是要修的毛病。
         ("ui.language", v) => pc_core::lang::native_name(v).map(ChoiceLabel::Native),
@@ -510,6 +567,14 @@ pub fn choice_label(key: &str, value: &str) -> Option<ChoiceLabel> {
         ("ui.density", "comfortable") => Some(ChoiceLabel::Key("opt.density.comfortable")),
         ("ui.recent_mode", "count") => Some(ChoiceLabel::Key("opt.recent.count")),
         ("ui.recent_mode", "days") => Some(ChoiceLabel::Key("opt.recent.days")),
+        ("ui.datetime_format", "system") => Some(ChoiceLabel::Key("opt.dt.system")),
+        ("ui.datetime_format", "iso8601") => Some(ChoiceLabel::Key("opt.dt.iso8601")),
+        ("ui.datetime_format", "relative") => Some(ChoiceLabel::Key("opt.dt.relative")),
+        ("file_ops.delete_mode", "recycle") => Some(ChoiceLabel::Key("opt.del.recycle")),
+        ("file_ops.delete_mode", "recycle_else_permanent") => {
+            Some(ChoiceLabel::Key("opt.del.fallback"))
+        }
+        ("file_ops.delete_mode", "permanent") => Some(ChoiceLabel::Key("opt.del.permanent")),
         // 比较级别**直接复用会话编辑窗那三条文案**（`cmp.rule.level.N`）：
         // 两处各写一套，就会出现"快速 / 标准 / 彻底"对"一档 / 二档 / 三档"，
         // 用户读不出它们是同一件事（实测被提过）。而且"标准"听着像推荐项，
@@ -751,25 +816,58 @@ mod tests {
                 _ => panic!("{tag} 应当用母语显示，不应走键表"),
             }
         }
-        // 反例：主题这类**该翻译**的，仍然走键表。
+        // 主题不走 choice_label 了（值就是显示名本身）；密度这类**该翻译**的仍走键表。
         assert!(matches!(
-            choice_label("ui.theme", "dark"),
+            choice_label("ui.density", "compact"),
             Some(ChoiceLabel::Key(_))
         ));
+        assert!(choice_label("ui.theme", "light").is_none());
     }
 
     #[test]
-    fn appearance_page_carries_both_font_groups() {
-        // 规划 20.3：界面字体与内容字体各有一族一字号，外加统一开关。
-        let keys: Vec<&str> = views_of(PAGE_APPEARANCE).iter().map(|v| v.key).collect();
+    fn fonts_page_carries_both_font_groups_and_theme_page_is_separate() {
+        // 原「外观」页拆两页（2026-12-20）：字体字号页管字体族/字号/统一开关/疏密，
+        // 颜色主题页管主题选择（编辑器整页自绘）与「应用时自动保存主题色」开关。
+        let fonts: Vec<&str> = views_of(PAGE_FONTS).iter().map(|v| v.key).collect();
         for k in [
             "ui.font_ui_family",
             "ui.font_ui_size",
             "ui.font_content_family",
             "ui.font_content_size",
             "ui.font_unified",
+            "ui.density",
         ] {
-            assert!(keys.contains(&k), "外观页缺 {k}");
+            assert!(fonts.contains(&k), "字体字号页缺 {k}");
+        }
+        let theme: Vec<&str> = views_of(PAGE_THEME).iter().map(|v| v.key).collect();
+        for k in ["ui.theme", "ui.theme_autosave_on_apply"] {
+            assert!(theme.contains(&k), "颜色主题页缺 {k}");
+        }
+        assert!(!fonts.contains(&"ui.theme"), "主题选择不该留在字体字号页");
+    }
+
+    #[test]
+    fn every_role_has_a_label_in_both_language_packs() {
+        // 颜色主题页角色表的行标题走 `role.<角色键>`；漏一条会直接把键名显示给用户。
+        for tag in pc_core::lang::BUILTIN_TAGS {
+            let (pack, _) = pc_core::lang::load(tag, None);
+            for role in pc_core::Role::ALL {
+                let key = format!("role.{}", role.key());
+                assert!(pack.has(&key), "{tag} 缺角色文案 {key}");
+            }
+            for g in [
+                "theme.group.container",
+                "theme.group.text",
+                "theme.group.interact",
+                "theme.group.diff_text",
+                "theme.group.diff_row",
+                "theme.group.table",
+                "theme.group.status",
+                "theme.group.text_compare",
+                "theme.group.nav",
+            ] {
+                assert!(pack.has(g), "{tag} 缺分组标题 {g}");
+            }
         }
     }
 
@@ -791,14 +889,19 @@ mod tests {
             "会话页不缺东西，别挂假未做"
         );
 
-        // 文本比较页：8 项默认值已接，但 TAB 宽度确实还没做，必须写明。
+        // 常用页：日期时间格式与文件操作三项都已接上消费者，不再挂待做。
         assert!(
-            !views_of(PAGE_TEXT).is_empty(),
-            "文本比较页的默认值已经接上，不该是空壳"
+            pending_of(PAGE_COMMON).is_empty(),
+            "常用页的待做项已全部接消费者，不该再挂占位"
         );
+
+        // 文本比较页：默认值全接上了，TAB 宽度与差异段间距也已实现，本页不再挂欠项。
+        let text_keys: Vec<&str> = views_of(PAGE_TEXT).iter().map(|v| v.key).collect();
+        assert!(text_keys.contains(&"text.tab_width"), "TAB 宽度要能改");
+        assert!(text_keys.contains(&"text.diff_gap"), "差异段间距要能改");
         assert!(
-            !pending_of(PAGE_TEXT).is_empty(),
-            "TAB 宽度还没做，必须写明"
+            pending_of(PAGE_TEXT).is_empty(),
+            "TAB 宽度与差异段间距已做，别再挂欠项"
         );
     }
 }

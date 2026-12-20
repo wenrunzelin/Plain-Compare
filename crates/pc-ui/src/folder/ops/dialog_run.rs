@@ -73,7 +73,7 @@ pub(crate) fn run_copy_job_sync(
 ) -> CopyReport {
     let stamp = pc_platform::fs_write::stamp_for_name(pc_platform::fs_write::now_secs());
     let fs = StandardOpFs::new();
-    pc_core::execute_copy_items(
+    pc_core::execute_copy_items_with_backup(
         &fs,
         &job.src_root,
         &job.dst_root,
@@ -83,6 +83,7 @@ pub(crate) fn run_copy_job_sync(
         &job.cancel,
         on,
         job.prerelease,
+        job.backup_before_copy,
     )
 }
 
@@ -98,7 +99,7 @@ pub(crate) fn spawn_copy_job<V: 'static>(
         cx,
         move |on| {
             let fs = StandardOpFs::new();
-            pc_core::execute_copy_items(
+            pc_core::execute_copy_items_with_backup(
                 &fs,
                 &job.src_root,
                 &job.dst_root,
@@ -108,6 +109,7 @@ pub(crate) fn spawn_copy_job<V: 'static>(
                 &job.cancel,
                 on,
                 job.prerelease,
+                job.backup_before_copy,
             )
         },
         on_progress,

@@ -936,6 +936,60 @@ impl CompareDoc {
         self.path1 = right.to_string();
     }
 
+    /// 配置生效后的样式分发（文件夹文档门面）：刷新本会话名下的输入框与文件夹操作对话框。
+    ///
+    /// 这些实体建时把样式拷进了自己的字段（`TextField` 的 `Theme`/`Metrics`/字体，
+    /// 各对话框窗口的 `Theme`/`Metrics`/`ui_family`），由会话控制器协调调用本方法；
+    /// `app`/`Shell` 不再穿透文档去逐个实体转交。
+    pub(crate) fn apply_style(
+        &self,
+        style: &crate::ViewStyle,
+        cx: &mut gpui::App,
+    ) {
+        // 地址栏两格 + 查找框：内容字体与内容字号。
+        for field in self.text_inputs() {
+            let theme = style.theme;
+            let metrics = style.metrics;
+            let family = style.content_family.clone();
+            let size = style.content_size;
+            field.update(cx, |f, cx| {
+                f.set_style(theme, metrics, family, size);
+                cx.notify();
+            });
+        }
+        // 复制 / 对齐 / 精确比较三个操作窗（若开着）：窗口自存的 Theme/Metrics/字体。
+        if let Some(h) = self.chrome.windows.copy.clone() {
+            let s = style.clone();
+            let _ = h.update(cx, move |view, _w, cx| {
+                view.set_style(&s);
+                cx.notify();
+            });
+        }
+        if let Some(h) = self.chrome.windows.align.clone() {
+            let s = style.clone();
+            let _ = h.update(cx, move |view, _w, cx| {
+                view.set_style(&s);
+                cx.notify();
+            });
+        }
+        if let Some(h) = self.chrome.windows.exact.clone() {
+            let s = style.clone();
+            let _ = h.update(cx, move |view, _w, cx| {
+                view.set_style(&s);
+                cx.notify();
+            });
+        }
+    }
+
+    /// 这个会话里缓存了样式的输入框实体：地址栏两格 + 查找框（仅供本方法使用）。
+    fn text_inputs(&self) -> Vec<Entity<crate::input::TextField>> {
+        let mut out: Vec<_> = self.addr_inputs.iter().flatten().cloned().collect();
+        if let Some(f) = &self.chrome.find_box {
+            out.push(f.clone());
+        }
+        out
+    }
+
     pub(crate) fn addr_inputs(&self) -> &[Option<Entity<crate::TextField>>; 2] {
         &self.addr_inputs
     }

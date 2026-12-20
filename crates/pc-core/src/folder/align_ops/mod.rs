@@ -986,6 +986,15 @@ impl DeleteMode {
             Self::RecycleElsePermanent => "recycle_else_permanent",
         }
     }
+
+    /// 配置值（`file_ops.delete_mode`）→ 删除方式；不认识的写法退回最保守的 `Recycle`。
+    pub fn from_config(raw: &str) -> Self {
+        match raw {
+            "permanent" => Self::Permanent,
+            "recycle_else_permanent" => Self::RecycleElsePermanent,
+            _ => Self::Recycle,
+        }
+    }
 }
 
 /// 单个条目的删除结局。

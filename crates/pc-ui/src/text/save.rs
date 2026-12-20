@@ -6,6 +6,26 @@ use crate::Shell;
 use gpui::{App, Context};
 use pc_core::lang::keys;
 
+/// 保存覆盖前的下一步：由配置开关与诊断代答共同决定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SaveConfirmStep {
+    /// 直接写盘（配置关闭了覆盖确认，或诊断代答「是」）。
+    SaveNow,
+    /// 不写（诊断代答「否」）。
+    Refuse,
+    /// 弹覆盖确认框。
+    Ask,
+}
+
+fn save_confirm_step(config_confirm: bool, diag: Option<bool>) -> SaveConfirmStep {
+    match diag {
+        Some(true) => SaveConfirmStep::SaveNow,
+        Some(false) => SaveConfirmStep::Refuse,
+        None if !config_confirm => SaveConfirmStep::SaveNow,
+        None => SaveConfirmStep::Ask,
+    }
+}
+
 impl Shell {
     /// 当前光标落点的文本栏（0/1）；未选中任何一栏（视图无焦点）→ `None`。
     pub(crate) fn text_focus_side(&self, cx: &App) -> Option<usize> {
@@ -65,10 +85,14 @@ impl Shell {
         let Some(path) = self.dirty_text_side_path(side, cx) else {
             return false;
         };
-        match self.diag_save_confirm {
-            Some(true) => self.save_text_side_now(side, cx),
-            Some(false) => false,
-            None => {
+        let step = save_confirm_step(
+            self.settings().file_ops.confirm_overwrite,
+            self.diag_save_confirm,
+        );
+        match step {
+            SaveConfirmStep::SaveNow => self.save_text_side_now(side, cx),
+            SaveConfirmStep::Refuse => false,
+            SaveConfirmStep::Ask => {
                 let req = pc_core::prompt::PromptRequest::confirm(
                     keys::TXT_SAVE_CONFIRM_TITLE,
                     keys::TXT_SAVE_CONFIRM_BODY,
@@ -86,10 +110,14 @@ impl Shell {
         let Some(path) = self.dirty_text_path(cx) else {
             return false;
         };
-        match self.diag_save_confirm {
-            Some(true) => self.save_dirty_text_sides_now(cx),
-            Some(false) => false,
-            None => {
+        let step = save_confirm_step(
+            self.settings().file_ops.confirm_overwrite,
+            self.diag_save_confirm,
+        );
+        match step {
+            SaveConfirmStep::SaveNow => self.save_dirty_text_sides_now(cx),
+            SaveConfirmStep::Refuse => false,
+            SaveConfirmStep::Ask => {
                 let req = pc_core::prompt::PromptRequest::confirm(
                     keys::TXT_SAVE_CONFIRM_TITLE,
                     keys::TXT_SAVE_CONFIRM_BODY,
@@ -112,5 +140,19 @@ impl Shell {
             cx.notify();
         }
         any
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirm_overwrite_config_decides_whether_prompt_is_skipped() {
+        assert_eq!(save_confirm_step(true, None), SaveConfirmStep::Ask);
+        assert_eq!(save_confirm_step(false, None), SaveConfirmStep::SaveNow);
+        // 诊断代答优先于配置，便于脚本固定走哪条路。
+        assert_eq!(save_confirm_step(true, Some(true)), SaveConfirmStep::SaveNow);
+        assert_eq!(save_confirm_step(false, Some(false)), SaveConfirmStep::Refuse);
     }
 }

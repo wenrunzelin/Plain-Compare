@@ -58,6 +58,13 @@ pub(crate) struct CopyDialogWindow {
 }
 
 impl CopyDialogWindow {
+    /// 配置变更（主题 / 密度 / 字体）后由所属域控制器/门面转交新样式。
+    pub(crate) fn set_style(&mut self, style: &crate::ViewStyle) {
+        self.theme = style.theme;
+        self.metrics = style.metrics;
+        self.ui_family = style.ui_family.clone();
+    }
+
     /// 执行段是否在跑（异步验收静止判据用）。
     pub(crate) fn is_running(&self) -> bool {
         self.txn.phase() == TxnPhase::Running
@@ -72,6 +79,7 @@ impl CopyDialogWindow {
         src: usize,
         plan: CopyReport,
         hide_results: bool,
+        backup_before_copy: bool,
         pack: LangPack,
         theme: Theme,
         metrics: Metrics,
@@ -89,6 +97,7 @@ impl CopyDialogWindow {
                 src_root,
                 dst_root,
                 items,
+                backup_before_copy,
             },
             plan,
         );
@@ -181,7 +190,7 @@ impl CopyDialogWindow {
                     blocks.push((small, text_rows(&self.i18n.m(r))));
                 }
                 // 事实块在这个阶段恒有一块（统计 + 磁盘 + 覆盖方式 + 备份说明）。
-                let facts = crate::folder::ops::copy_ops::plan_facts(self.txn.plan(), self.txn.mode(), &self.i18n);
+                let facts = crate::folder::ops::copy_ops::plan_facts(self.txn.plan(), self.txn.mode(), self.txn.backup_before_copy(), &self.i18n);
                 blocks.push((small, text_rows(&facts)));
                 if self.shows_prerelease() {
                     blocks.push((
@@ -371,7 +380,7 @@ impl Render for CopyDialogWindow {
                 div()
                     .text_size(px(small))
                     .text_color(rgb(theme.color(Role::TextSecondary)))
-                    .child(crate::folder::ops::copy_ops::plan_facts(self.txn.plan(), self.txn.mode(), &self.i18n)),
+                    .child(crate::folder::ops::copy_ops::plan_facts(self.txn.plan(), self.txn.mode(), self.txn.backup_before_copy(), &self.i18n)),
             )
         } else {
             None

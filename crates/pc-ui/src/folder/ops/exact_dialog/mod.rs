@@ -78,6 +78,13 @@ pub(crate) struct ExactDialogWindow {
 }
 
 impl ExactDialogWindow {
+    /// 配置变更（主题 / 密度 / 字体）后由所属域控制器/门面转交新样式。
+    pub(crate) fn set_style(&mut self, style: &crate::ViewStyle) {
+        self.theme = style.theme;
+        self.metrics = style.metrics;
+        self.ui_family = style.ui_family.clone();
+    }
+
     /// 是否有精确比较任务在跑（异步验收静止判据用）。
     pub(crate) fn is_running(&self) -> bool {
         self.txn.running().is_some()

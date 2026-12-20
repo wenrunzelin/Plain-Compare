@@ -20,7 +20,7 @@ mod types;
 mod testfs;
 
 pub use backup::{backup_path_for, make_backup, try_restore_backup, BACKUP_MARK};
-pub use copy::{parent_dir_of, safe_copy_file, CopyOutcome};
+pub use copy::{parent_dir_of, safe_copy_file, safe_copy_file_with_backup, CopyOutcome};
 pub use paths::{dir_prefix_of, join_rel, name_of, parent_rel, path_covers};
 pub use report::{CopyProgress, Failure, FailureKind, RowRef};
 pub use types::{CopyError, EntryAttr, OpFs, RecycleOutcome, RecycleReason};

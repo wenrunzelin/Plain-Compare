@@ -108,6 +108,7 @@ pub use input::{text_field, TextField};
 pub use page::Page;
 pub use metrics::{Density, Metrics};
 pub use theme::Theme;
+pub(crate) use theme::ViewStyle;
 
 pub use app::run::{run, LogProblem, RunOutcome, StartupOptions};
 pub(crate) use shell_glue::*;

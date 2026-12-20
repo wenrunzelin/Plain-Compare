@@ -6,8 +6,8 @@
 //! 预演只读：不写盘、不建目录、不删项；取消后丢弃半成品计划、不留副作用。
 
 use pc_core::align_ops::{
-    plan_delete_cancellable, plan_paste_cancellable, plan_rename, DeleteReport, PasteReport,
-    RenamePlan,
+    plan_delete_cancellable, plan_paste_cancellable, plan_rename, DeleteMode, DeleteReport,
+    PasteReport, RenamePlan,
 };
 use pc_core::{CancelToken, OpFs, RowRef};
 
@@ -123,15 +123,16 @@ pub(crate) fn preview_delete(
         if c.is_cancelled() {
             return None;
         }
-        // 预判：有条目的位置不支持回收站 → 确认段就要说"会永久删除"。
-        let asks_permanent = args
-            .items
-            .iter()
-            .filter(|i| !i.rel.is_empty())
-            .any(|i| {
-                fs.recycle_available(&pc_core::join_rel(&args.root, &i.rel))
-                    .is_some()
-            });
+        // 预判：只有「回收站优先」档才需要问；已配置为永久/自动回退的档不再弹问句。
+        let asks_permanent = args.mode == DeleteMode::Recycle
+            && args
+                .items
+                .iter()
+                .filter(|i| !i.rel.is_empty())
+                .any(|i| {
+                    fs.recycle_available(&pc_core::join_rel(&args.root, &i.rel))
+                        .is_some()
+                });
         if c.is_cancelled() {
             return None;
         }
@@ -365,6 +366,7 @@ mod tests {
             roots: ("/L".into(), "/R".into()),
             root: "/L".into(),
             items: vec![item("sub", true)],
+            mode: DeleteMode::Recycle,
             asks_permanent: false,
         };
         let Preview::Ready(DeletePreview {

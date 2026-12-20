@@ -50,7 +50,7 @@ pub use nav::{band_role, step_band, NavData};
 #[allow(unused_imports)]
 pub use refresh::{FileStatus, StatusBar};
 #[allow(unused_imports)]
-pub use window::{cell_state, has_inline_spans, row_at_fraction, row_is_minor, screen_slot, shown_left, CellState};
+pub use window::{cell_state, gap_before_row, has_inline_spans, row_at_fraction, row_is_minor, screen_slot, shown_left, CellState};
 
 use pc_core::text::align::Aligner;
 use pc_core::text::contract::{Addr, CellOut, InsertWhere, Kind, ViewPair};
@@ -234,6 +234,10 @@ pub struct ViewManager {
     current_band: Option<usize>,
     /// 工具栏视图过滤器选中项（真的投影显示行；也影响按钮亮/灭与 dump）。
     filter: TextFilter,
+    /// TAB 显示宽度（1..=16）：显示层口径，随会话 `TextRules` 由 `TextPage::set_text_rules` 写入。
+    tab_width: u32,
+    /// 差异段之间的间距行数（0..=10）：段首上方留白，显示层口径（不占行号）。
+    diff_gap: u32,
     /// 当前**未关的组**（一组 = 一格撤销 = 一次 `mark_version`）。
     tx: Tx,
     /// 撤销栈 / 重做栈（每格一个 [`Tx`]）。
@@ -263,6 +267,8 @@ impl ViewManager {
             find: Find::new(),
             current_band: None,
             filter: TextFilter::All,
+            tab_width: pc_core::text_rules::DEFAULT_TAB_WIDTH,
+            diff_gap: pc_core::text_rules::DEFAULT_DIFF_GAP,
             tx: Tx::default(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -905,6 +911,24 @@ impl ViewManager {
     /// 当前过滤器下的**显示行总数**（滚动条、镜头比例用；`All` 时等于对齐表总行数）。
     pub fn display_total(&self) -> usize {
         self.window.display_total()
+    }
+
+    /// 写入显示层规则（TAB 宽度 / 差异段间距）；随会话 `TextRules` 走。
+    ///
+    /// 不改对齐、不重取窗口：只影响渲染时 TAB 展开列数与段首留白。
+    pub fn set_display_rules(&mut self, tab_width: u32, diff_gap: u32) {
+        self.tab_width = pc_core::TextRules::clamp_tab_width(tab_width);
+        self.diff_gap = pc_core::TextRules::clamp_diff_gap(diff_gap);
+    }
+
+    /// TAB 显示宽度（至少 1）。
+    pub fn tab_width(&self) -> usize {
+        self.tab_width.max(1) as usize
+    }
+
+    /// 差异段之间的间距行数。
+    pub fn diff_gap(&self) -> usize {
+        self.diff_gap as usize
     }
 
     /// 本窗第 `i` 行对应的对齐行下标（过滤后窗口行不再连续，渲染/鼠标按它定身份）。

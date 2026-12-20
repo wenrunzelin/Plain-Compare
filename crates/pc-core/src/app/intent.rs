@@ -421,7 +421,7 @@ mod tests {
         let mut a = Args::new();
         a.insert("key".into(), "ui.theme".into());
         let one = run("get_config", &a, &mut c).unwrap();
-        assert_eq!(one["value"], "light");
+        assert_eq!(one["value"], "浅色");
 
         a.insert("key".into(), "nope".into());
         assert!(run("get_config", &a, &mut c).is_err());
@@ -432,17 +432,17 @@ mod tests {
         let mut c = cfg();
         let mut a = Args::new();
         a.insert("key".into(), "ui.theme".into());
-        a.insert("value".into(), "dark".into());
+        a.insert("value".into(), "深色".into());
         let out = run("set_config", &a, &mut c).unwrap();
-        assert_eq!(out["value"], "dark");
-        assert_eq!(c.get("ui.theme").as_deref(), Some("dark"));
+        assert_eq!(out["value"], "深色");
+        assert_eq!(c.get("ui.theme").as_deref(), Some("深色"));
 
         // 非法值必须被配置模块拦下，而不是原样写进去
         a.insert("value".into(), "neon".into());
         assert!(run("set_config", &a, &mut c).is_err());
         assert_eq!(
             c.get("ui.theme").as_deref(),
-            Some("dark"),
+            Some("深色"),
             "失败不能改坏现值"
         );
     }
@@ -454,10 +454,10 @@ mod tests {
         c.register(crate::option_spec::OWNER_SHELL, crate::option_spec::SPECS);
         let mut a = Args::new();
         a.insert("key".into(), "ui.theme".into());
-        a.insert("value".into(), "dark".into());
+        a.insert("value".into(), "深色".into());
         run("set_config", &a, &mut c).unwrap();
         run("reset_config", &Args::new(), &mut c).unwrap();
-        assert_eq!(c.get("ui.theme").as_deref(), Some("light"));
+        assert_eq!(c.get("ui.theme").as_deref(), Some("浅色"));
         assert_eq!(
             c.effective().keymap.get("toggle_theme").map(|s| s.as_str()),
             Some("f5")

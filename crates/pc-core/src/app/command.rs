@@ -809,7 +809,9 @@ impl CommandId {
             Self::TextCut => "ctrl-x",
             Self::TextCopy => "ctrl-c",
             Self::TextPaste => "ctrl-v",
-            Self::TextDelete => "delete",
+            // 文本删除与文件夹条目的删除统一为：主键 `Ctrl+D`，系统默认的 `Delete`
+            // 作为固定附加键同时生效（见 `hidden_bindings`，2026-12-20 搭档定）。
+            Self::TextDelete => "ctrl-d",
             // 保存文本页（Ctrl+S）：与文件夹页的「保存会话」同键，但两页作用域不重叠；
             // 文本页保存会话仍可用菜单「另存为 / 编辑会话」，不占 Ctrl+S。
             Self::TextSave => "ctrl-s",
@@ -828,13 +830,15 @@ impl CommandId {
         }
     }
 
-    /// **不上界面提示的附加键位**（只参与命中/执行；提示只读主键位 `default_binding`）。
+    /// **固定附加键位**（不可改；参与命中/执行；菜单/右键提示只读主键位 `default_binding`）。
     ///
-    /// 删除条目的 `Delete` 是系统文件管理器的默认键：与 `Ctrl+D` 同时生效，
-    /// 但菜单/右键提示只显示 `Ctrl+D`，不把 `Delete` 印出来（2026-12-18 搭档定）。
+    /// 文件夹页删除条目与文本页删除共用同一套：`Delete` 是系统默认键，
+    /// 与 `Ctrl+D` 同时生效，但不能改（2026-12-18 定，2026-12-20 文本页对齐）。
+    /// 菜单/右键提示只显示主键 `Ctrl+D`；选项窗「快捷键」页把 `Delete` 当成固定附加键
+    /// 一并显示出来（标「固定」）。
     pub const fn hidden_bindings(self) -> &'static [&'static str] {
         match self {
-            Self::DeleteItems => &["delete"],
+            Self::DeleteItems | Self::TextDelete => &["delete"],
             _ => &[],
         }
     }

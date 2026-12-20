@@ -622,6 +622,7 @@ fn copy_one_entry(
     rel: &str,
     report: &mut CopyReport,
     prerelease: bool,
+    backup_before_copy: bool,
 ) {
     let (decided, size) = decide_entry(fs, src, dst, mode);
     match decided {
@@ -673,7 +674,15 @@ fn copy_one_entry(
             current: rel.to_string(),
         });
     };
-    let (outcome, backup) = safe_copy_file(fs, src, dst, stamp, cancel, &mut sink);
+    let (outcome, backup) = crate::fileops::safe_copy_file_with_backup(
+        fs,
+        src,
+        dst,
+        stamp,
+        cancel,
+        &mut sink,
+        backup_before_copy,
+    );
     if backup.is_some() {
         report.backups += 1;
     }
@@ -754,6 +763,25 @@ pub fn execute_copy_items(
     cancel: &CancelToken,
     on_progress: &mut dyn FnMut(CopyProgress),
     prerelease: bool,
+) -> CopyReport {
+    execute_copy_items_with_backup(
+        fs, src_root, dst_root, items, mode, stamp, cancel, on_progress, prerelease, true,
+    )
+}
+
+/// 同 [`execute_copy_items`]，显式指定覆盖前是否备份目标（配置项 `file_ops.backup_before_copy`）。
+#[allow(clippy::too_many_arguments)]
+pub fn execute_copy_items_with_backup(
+    fs: &dyn OpFs,
+    src_root: &str,
+    dst_root: &str,
+    items: &[RowRef],
+    mode: ConflictMode,
+    stamp: &str,
+    cancel: &CancelToken,
+    on_progress: &mut dyn FnMut(CopyProgress),
+    prerelease: bool,
+    backup_before_copy: bool,
 ) -> CopyReport {
     if src_root.trim().is_empty() || dst_root.trim().is_empty() {
         return CopyReport::fail(crate::Msg::new(crate::lang::keys::ERR_ROOTS_EMPTY));
@@ -861,6 +889,7 @@ pub fn execute_copy_items(
                             &entry.src_rel,
                             &mut report,
                             prerelease,
+                            backup_before_copy,
                         );
                         // 这个文件写完了：把它的字节并进累计，件数 +1。
                         // 用本文件写成功的那部分算（`report.bytes` 只记成功的）。

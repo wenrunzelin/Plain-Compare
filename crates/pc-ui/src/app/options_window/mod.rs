@@ -27,6 +27,7 @@ use crate::option_view::{self, ChoiceLabel, Widget, PAGES};
 use crate::{Metrics, Shell, TextField, Theme};
 
 mod render;
+mod theme_page;
 mod widgets;
 
 /// 一处字体下拉自己的滚动状态（滚动位置 + 拖动 + 首帧补画标记）。
@@ -238,6 +239,33 @@ pub struct OptionsWindow {
     focus_handle: FocusHandle,
     /// 系统文件对话框（浏览…）正在开着：防连点。
     picker_busy: bool,
+    /// 颜色主题页：「当前主题」文本框是否处于改名输入态。
+    theme_name_editing: bool,
+    /// 「当前主题」文本框内容（选中主题名，或用户改的新名字）。
+    theme_name_buf: String,
+    /// 文本框内容对应的选中主题名：选中主题变了/离开页面时用它判断要不要把文本框同步回主题名。
+    theme_name_for: String,
+    /// 颜色主题页：正在编辑哪一个角色的 HEX（`Role as usize`）。
+    theme_hex_edit: Option<usize>,
+    /// HEX 输入草稿。
+    theme_hex_buf: String,
+    /// 未保存的主题色改动：主题名 -> (角色键 -> `#rrggbb`)。
+    ///
+    /// 点「保存主题色」才写进工作副本的 `themes` 表；点「应用」时若勾选了
+    /// `ui.theme_autosave_on_apply`，也一并写入。
+    theme_drafts: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    /// 颜色主题页：正在编辑哪个角色的哪个通道（`角色下标, 0=R/1=G/2=B`）。
+    theme_chan_edit: Option<(usize, usize)>,
+    /// R/G/B 数字输入草稿。
+    theme_chan_buf: String,
+    /// 颜色主题页：主题列表自己的滚动状态（滚动条只画在列表区域内）。
+    theme_list_scroll: ScrollHandle,
+    theme_list_drag: std::rc::Rc<crate::scroll::DragState>,
+    theme_list_max_off: std::cell::Cell<f32>,
+    /// 颜色主题页：角色表自己的滚动状态（滚动条只画在角色表区域内）。
+    theme_roles_scroll: ScrollHandle,
+    theme_roles_drag: std::rc::Rc<crate::scroll::DragState>,
+    theme_roles_max_off: std::cell::Cell<f32>,
 }
 
 /// 只按了修饰键吗（Ctrl/Shift/Alt/平台键/功能键）。
@@ -332,6 +360,20 @@ impl OptionsWindow {
             body_max_off: std::cell::Cell::new(-1.0),
             focus_handle,
             picker_busy: false,
+            theme_name_editing: false,
+            theme_name_buf: String::new(),
+            theme_name_for: String::new(),
+            theme_hex_edit: None,
+            theme_hex_buf: String::new(),
+            theme_drafts: std::collections::BTreeMap::new(),
+            theme_chan_edit: None,
+            theme_chan_buf: String::new(),
+            theme_list_scroll: ScrollHandle::new(),
+            theme_list_drag: crate::scroll::DragState::shared(),
+            theme_list_max_off: std::cell::Cell::new(-1.0),
+            theme_roles_scroll: ScrollHandle::new(),
+            theme_roles_drag: crate::scroll::DragState::shared(),
+            theme_roles_max_off: std::cell::Cell::new(-1.0),
         }
     }
 
@@ -352,6 +394,7 @@ impl OptionsWindow {
             self.page = i;
             self.open_select = None;
             self.notice = None;
+            self.clear_theme_transient();
         }
     }
 
@@ -470,7 +513,7 @@ impl OptionsWindow {
                 format!("{:.1}", nv.clamp(min as f64, max as f64))
             }
             ValueKind::Bool => (cur != "true").to_string(),
-            ValueKind::Text { .. } | ValueKind::Hidden => return,
+            ValueKind::Text { .. } | ValueKind::Hidden | ValueKind::Theme => return,
         };
         self.set_value(key, &next);
     }
@@ -491,6 +534,18 @@ impl OptionsWindow {
         // 逐键写会把半行（`.t`）也当成扩展名存进去。
         let exts = self.ext_field.read(cx).text();
         self.set_value("text.exts", &exts);
+
+        // 颜色主题页：勾选了「点击应用时未保存的主题自动保存」→ 选中主题的色稿/改名按
+        // 「保存主题色」同一口径提交（改名=另存为新主题），其它主题的草稿再逐个提交。
+        // 按**工作副本**里的开关判断：用户可能刚把它关掉再点应用。
+        if self.config.effective().ui.theme_autosave_on_apply {
+            if let Err(k) = self.commit_theme_before_apply() {
+                // 改名不合法/已存在：不应用，留窗口让用户先改（与单格非法值不应用同口径）。
+                self.notice = Some(k);
+                cx.notify();
+                return;
+            }
+        }
 
         if !option_spec::differs(&self.baseline, self.config.effective()) {
             self.notice = Some(keys::OPT_UNCHANGED);
@@ -551,11 +606,13 @@ impl OptionsWindow {
         self.edit_buf.clear();
         self.ext_synced.clear();
         self.open_select = None;
+        self.theme_drafts.clear();
+        self.clear_theme_transient();
         self.notice = Some(keys::OPT_RESET_DONE);
         cx.notify();
     }
 
-    pub(crate) fn adopt_effective(&mut self, live: Settings, svc: ConfigService) {
+    pub(crate) fn adopt_effective(&mut self, live: Settings, svc: ConfigService, cx: &mut Context<Self>) {
         self.seen_effective = live.clone();
         self.baseline = live;
         self.config = svc;
@@ -563,6 +620,28 @@ impl OptionsWindow {
         self.editing = None;
         self.edit_buf.clear();
         self.open_select = None;
+        // 主题草稿是用户还没保存的编辑：外面改了别的配置不丢它，只清瞬时输入态
+        // （文本框内容保留；选中主题真变了时 `theme_page` 会按 `theme_name_for` 同步）。
+        self.end_theme_inputs();
+        self.sync_ext_field_style(cx);
+    }
+
+    /// 把当前生效外观推给多行输入框实体。
+    ///
+    /// 选项窗自己每帧按 `seen_effective` 重算主题；但 `ext_field` 是独立
+    /// `TextField` 实体，建窗时拿的是一份样式拷贝，不推的话切主题后它还是旧底色/旧字色。
+    pub(crate) fn sync_ext_field_style(&mut self, cx: &mut Context<Self>) {
+        let theme = Theme::from_settings(&self.seen_effective);
+        let metrics = Metrics::new(
+            &theme,
+            crate::Density::from_name(&self.seen_effective.ui.density),
+        );
+        let family: SharedString = self.seen_effective.ui.font_ui_family.clone().into();
+        let size = theme.font_size(FontRole::Small);
+        self.ext_field.update(cx, |f, cx| {
+            f.set_style(theme, metrics, family, size);
+            cx.notify();
+        });
     }
 
     fn revert(&mut self, cx: &mut Context<Self>) {
@@ -574,6 +653,9 @@ impl OptionsWindow {
         // 用户可能改了多行框却没应用，撤销就该把那段没提交的字也撤掉。
         self.ext_synced.clear();
         let mut fresh = ConfigService::boot(None);
+        // 主题表要先搬回：基线若选的是自定义主题，下一行 `set("ui.theme", 名字)`
+        // 校验要看 `themes` 里有没有它（顺序反了会验证失败）。
+        fresh.replace_themes(self.baseline.themes.clone());
         let mut failed = 0;
         for (k, v) in self.baseline.flatten() {
             if option_spec::spec(k).map(|s| s.kind != ValueKind::Hidden).unwrap_or(false)
@@ -593,6 +675,9 @@ impl OptionsWindow {
             }
             let _ = self.config.set(k, &v);
         }
+        self.config.replace_themes(self.baseline.themes.clone());
+        self.theme_drafts.clear();
+        self.clear_theme_transient();
         self.notice = Some(keys::OPT_UNCHANGED);
         if failed > 0 {
             self.notice = Some(keys::OPT_ILLEGAL);
@@ -630,12 +715,25 @@ impl DumpState for OptionsWindow {
                         Widget::Folder => "folder",
                         Widget::KeyTable => "keytable",
                         Widget::Buttons => "buttons",
+                        Widget::ThemePicker => "themepicker",
                     },
                     "value": self.config.get(v.key).unwrap_or_default(),
                 }))
                 .collect::<Vec<_>>(),
             "dirty": option_spec::differs(&self.baseline, self.config.effective()),
             "notice": self.notice,
+            "theme": {
+                "selected": self.selected_theme_name(),
+                "names": Self::theme_names(self.config.effective()),
+                "custom": crate::app::theme_roles::custom_theme_names(self.config.effective()),
+                "unsaved": self.theme_drafts.keys().cloned().collect::<Vec<_>>(),
+                "current_name": self.theme_name_buf,
+                "name_editing": self.theme_name_editing,
+                "hex_editing": self
+                    .theme_hex_edit
+                    .and_then(|i| Role::ALL.get(i).map(|r| r.key())),
+                "chan_editing": self.theme_chan_edit.map(|(i, ch)| format!("{i}:{ch}")),
+            },
         })
     }
 }

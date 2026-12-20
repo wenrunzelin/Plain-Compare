@@ -379,6 +379,7 @@ impl Shell {
                     .child(self.back_home_button(&theme, metrics, cx))
                     .into_any_element()
             } else {
+                let datetime_format = self.settings().ui.datetime_format.clone();
                 crate::table::table_panel(
                     &doc.rows(),
                     theme,
@@ -388,6 +389,7 @@ impl Shell {
                     // 正在行内改名的那一格（None = 没有在改名）。
                     self.inline_edit(),
                     &self.i18n,
+                    &datetime_format,
                     cx,
                 )
             })))

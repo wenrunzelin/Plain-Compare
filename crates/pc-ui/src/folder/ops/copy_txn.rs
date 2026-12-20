@@ -17,6 +17,8 @@ pub(crate) struct CopyArgs {
     pub src_root: String,
     pub dst_root: String,
     pub items: Vec<RowRef>,
+    /// 复制前是否先备份目标文件（配置项 `file_ops.backup_before_copy`）。
+    pub backup_before_copy: bool,
 }
 
 /// `confirm` 成功后的执行作业（窗口据此起后台任务）。
@@ -26,6 +28,7 @@ pub(crate) struct CopyJob {
     pub items: Vec<RowRef>,
     pub mode: ConflictMode,
     pub prerelease: bool,
+    pub backup_before_copy: bool,
     pub cancel: CancelToken,
 }
 
@@ -137,6 +140,10 @@ impl CopyTxn {
     }
 
     /// 要不要画「先删旧」复选框：只有预检说要用户拍板时才画。
+    pub(crate) fn backup_before_copy(&self) -> bool {
+        self.args.backup_before_copy
+    }
+
     pub(crate) fn shows_prerelease(&self) -> bool {
         self.phase == TxnPhase::Confirm && self.blocked.is_none() && self.plan.disk.needs_prerelease
     }
@@ -174,6 +181,7 @@ impl CopyTxn {
             items: self.args.items.clone(),
             mode: self.args.mode,
             prerelease: self.prerelease,
+            backup_before_copy: self.args.backup_before_copy,
             cancel,
         })
     }
@@ -274,6 +282,7 @@ mod tests {
                 rel: "a.txt".into(),
                 is_dir: false,
             }],
+            backup_before_copy: true,
         }
     }
 

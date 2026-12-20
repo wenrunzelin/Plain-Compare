@@ -22,7 +22,7 @@ use std::fmt;
 use serde::{Deserialize, Deserializer};
 
 /// 本代码认识的配置版本。文件里的 `format` 比它大，说明是更新版本写的，不猜。
-pub const SUPPORTED_FORMAT: u32 = 2;
+pub const SUPPORTED_FORMAT: u32 = 3;
 
 /// 一份完整配置。
 ///
@@ -34,6 +34,7 @@ pub struct Settings {
     /// 配置版本。字段增删靠它判断，不靠猜。
     pub format: u32,
     pub ui: UiSettings,
+    pub file_ops: FileOpsSettings,
     pub diff: DiffSettings,
     /// 文本比较的全局默认（选项窗「文本比较」页）。新建文本会话从这里快照。
     pub text: TextSettings,
@@ -43,6 +44,23 @@ pub struct Settings {
     ///
     /// 这是**用户决策**（他要改键位），所以归 config 不归 state。
     pub keymap: BTreeMap<String, String>,
+    /// 用户自定义主题与对内置主题的角色色覆盖（`[themes.<名字>]` 表）。
+    ///
+    /// 与 `keymap` 一样是**表结构**，不进出 `flatten()`：由选项窗「颜色主题」页
+    /// 专门编辑，写盘由 `option_spec::to_toml` 单独输出 `[themes.<名字>]`。
+    /// - 内置主题的覆盖：`base` 为空串，`colors` 只存改过的角色；
+    /// - 自定义主题：`base` 是新增时复制的基底主题，`colors` 存全部角色色。
+    pub themes: BTreeMap<String, ThemeEntry>,
+}
+
+/// 一个用户主题条目（`config.toml` 的 `[themes.<名字>]`）。
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct ThemeEntry {
+    /// 自定义主题的基底主题名（新增时复制自哪套）；内置主题的用户覆盖为空串。
+    pub base: String,
+    /// 角色键（`Role::key()` 的 snake_case）-> `#rrggbb`。
+    pub colors: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -50,7 +68,7 @@ pub struct Settings {
 pub struct UiSettings {
     /// 语言代码（`zh-CN`）。存代码不存文件名，`.lang` 后缀由程序补。
     pub language: String,
-    /// 主题名（`light` / `dark`）。S4 起生效。
+    /// 主题名：`light` / `dark` 或 16 套样本配色（warm..obsidian），见 `pc_ui::foundation::theme`。
     pub theme: String,
     /// 界面字号（逻辑像素）。**接受整数写法**：用户手改 `18` 和 `18.0` 都算对。
     #[serde(deserialize_with = "lenient_f64")]
@@ -77,6 +95,30 @@ pub struct UiSettings {
     /// **只压"干净"的结果**：失败、取消、回滚失败、剪切源没删干净，一律照弹 ——
     /// 静默的目的是少打扰，不是把"出事了"藏起来。判据见 `CONVENTIONS`。
     pub hide_result_dialogs: bool,
+    /// 日期时间显示格式：`system`（本地年月日时分秒）/ `iso8601`（UTC）/
+    /// `relative`（刚刚 / N 分钟前 / N 小时前 / N 天前）。只影响主表「已修改」列；
+    /// 日志时间戳保持固定格式便于按列切与 grep。
+    pub datetime_format: String,
+    /// 颜色主题页：点「应用」时，还没点「保存主题色」的主题色改动也一并保存。
+    ///
+    /// 默认开：用户改完颜色直接点「应用」不会丢；关掉后必须先点「保存主题色」。
+    pub theme_autosave_on_apply: bool,
+}
+
+/// 文件操作默认行为（选项窗「常用」页）。
+///
+/// 这三项必须真有消费者才留：删除方式进 `AlignTxn`→`DeleteMode`；复制前备份进
+/// `safe_copy_file` 的覆盖前备份步骤；覆盖确认进文本保存覆盖前的确认框。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FileOpsSettings {
+    /// 删除方式：`recycle`（回收站优先，不可用先问）/ `recycle_else_permanent`
+    /// （回收站优先，不支持则直接永久删除）/ `permanent`（直接永久删除）。
+    pub delete_mode: String,
+    /// 覆盖复制前先把目标改名为 `.pcbak_*` 备份（失败可回滚）。
+    pub backup_before_copy: bool,
+    /// 保存覆盖已有文件前先弹出确认。
+    pub confirm_overwrite: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -157,11 +199,13 @@ impl Default for Settings {
         Self {
             format: SUPPORTED_FORMAT,
             ui: UiSettings::default(),
+            file_ops: FileOpsSettings::default(),
             diff: DiffSettings::default(),
             text: TextSettings::default(),
             window: WindowSettings::default(),
             log: LogSettings::default(),
             keymap: BTreeMap::new(),
+            themes: BTreeMap::new(),
         }
     }
 }
@@ -170,7 +214,8 @@ impl Default for UiSettings {
     fn default() -> Self {
         Self {
             language: "zh-CN".to_string(),
-            theme: "light".to_string(),
+            // 主题名 = 界面显示的名字（默认语言下的第一个内置主题，不写死中文）。
+            theme: crate::option_spec::builtin_theme_name(0, "zh-CN"),
             font_ui_size: 18.0,
             font_ui_family: "Segoe UI".to_string(),
             font_content_family: "Consolas".to_string(),
@@ -179,6 +224,18 @@ impl Default for UiSettings {
             density: "normal".to_string(),
             recent_mode: "count".to_string(),
             hide_result_dialogs: false,
+            datetime_format: "system".to_string(),
+            theme_autosave_on_apply: true,
+        }
+    }
+}
+
+impl Default for FileOpsSettings {
+    fn default() -> Self {
+        Self {
+            delete_mode: "recycle".to_string(),
+            backup_before_copy: true,
+            confirm_overwrite: true,
         }
     }
 }
@@ -212,22 +269,21 @@ impl Default for DiffSettings {
 pub struct TextSettings {
     /// 编码：`auto` / `utf8` / `utf16` / `ansi`。
     pub encoding: String,
-    /// 超大文件阈值（MB）：达到即**默认只读**，1..=[`HUGE_LIMIT_MB`]（128）。
+    /// 超大文件阈值（MB）：**本版固定 128，不可修改**；达到即**默认只读**。
     ///
     /// 它**不是**"能不能打开"的上限——那个由内存预算决定。这条只决定"默认给不给编辑"，
     /// 以及"多大开始算超大文件"（地址形态、未补全提示、扫描进度都挂在它上面）。
     pub huge_file_mb: u32,
-    /// **一次性完整载入**的上限（MB）：出厂 128（= 块的 2 倍），范围 1..=256，且不得小于 `chunk_mb`。
+    /// **一次性完整载入**的上限（MB）：已退役（2026-12-08 合并），恒等于 `chunk_mb`；
+    /// 留着只为旧配置能解析，`clamp` 会拉回块大小并留痕。
     ///
     /// 与 `huge_file_mb` 是两件事：这条管**怎么读**（≤ 它一次读进来，比较一次给全、
     /// 全文搜索可用），`huge_file_mb` 管**给不给编辑**（≥ 它默认只读）。
-    /// 中间那一段（20..=128 MB）是"分块读、但仍可写"。
     pub whole_load_mb: u32,
-    /// 每块读写的字节数（MB）：**唯一出处**，默认 5。
+    /// 每块读写的字节数（MB）：**唯一出处**，**本版固定 128，不可修改**（2026-12-20 搭档定）。
     ///
-    /// 代码不许再写 `5 * 1024 * 1024`——块大小要以这一项为准（扫描网格、地址粒度、
-    /// 驻留预算都从这里取）。界面把它渲染成**只读**（改了说不清后果），但配置文件
-    /// 与命令行可以改：这是"集中管理、消除硬编码"与"别让用户误改"的折中。
+    /// 代码不许再写死块大小——扫描网格、地址粒度、驻留预算都从这一项取。
+    /// 界面只读展示；配置文件/CLI 里的其它值会被 `clamp` 拉回 128 并留记录。
     pub chunk_mb: u32,
     /// 对齐方式：`diff`（最小编辑脚本）/ `strict`（位置对齐）。
     pub align: String,
@@ -258,6 +314,10 @@ pub struct TextSettings {
     /// ⚠ 设定值只是**上限**：窗口放不下时一律降到能放下的列数——
     /// 主视图没有横向滚动条，放不下还硬按 80 折就是**藏字**。
     pub wrap_cols: u32,
+    /// TAB 显示宽度（1..=16，出厂 4）：只管显示——展开列数、软换行宽度、反缩进单位。
+    pub tab_width: u32,
+    /// 差异段之间的间距行数（0..=10，出厂 2）：段首上方留白，只管显示（不占行号）。
+    pub diff_gap: u32,
     /// **脏行临时区**的上限（MB，默认 128，范围 8..=1024，两侧池化共享）。
     ///
     /// 管的是"编辑过程中改过的那些行占多少内存"：它们必须留在游标里（块被驱逐后
@@ -305,6 +365,8 @@ impl Default for TextSettings {
             // 0 = 跟随窗口宽度。出厂不锁列数：各人的窗口大小、字号都不一样，
             // 锁死一个数必然有一半人遇到"右边一大片空白"或者"放不下"。
             wrap_cols: 0,
+            tab_width: crate::text_rules::DEFAULT_TAB_WIDTH,
+            diff_gap: crate::text_rules::DEFAULT_DIFF_GAP,
             dirty_budget_mb: crate::text_rules::DEFAULT_DIRTY_BUDGET_MB,
         }
     }
@@ -418,7 +480,7 @@ pub fn parse(text: &str) -> Result<ParsedConfig, ConfigError> {
 /// 版本号字段仍叫 `format`（历史名，已进 dump 与旧配置文件，不改名）。
 type MigrationStep = fn(&mut Settings) -> Vec<ClampRecord>;
 
-const MIGRATIONS: &[(u32, MigrationStep)] = &[(1, migrate_1_to_2)];
+const MIGRATIONS: &[(u32, MigrationStep)] = &[(1, migrate_1_to_2), (2, migrate_2_to_3)];
 
 /// format 1 → 2：行尾默认改为"忽略差异"（把行尾视为格式）。
 ///
@@ -436,6 +498,54 @@ fn migrate_1_to_2(settings: &mut Settings) -> Vec<ClampRecord> {
     }]
 }
 
+/// format 2 → 3：主题从英文代号改为界面显示名（内置主题名 + 自定义主题名）。
+///
+/// 2 及以前 `ui.theme` 与主题表键/`base` 写的是代码名（`light` / `warm` / …）；
+/// 3 起配置文件里写的就是界面显示的名字（`浅色` / `暖阳` / 用户自起的名字），
+/// 记事本打开即可读改。这里按当前界面语言把旧代号译成显示名。
+fn migrate_2_to_3(settings: &mut Settings) -> Vec<ClampRecord> {
+    const LEGACY_CODES: &[&str] = &[
+        "light", "dark", "warm", "latte", "moran", "sakura", "lotus", "lilac",
+        "techblue", "lake", "celadon", "bamboo", "jade", "songshi", "dianqing",
+        "qunqing", "night", "obsidian",
+    ];
+    let lang = settings.ui.language.clone();
+    let map = |raw: &str| -> Option<String> {
+        LEGACY_CODES
+            .iter()
+            .position(|c| *c == raw)
+            .map(|i| crate::option_spec::builtin_theme_name(i, &lang))
+    };
+    let mut rec = Vec::new();
+    if let Some(new) = map(&settings.ui.theme) {
+        rec.push(ClampRecord {
+            key: "ui.theme",
+            from: settings.ui.theme.clone(),
+            to: new.clone(),
+        });
+        settings.ui.theme = new;
+    }
+    let old = std::mem::take(&mut settings.themes);
+    for (name, mut entry) in old {
+        let new_name = match map(&name) {
+            Some(n) => {
+                rec.push(ClampRecord {
+                    key: "themes",
+                    from: name.clone(),
+                    to: n.clone(),
+                });
+                n
+            }
+            None => name,
+        };
+        if let Some(b) = map(&entry.base) {
+            entry.base = b;
+        }
+        settings.themes.insert(new_name, entry);
+    }
+    rec
+}
+
 /// 沿迁移链把配置逐版升到 [`SUPPORTED_FORMAT`]；缺一步就报 [`ConfigError::MissingMigration`]。
 fn migrate(settings: &mut Settings) -> Result<Vec<ClampRecord>, ConfigError> {
     let mut rec = Vec::new();
@@ -451,6 +561,59 @@ fn migrate(settings: &mut Settings) -> Result<Vec<ClampRecord>, ConfigError> {
 }
 
 impl Settings {
+    /// 把内置主题名统一成当前界面语言的显示名（`ui.theme` / 主题表键 / `base`）。
+    ///
+    /// 配置里写的可能是别的语言的内置名（用户从别处抄来，或刚切了界面语言）；
+    /// 认出来就换成当前语言的规范写法。自定义主题名不受影响。
+    /// 切换 `ui.language` 时也会调用它，所以内存里的 `Settings` 始终是规范形。
+    pub fn canonicalize_theme_names(&mut self) -> Vec<ClampRecord> {
+        let mut rec = Vec::new();
+        let lang = self.ui.language.clone();
+        if let Some(idx) = crate::option_spec::builtin_theme_index_of(&self.ui.theme, &lang) {
+            let canon = crate::option_spec::builtin_theme_name(idx, &lang);
+            if canon != self.ui.theme {
+                rec.push(ClampRecord {
+                    key: "ui.theme",
+                    from: self.ui.theme.clone(),
+                    to: canon.clone(),
+                });
+                self.ui.theme = canon;
+            }
+        }
+        let old = std::mem::take(&mut self.themes);
+        let mut kept_direct: Vec<(String, ThemeEntry)> = Vec::new();
+        let mut aliased: Vec<(String, String, ThemeEntry)> = Vec::new();
+        for (name, mut entry) in old {
+            let canon_name = match crate::option_spec::builtin_theme_index_of(&name, &lang) {
+                Some(idx) => crate::option_spec::builtin_theme_name(idx, &lang),
+                None => name.clone(),
+            };
+            if !entry.base.is_empty() {
+                if let Some(idx) = crate::option_spec::builtin_theme_index_of(&entry.base, &lang) {
+                    entry.base = crate::option_spec::builtin_theme_name(idx, &lang);
+                }
+            }
+            if canon_name == name {
+                kept_direct.push((name, entry));
+            } else {
+                aliased.push((name, canon_name, entry));
+            }
+        }
+        // 当前语言写法的条目先落座（那才是用户当前看到的名字）；别的语言写法只补空位。
+        for (name, entry) in kept_direct {
+            self.themes.insert(name, entry);
+        }
+        for (orig, canon, entry) in aliased {
+            rec.push(ClampRecord {
+                key: "themes",
+                from: orig,
+                to: canon.clone(),
+            });
+            self.themes.entry(canon).or_insert(entry);
+        }
+        rec
+    }
+
     /// 把越界值夹回合法范围，并把空字符串还原成默认值。
     ///
     /// 返回被改动的项。规则集中在这里，是为了"范围只有一个出处"——
@@ -519,7 +682,6 @@ impl Settings {
         // 主题名、语言代码、字体族都没有"空"这个合法值。
         for (key, field, fallback) in [
             ("ui.language", &mut self.ui.language, &d.ui.language),
-            ("ui.theme", &mut self.ui.theme, &d.ui.theme),
             (
                 "ui.font_content_family",
                 &mut self.ui.font_content_family,
@@ -538,18 +700,18 @@ impl Settings {
 
         // 文本比较的默认值：阈值夹到硬线内，三个枚举空就落默认，
         // 扩展名列表过一遍规整（用户在 TOML 里怎么写都行，落盘统一成规范形）。
+        // 超大文件阈值与块大小：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。
+        // 上下界取同一个值 = 128：旧配置里的 5 / 64 拉回 128 并留一条记录。
         rec.extend(clamp_u32(
             "text.huge_file_mb",
             &mut self.text.huge_file_mb,
-            1,
+            crate::text_rules::DEFAULT_HUGE_MB,
             crate::text_rules::HUGE_LIMIT_MB,
         ));
-        // 块大小：允许在配置文件里改（1..=128 MB），但要夹在合理范围内——
-        // 128 MB 以上的块读一次要上百毫秒，1 MB 以下会让毛刺池忙死。
         rec.extend(clamp_u32(
             "text.chunk_mb",
             &mut self.text.chunk_mb,
-            crate::text_rules::CHUNK_MIN_MB,
+            crate::text_rules::DEFAULT_CHUNK_MB,
             crate::text_rules::CHUNK_MAX_MB,
         ));
         // 一次性载入：先夹范围，再保证**不小于一块**（比一块还小就没法"整篇载入"）。
@@ -570,6 +732,19 @@ impl Settings {
             });
             self.text.whole_load_mb = self.text.chunk_mb;
         }
+        // 显示两项：TAB 显示宽度（1..=16）与差异段间距（0..=10），只管显示。
+        rec.extend(clamp_u32(
+            "text.tab_width",
+            &mut self.text.tab_width,
+            crate::text_rules::TAB_WIDTH_MIN,
+            crate::text_rules::TAB_WIDTH_MAX,
+        ));
+        rec.extend(clamp_u32(
+            "text.diff_gap",
+            &mut self.text.diff_gap,
+            0,
+            crate::text_rules::DIFF_GAP_MAX,
+        ));
         for (key, field, fallback) in [
             ("text.encoding", &mut self.text.encoding, &d.text.encoding),
             ("text.align", &mut self.text.align, &d.text.align),
@@ -668,6 +843,142 @@ impl Settings {
             self.ui.recent_mode = d.ui.recent_mode.clone();
         }
 
+        // 日期格式：同样只认三个已知值，写错退回默认（没有排序意义的枚举不做边界夹取）。
+        const DATETIME_FORMATS: [&str; 3] = ["system", "iso8601", "relative"];
+        if !DATETIME_FORMATS.contains(&self.ui.datetime_format.as_str()) {
+            rec.push(ClampRecord {
+                key: "ui.datetime_format",
+                from: self.ui.datetime_format.clone(),
+                to: d.ui.datetime_format.clone(),
+            });
+            self.ui.datetime_format = d.ui.datetime_format.clone();
+        }
+
+        // 删除方式同理：不认识的写法退回「回收站优先」。
+        const DELETE_MODES: [&str; 3] = ["recycle", "recycle_else_permanent", "permanent"];
+        if !DELETE_MODES.contains(&self.file_ops.delete_mode.as_str()) {
+            rec.push(ClampRecord {
+                key: "file_ops.delete_mode",
+                from: self.file_ops.delete_mode.clone(),
+                to: d.file_ops.delete_mode.clone(),
+            });
+            self.file_ops.delete_mode = d.file_ops.delete_mode.clone();
+        }
+
+        // 主题名：配置文件里写的应当是当前界面语言的显示名；用户抄了别的语言写法
+        // （`Light` 等）先统一成当前语言，再往下校验。
+        let lang = self.ui.language.clone();
+        rec.extend(self.canonicalize_theme_names());
+        let default_theme = crate::option_spec::builtin_theme_name(0, &lang);
+
+        // 主题表：名字 / 基底 / 角色键 / 色值都要能认。坏项剔除并如实留痕，不静默。
+        // - 内置主题的条目只能是"覆盖"（base 强制清空）；
+        // - 非内置主题必须有 base（否则它没有可解析的色板），自指 / 找不到的基底退回默认主题；
+        // - 颜色值统一成小写 `#rrggbb`，未知角色键直接丢弃。
+        let old_themes = std::mem::take(&mut self.themes);
+        let mut kept: BTreeMap<String, ThemeEntry> = BTreeMap::new();
+        for (name, entry) in old_themes {
+            let builtin_idx = crate::option_spec::builtin_theme_index_of(&name, &lang);
+            if builtin_idx.is_none() && !crate::option_spec::valid_theme_name(&name) {
+                rec.push(ClampRecord {
+                    key: "themes",
+                    from: name.clone(),
+                    to: "removed: bad theme name".to_string(),
+                });
+                continue;
+            }
+            let mut base = entry.base.trim().to_string();
+            if builtin_idx.is_some() {
+                base.clear();
+            } else if base.is_empty() {
+                rec.push(ClampRecord {
+                    key: "themes",
+                    from: name.clone(),
+                    to: "removed: custom theme needs base".to_string(),
+                });
+                continue;
+            } else if base == name {
+                rec.push(ClampRecord {
+                    key: "themes",
+                    from: format!("{name}.base={base}"),
+                    to: default_theme.clone(),
+                });
+                base = default_theme.clone();
+            } else if let Some(bidx) = crate::option_spec::builtin_theme_index_of(&base, &lang) {
+                base = crate::option_spec::builtin_theme_name(bidx, &lang);
+            } else if !crate::option_spec::valid_theme_name(&base) {
+                rec.push(ClampRecord {
+                    key: "themes",
+                    from: format!("{name}.base={base}"),
+                    to: default_theme.clone(),
+                });
+                base = default_theme.clone();
+            }
+            let mut colors: BTreeMap<String, String> = BTreeMap::new();
+            for (rk, raw) in entry.colors {
+                let known = crate::foundation::theme::Role::ALL
+                    .iter()
+                    .any(|r| r.key() == rk);
+                if !known {
+                    rec.push(ClampRecord {
+                        key: "themes",
+                        from: format!("{name}.{rk}"),
+                        to: "removed: unknown role".to_string(),
+                    });
+                    continue;
+                }
+                match crate::option_spec::normalize_hex_color(&raw) {
+                    Some(hex) => {
+                        colors.insert(rk, hex);
+                    }
+                    None => rec.push(ClampRecord {
+                        key: "themes",
+                        from: format!("{name}.{rk}={raw}"),
+                        to: "removed: bad color".to_string(),
+                    }),
+                }
+            }
+            if base.is_empty() && colors.is_empty() {
+                continue; // 空覆盖 = 没改，不留空表
+            }
+            kept.insert(name, ThemeEntry { base, colors });
+        }
+        // 基底指向不存在的自定义主题：退回默认主题（先收齐再查，允许基底写在后头）。
+        let names: Vec<String> = kept.keys().cloned().collect();
+        for entry in kept.values_mut() {
+            if entry.base.is_empty() {
+                continue;
+            }
+            let base_is_builtin =
+                crate::option_spec::builtin_theme_index_of(&entry.base, &lang).is_some();
+            if !base_is_builtin && !names.iter().any(|n| n == &entry.base) {
+                rec.push(ClampRecord {
+                    key: "themes",
+                    from: format!("base={}", entry.base),
+                    to: default_theme.clone(),
+                });
+                entry.base = default_theme.clone();
+            }
+        }
+        self.themes = kept;
+
+        // 当前主题必须指向内置主题或已登记的自定义主题；认不出退回默认主题。
+        let theme_ok = crate::option_spec::builtin_theme_index_of(&self.ui.theme, &lang).is_some()
+            || self
+                .themes
+                .get(&self.ui.theme)
+                .map(|e| !e.base.is_empty())
+                .unwrap_or(false);
+        if !theme_ok {
+            let from = self.ui.theme.clone();
+            rec.push(ClampRecord {
+                key: "ui.theme",
+                from,
+                to: default_theme.clone(),
+            });
+            self.ui.theme = default_theme;
+        }
+
         rec
     }
 
@@ -680,6 +991,10 @@ impl Settings {
             ("format", self.format.to_string()),
             ("ui.language", self.ui.language.clone()),
             ("ui.theme", self.ui.theme.clone()),
+            (
+                "ui.theme_autosave_on_apply",
+                self.ui.theme_autosave_on_apply.to_string(),
+            ),
             ("ui.font_ui_size", self.ui.font_ui_size.to_string()),
             ("ui.font_ui_family", self.ui.font_ui_family.clone()),
             (
@@ -696,6 +1011,16 @@ impl Settings {
             (
                 "ui.hide_result_dialogs",
                 self.ui.hide_result_dialogs.to_string(),
+            ),
+            ("ui.datetime_format", self.ui.datetime_format.clone()),
+            ("file_ops.delete_mode", self.file_ops.delete_mode.clone()),
+            (
+                "file_ops.backup_before_copy",
+                self.file_ops.backup_before_copy.to_string(),
+            ),
+            (
+                "file_ops.confirm_overwrite",
+                self.file_ops.confirm_overwrite.to_string(),
             ),
             ("diff.level", self.diff.level.to_string()),
             ("diff.crc_sample_mb", self.diff.crc_sample_mb.to_string()),
@@ -730,6 +1055,8 @@ impl Settings {
             ("text.huge_warn", self.text.huge_warn.to_string()),
             ("text.show_ws", self.text.show_ws.to_string()),
             ("text.wrap_cols", self.text.wrap_cols.to_string()),
+            ("text.tab_width", self.text.tab_width.to_string()),
+            ("text.diff_gap", self.text.diff_gap.to_string()),
             ("text.dirty_budget_mb", self.text.dirty_budget_mb.to_string()),
             ("text.exts", self.text.exts.clone()),
             ("window.width", self.window.width.to_string()),
@@ -840,17 +1167,41 @@ fn clamp_u32(key: &'static str, v: &mut u32, lo: u32, hi: u32) -> Option<ClampRe
 mod tests {
     use super::*;
 
-    /// 出厂值：超大文件 128 MB、块 64 MB（2026-12-08 由 8 改来）。
+    /// **出厂值**：超大文件 128 MB、块 128 MB（2026-12-20 对齐；块此前为 64）。
     ///
     /// 128 是"提示线"（不是能不能打开的上限）；块大小是**唯一输入**：
-    /// 地址粒度、驻留预算、预取量都从它推。64 是"当前默认"，128 是"设计目标"
-    /// （上限已放开到 128，见 `CHUNK_MAX_MB`）——先把 64 跑稳，之后只改配置。
+    /// 地址粒度、驻留预算、预取量都从它推；整篇上限 ≡ 块大小（≤128 MB 整篇比较，
+    /// >128 MB 按 128 MB 块读且默认只读）。
     #[test]
     fn factory_values_for_huge_and_chunk() {
         let s = Settings::default();
         assert_eq!(s.text.huge_file_mb, 128);
-        assert_eq!(s.text.chunk_mb, 64);
+        assert_eq!(s.text.chunk_mb, 128);
         assert_eq!(s.text.chunk_mb, crate::text_rules::DEFAULT_CHUNK_MB);
+        assert_eq!(s.text.chunk_mb, s.text.huge_file_mb, "块大小与超大文件阈值同线");
+    }
+
+    /// 显示两项（TAB 宽度 1..=16 默认 4 / 差异段间距 0..=10 默认 2）：可调、越界被拒或被夹。
+    #[test]
+    fn display_options_default_and_bounds() {
+        let mut s = Settings::default();
+        assert_eq!(s.text.tab_width, 4);
+        assert_eq!(s.text.diff_gap, 2);
+        assert!(crate::option_spec::apply(&mut s, "text.tab_width", "8").is_ok());
+        assert_eq!(s.text.tab_width, 8);
+        assert!(crate::option_spec::apply(&mut s, "text.tab_width", "0").is_err());
+        assert!(crate::option_spec::apply(&mut s, "text.tab_width", "17").is_err());
+        assert!(crate::option_spec::apply(&mut s, "text.diff_gap", "0").is_ok());
+        assert_eq!(s.text.diff_gap, 0);
+        assert!(crate::option_spec::apply(&mut s, "text.diff_gap", "11").is_err());
+        // 手改越界 → clamp 拉回并留痕
+        s.text.tab_width = 99;
+        s.text.diff_gap = 99;
+        let recs = s.clamp();
+        assert_eq!(s.text.tab_width, 16);
+        assert_eq!(s.text.diff_gap, 10);
+        assert!(recs.iter().any(|r| r.key == "text.tab_width"));
+        assert!(recs.iter().any(|r| r.key == "text.diff_gap"));
     }
 
     /// **整篇上限 ≡ 块大小**（2026-12-08 合并）：整篇就是一块，不再有第二个量。
@@ -861,11 +1212,10 @@ mod tests {
     fn whole_load_equals_chunk_after_clamp() {
         let mut s = Settings::default();
         assert_eq!(s.text.whole_load_mb, s.text.chunk_mb);
-        // 旧配置文件里写成别的值 → clamp 拉回块大小，并**留一条记录**（不静默改）
-        s.text.chunk_mb = 64;
+        // 旧配置文件里写成别的值 → clamp 拉回块大小（本版块固定 128），并**留一条记录**
         s.text.whole_load_mb = 3;
         let recs = s.clamp();
-        assert_eq!(s.text.whole_load_mb, 64, "整篇上限要跟着块大小");
+        assert_eq!(s.text.whole_load_mb, 128, "整篇上限要跟着块大小");
         assert!(
             recs.iter().any(|r| r.key == "text.whole_load_mb"),
             "拉回时必须有记录"
@@ -877,49 +1227,49 @@ mod tests {
         );
     }
 
-    /// 块大小：**配置里可改、界面上只读**。
+    /// 块大小：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。
     ///
-    /// 这条验的是"它不是硬编码"：`apply` 能改（配置文件/CLI 走同一条路），
-    /// 越界的值会被夹回 `CHUNK_MIN_MB..=CHUNK_MAX_MB`（现在是 1..=128）。
+    /// 界面只读；CLI/导入走 `apply`，非 128 的整数值一律范围报错；
+    /// 手改配置文件写成旧值（64）或别的值 → clamp 拉回 128 并留记录。
     #[test]
-    fn chunk_mb_is_configurable_but_bounded() {
+    fn chunk_mb_is_fixed_at_128_in_this_version() {
         let mut s = Settings::default();
-        assert_eq!(s.text.chunk_mb, crate::text_rules::DEFAULT_CHUNK_MB);
-        assert!(crate::option_spec::apply(&mut s, "text.chunk_mb", "8").is_ok());
-        assert_eq!(s.text.chunk_mb, 8, "配置文件里写 8 就该是 8");
-        assert!(
-            crate::option_spec::apply(&mut s, "text.chunk_mb", "0").is_err(),
-            "0 不行（块数会暴涨）"
-        );
-        // 128 现在是**允许**的（设计目标）：上限抬到 128 之后，
-        // "64 稳 → 128" 这一步才只需要改配置、不改代码。
-        assert!(
-            crate::option_spec::apply(&mut s, "text.chunk_mb", "128").is_ok(),
-            "128 是设计目标，必须允许"
-        );
-        assert!(
-            crate::option_spec::apply(&mut s, "text.chunk_mb", "129").is_err(),
-            "129 超上限"
-        );
-
-        // 手改配置文件写出 999 → clamp 收回上限
-        s.text.chunk_mb = 999;
-        let _ = s.clamp();
-        assert_eq!(s.text.chunk_mb, crate::text_rules::CHUNK_MAX_MB);
+        assert_eq!(s.text.chunk_mb, 128);
+        assert!(crate::option_spec::apply(&mut s, "text.chunk_mb", "128").is_ok());
+        for v in ["0", "8", "64", "129"] {
+            assert!(
+                crate::option_spec::apply(&mut s, "text.chunk_mb", v).is_err(),
+                "{v} 不该被接受"
+            );
+        }
+        // 旧配置 / 手改写出 64 或 999 → clamp 拉回 128 并留记录
+        for old in [64u32, 999] {
+            s.text.chunk_mb = old;
+            let recs = s.clamp();
+            assert_eq!(s.text.chunk_mb, 128);
+            assert!(
+                recs.iter().any(|r| r.key == "text.chunk_mb"),
+                "拉回时必须留记录"
+            );
+        }
     }
 
-    /// 超大文件阈值：可以往下调（老机器更保守），到 128 为止，129 被拒。
+    /// 超大文件阈值：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。
     #[test]
-    fn huge_threshold_is_user_adjustable_up_to_128() {
+    fn huge_threshold_is_fixed_at_128_in_this_version() {
         let mut s = Settings::default();
-        assert!(crate::option_spec::apply(&mut s, "text.huge_file_mb", "32").is_ok());
-        assert_eq!(s.text.huge_file_mb, 32);
         assert!(crate::option_spec::apply(&mut s, "text.huge_file_mb", "128").is_ok());
-        assert!(
-            crate::option_spec::apply(&mut s, "text.huge_file_mb", "129").is_err(),
-            "129 超出本版边界（下一版做多系统适配时再放开）"
-        );
-        assert!(crate::option_spec::apply(&mut s, "text.huge_file_mb", "0").is_err());
+        for v in ["0", "5", "32", "64", "129"] {
+            assert!(
+                crate::option_spec::apply(&mut s, "text.huge_file_mb", v).is_err(),
+                "{v} 不该被接受"
+            );
+        }
+        // 旧配置里的 5 → clamp 拉回 128 并留记录
+        s.text.huge_file_mb = 5;
+        let recs = s.clamp();
+        assert_eq!(s.text.huge_file_mb, 128);
+        assert!(recs.iter().any(|r| r.key == "text.huge_file_mb"));
     }
 
     use super::*;
@@ -974,6 +1324,38 @@ mod tests {
     }
 
     #[test]
+    fn datetime_and_file_ops_clamp_unknown_enum_values() {
+        let parsed = parse(
+            "[ui]\ndatetime_format = \"weird\"\n[file_ops]\ndelete_mode = \"nope\"\nbackup_before_copy = false\nconfirm_overwrite = false\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.settings.ui.datetime_format, "system");
+        assert_eq!(parsed.settings.file_ops.delete_mode, "recycle");
+        assert!(!parsed.settings.file_ops.backup_before_copy);
+        assert!(!parsed.settings.file_ops.confirm_overwrite);
+        assert_eq!(parsed.clamps.len(), 2, "{:?}", parsed.clamps);
+    }
+
+    #[test]
+    fn new_option_specs_apply_to_settings() {
+        let mut s = Settings::default();
+        for (k, v) in [
+            ("ui.datetime_format", "relative"),
+            ("file_ops.delete_mode", "permanent"),
+            ("file_ops.backup_before_copy", "false"),
+            ("file_ops.confirm_overwrite", "false"),
+        ] {
+            crate::option_spec::apply(&mut s, k, v).unwrap_or_else(|e| panic!("{k}: {e}"));
+        }
+        assert_eq!(s.ui.datetime_format, "relative");
+        assert_eq!(s.file_ops.delete_mode, "permanent");
+        assert!(!s.file_ops.backup_before_copy);
+        assert!(!s.file_ops.confirm_overwrite);
+        assert!(crate::option_spec::apply(&mut s, "ui.datetime_format", "nope").is_err());
+        assert!(crate::option_spec::apply(&mut s, "file_ops.delete_mode", "nope").is_err());
+    }
+
+    #[test]
     fn empty_file_parses_to_default() {
         let parsed = parse("").unwrap();
         assert_eq!(parsed.settings, Settings::default());
@@ -1021,7 +1403,7 @@ theme = ""
         )
         .unwrap();
         assert_eq!(parsed.settings.ui.language, "zh-CN");
-        assert_eq!(parsed.settings.ui.theme, "light");
+        assert_eq!(parsed.settings.ui.theme, "浅色", "空主题名落回默认语言的第一个内置主题");
         assert_eq!(parsed.clamps.len(), 2);
     }
 
@@ -1067,6 +1449,41 @@ theme = ""
 
     /// F2-12：迁移链必须覆盖 `1..SUPPORTED_FORMAT` 的每一版；缺步要报错，不静默跳版。
     #[test]
+    fn format_2_theme_codes_migrate_to_display_names() {
+        // format 2 的老配置用英文代号（warm / sakura / light）当主题名；
+        // format 3 起配置里写界面显示名，迁移按当前界面语言译过去并留痕。
+        let old = parse(
+            "format = 2\n[ui]\ntheme = \"warm\"\n[themes.MyTheme]\nbase = \"sakura\"\n[themes.MyTheme.colors]\nsurface = \"#010203\"\n[themes.light.colors]\naccent = \"#112233\"\n",
+        )
+        .unwrap();
+        assert_eq!(old.settings.ui.theme, "暖阳");
+        assert_eq!(old.settings.themes["MyTheme"].base, "樱粉");
+        assert_eq!(old.settings.themes["浅色"].colors["accent"], "#112233");
+        assert!(
+            old.clamps.iter().any(|r| r.key == "ui.theme"),
+            "迁移要留痕：{:?}",
+            old.clamps
+        );
+    }
+
+    #[test]
+    fn switching_language_renames_builtin_themes_and_keeps_custom_names() {
+        let mut s = Settings::default();
+        assert_eq!(s.ui.theme, "浅色");
+        s.themes.insert(
+            "我的主题".into(),
+            ThemeEntry {
+                base: "浅色".into(),
+                colors: BTreeMap::new(),
+            },
+        );
+        crate::option_spec::apply(&mut s, "ui.language", "en-US").unwrap();
+        assert_eq!(s.ui.theme, "Light", "内置主题名跟着界面语言走");
+        assert!(s.themes.contains_key("我的主题"), "自定义名字不翻译");
+        assert_eq!(s.themes["我的主题"].base, "Light", "基底的内置名也译过去");
+    }
+
+    #[test]
     fn migration_chain_covers_every_supported_version() {
         for v in 1..SUPPORTED_FORMAT {
             assert!(
@@ -1088,16 +1505,18 @@ theme = ""
     #[test]
     fn unknown_keys_are_ignored_not_fatal() {
         // 旧版本里被删掉的键、或用户手写错的键，都不该让整份配置失效。
+        // format 1 的老代号 \"dark\" 会在迁移链里译成当前语言的显示名。
         let parsed = parse("format = 1\n[ui]\ntheme = \"dark\"\ngone_in_v2 = true\n").unwrap();
-        assert_eq!(parsed.settings.ui.theme, "dark");
+        assert_eq!(parsed.settings.ui.theme, "深色");
     }
 
     #[test]
     fn flatten_covers_every_documented_key() {
         let flat = Settings::default().flatten();
-        // 42 项：format + ui×10 + diff×8 + text×15（chunk_mb + whole_load_mb
-        // + dirty_budget_mb + pair_min）+ window×3 + session×2 + log×3。
-        assert_eq!(flat.len(), 42, "登记项数变了就同步文档");
+        // 49 项：format + ui×12（含 datetime_format / theme_autosave_on_apply）+ file_ops×3
+        // + diff×8 + text×17（含 chunk_mb / whole_load_mb / dirty_budget_mb / pair_min /
+        // tab_width / diff_gap）+ window×3 + session×2 + log×3。主题表 `themes` 不进 flatten（同 keymap）。
+        assert_eq!(flat.len(), 49, "登记项数变了就同步文档");
         for (k, _) in &flat {
             assert!(!k.is_empty());
         }

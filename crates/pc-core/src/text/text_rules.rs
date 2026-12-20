@@ -14,11 +14,11 @@
 
 /// 超大文件阈值的**软件硬线**（MB）。超过它一律按超大文件处理，用户不能越过。
 pub const HUGE_LIMIT_MB: u32 = 128;
-/// 超大文件的出厂阈值（MB）：默认就用满上限 128。
+/// 超大文件的出厂阈值（MB）：**本版固定 128，不可修改**（2026-12-20 搭档定）。
 ///
 /// 这条线是**默认策略**，不是"能不能打开"——能不能打开由内存预算（`pc_core::budget`）
-/// 与只读/可写分档决定。用户可以把 128 往下调（老机器更保守），**往上抬要等下一版**
-/// 的多系统/多芯片适配：那时才有把握说"这台机器扛得住 512 MB 的可写会话"。
+/// 与只读/可写分档决定。界面只读、配置/导入里的其它值都被夹回 128；
+/// 放开往上/往下调（含多系统/多芯片适配）等下一版。
 /// 配对相似度门槛的出厂值（0..=1000 的 Dice 分）。
 ///
 /// 300 = "共同词不到三分之一"就不配成"改过"。实测基准文件：
@@ -28,10 +28,11 @@ pub const DEFAULT_PAIR_MIN: u32 = crate::text::align::PAIR_MIN;
 pub const DEFAULT_HUGE_MB: u32 = 128;
 /// 块大小的**默认值**（MB）。真值在设置里（`text.chunk_mb`），这里只作出厂值。
 ///
-/// 为什么界面上不可改：它同时决定地址粒度（`X%-Y-Z` 的 Y）、扫描网格、驻留预算，
-/// 改它等于一次改三件东西。**但它不是硬编码**——配置文件的 `text.chunk_mb` 才是
-/// 唯一出处，程序只读那一份；界面不给改，是因为"改了说不清后果"，不是因为写死了。
-pub const DEFAULT_CHUNK_MB: u32 = 64;
+/// 出厂 128，与超大文件阈值（[`DEFAULT_HUGE_MB`]）对齐（2026-12-20 搭档定）：
+/// ≤ 128 MB 整篇一次载入、比较一次给全；> 128 MB 按 128 MB 块读且默认只读。
+/// 它同时决定地址粒度（`X%-Y-Z` 的 Y）、扫描网格、驻留预算，
+/// **本版固定 128 MB，不可修改**（界面只读、配置/导入里的其它值夹回 128）。
+pub const DEFAULT_CHUNK_MB: u32 = 128;
 
 /// **一次性完整载入**的上限（MB）：意愿值，默认 128。
 ///
@@ -62,6 +63,20 @@ pub const DEFAULT_DIRTY_BUDGET_MB: u32 = 128;
 pub const DIRTY_BUDGET_MIN_MB: u32 = 8;
 pub const DIRTY_BUDGET_MAX_MB: u32 = 1024;
 
+/// TAB 显示宽度的出厂值（旧层 OPT-E-11）：展开到下一个 `tab_width` 的倍数。
+///
+/// **只管显示**（画行、列定位、软换行宽度、反缩进单位），不改变文件内容与比较结论。
+pub const DEFAULT_TAB_WIDTH: u32 = 4;
+pub const TAB_WIDTH_MIN: u32 = 1;
+pub const TAB_WIDTH_MAX: u32 = 16;
+
+/// 差异段之间的间距行数（旧层 OPT-E-12 / TD-048「分段间距 2」）。
+///
+/// **只管显示**：连续非 `Same` 行构成一个差异段，段首上方留出 `diff_gap` 行高的空白，
+/// 让相邻差异段一眼能分清；不占行号、不改对齐、不改编辑坐标。0 = 不留间距。
+pub const DEFAULT_DIFF_GAP: u32 = 2;
+pub const DIFF_GAP_MAX: u32 = 10;
+
 /// 一次性载入允许的范围（MB）。
 ///
 /// - 小于 1 MB：连一个小配置文件都要走分块，白白多一层；
@@ -69,14 +84,11 @@ pub const DIRTY_BUDGET_MAX_MB: u32 = 1024;
 pub const WHOLE_LOAD_MIN_MB: u32 = 1;
 pub const WHOLE_LOAD_MAX_MB: u32 = 256;
 
-/// 块大小允许的范围（MB）。**不是"推荐范围"，是"物理上限"**：
+/// 块大小的范围常量（MB）：物理上限（读一块上百毫秒 / 驻留过大）。
 ///
-/// - 小于 1 MB：块数暴涨（1 GB → 上千块），毛刺池与索引开销压过收益；
-/// - 大于 128 MB：读一块要上百毫秒，滚动会掉帧；驻留 4 块也超过 512 MB。
-///
-/// **128 是"设计目标"，64 是"当前默认"**（2026-12-08 定）：把上限抬到 128，
-/// 是为了让"块大小"成为**唯一的输入**——流程按 128 做，
-/// 先把 64 跑稳，之后只改配置里的 `text.chunk_mb` 就能上 128，代码不动。
+/// **本版固定使用 [`DEFAULT_CHUNK_MB`] = 128**（2026-12-20 搭档定）：配置与导入的
+/// 其它值都被夹回 128，`option_spec` 的范围也是 128..=128；这两个常量保留给
+/// 派生测试与下一版放开时用。
 pub const CHUNK_MIN_MB: u32 = 1;
 pub const CHUNK_MAX_MB: u32 = 128;
 
@@ -262,7 +274,8 @@ impl Default for Inline {
 pub struct TextRules {
     /// 编码。默认自动检测。
     pub encoding: Encoding,
-    /// 超大文件阈值（MB）：达到即**只读** + 按 [`CHUNK_MB`] 分块载入。1..=[`HUGE_LIMIT_MB`]。
+    /// 超大文件阈值（MB）：**本版固定 128，不可修改**；达到即**默认只读** +
+    /// 超过它按 [`DEFAULT_CHUNK_MB`] 分块载入。旧记录里的旧值会被 `clamp_huge` 收回 128。
     pub huge_file_mb: u32,
     /// 对齐方式。默认最小编辑脚本（diff）。
     pub align: TextAlign,
@@ -292,6 +305,10 @@ pub struct TextRules {
     ///
     /// 关掉 = 直接按分块只读打开。这是**这条会话**的口径，不影响别的会话。
     pub huge_warn: bool,
+    /// TAB 显示宽度（1..=16，出厂 4）：只管显示（展开列数 / 软换行 / 反缩进单位）。
+    pub tab_width: u32,
+    /// 差异段之间的间距行数（0..=10，出厂 2）：段首上方留白的行数，只管显示。
+    pub diff_gap: u32,
 }
 
 impl Default for TextRules {
@@ -316,15 +333,19 @@ impl Default for TextRules {
             wrap_cols: 0,
             show_ws: true,
             huge_warn: true,
+            tab_width: DEFAULT_TAB_WIDTH,
+            diff_gap: DEFAULT_DIFF_GAP,
         }
     }
 }
 
 impl TextRules {
-    /// 把阈值夹回 1..=硬线。**读配置、界面收集、导入旧配置都过它**——
-    /// 存着一个 100 只会让界面显示一个"看起来生效"的数。
-    pub fn clamp_huge(v: u32) -> u32 {
-        v.clamp(1, HUGE_LIMIT_MB)
+    /// 超大文件阈值：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。
+    ///
+    /// 无论传进来什么（旧配置里的 5、界面输入、导入），一律回到 [`DEFAULT_HUGE_MB`]；
+    /// 下一版放开多系统/多芯片适配时，只改这里与 `option_spec` 的范围。
+    pub fn clamp_huge(_v: u32) -> u32 {
+        DEFAULT_HUGE_MB
     }
 
     /// 把脏行预算夹进 [`DIRTY_BUDGET_MIN_MB`]..=[`DIRTY_BUDGET_MAX_MB`]。
@@ -335,6 +356,16 @@ impl TextRules {
     /// 把"每行最多几列"夹进 0..=[`WRAP_COLS_MAX`]。
     pub fn clamp_wrap(v: u32) -> u32 {
         v.min(WRAP_COLS_MAX)
+    }
+
+    /// 把 TAB 显示宽度夹进 [`TAB_WIDTH_MIN`]..=[`TAB_WIDTH_MAX`]。
+    pub fn clamp_tab_width(v: u32) -> u32 {
+        v.clamp(TAB_WIDTH_MIN, TAB_WIDTH_MAX)
+    }
+
+    /// 把差异段间距夹进 0..=[`DIFF_GAP_MAX`]。
+    pub fn clamp_diff_gap(v: u32) -> u32 {
+        v.min(DIFF_GAP_MAX)
     }
 
     /// 从**全局默认配置**造一份文本规则（新建文本会话时的起点）。
@@ -371,6 +402,8 @@ impl TextRules {
             wrap_cols: Self::clamp_wrap(t.wrap_cols),
             show_ws: t.show_ws,
             huge_warn: t.huge_warn,
+            tab_width: Self::clamp_tab_width(t.tab_width),
+            diff_gap: Self::clamp_diff_gap(t.diff_gap),
         }
         // 配置是手改的，什么都可能有：走一遍与记录同一条收窄路径。
         .normalize()
@@ -381,6 +414,8 @@ impl TextRules {
         Self {
             huge_file_mb: Self::clamp_huge(self.huge_file_mb),
             wrap_cols: Self::clamp_wrap(self.wrap_cols),
+            tab_width: Self::clamp_tab_width(self.tab_width),
+            diff_gap: Self::clamp_diff_gap(self.diff_gap),
             ..self
         }
     }
@@ -517,21 +552,44 @@ mod tests {
     }
 
     #[test]
-    fn clamp_keeps_the_threshold_inside_the_hard_line() {
-        assert_eq!(TextRules::clamp_huge(0), 1, "0 不是合法阈值");
-        assert_eq!(TextRules::clamp_huge(5), 5);
-        assert_eq!(TextRules::clamp_huge(20), 20);
-        assert_eq!(
-            TextRules::clamp_huge(21),
-            21,
-            "21 在新硬线（128）之内，不该被夹"
-        );
-        assert_eq!(
-            TextRules::clamp_huge(129),
-            crate::text_rules::HUGE_LIMIT_MB,
-            "越过硬线才夹"
-        );
-        assert_eq!(TextRules::clamp_huge(9_999), crate::text_rules::HUGE_LIMIT_MB);
+    fn huge_threshold_is_fixed_at_128_in_this_version() {
+        // 本版固定 128：旧配置的 5、界面/导入传进来的任何值都回到 128。
+        for v in [0, 5, 20, 21, 64, 128, 129, 9_999] {
+            assert_eq!(
+                TextRules::clamp_huge(v),
+                crate::text_rules::DEFAULT_HUGE_MB,
+                "{v} 应固定为 128"
+            );
+        }
+        assert_eq!(crate::text_rules::DEFAULT_HUGE_MB, 128);
+        assert_eq!(crate::text_rules::HUGE_LIMIT_MB, 128);
+    }
+
+    #[test]
+    fn tab_width_and_diff_gap_map_from_settings_and_clamp() {
+        assert_eq!(DEFAULT_TAB_WIDTH, 4);
+        assert_eq!(DEFAULT_DIFF_GAP, 2);
+        let mut s = crate::Settings::default();
+        assert_eq!(s.text.tab_width, 4);
+        assert_eq!(s.text.diff_gap, 2);
+        // 全局默认 → 会话规则照抄（两个方向都认：改大 TAB 宽、关掉段间距）
+        s.text.tab_width = 8;
+        s.text.diff_gap = 0;
+        let r = TextRules::from_settings(&s);
+        assert_eq!(r.tab_width, 8);
+        assert_eq!(r.diff_gap, 0);
+        // 越界收窄：TAB 宽 1..=16、间距 0..=10
+        assert_eq!(TextRules::clamp_tab_width(0), 1);
+        assert_eq!(TextRules::clamp_tab_width(99), 16);
+        assert_eq!(TextRules::clamp_diff_gap(99), 10);
+        let dirty = TextRules {
+            tab_width: 0,
+            diff_gap: 99,
+            ..TextRules::default()
+        }
+        .normalize();
+        assert_eq!(dirty.tab_width, 1);
+        assert_eq!(dirty.diff_gap, 10);
     }
 
     #[test]
@@ -557,11 +615,13 @@ mod tests {
             ignore_case: true,
             ignore_eol: false,
             pair_min: 275,
-            // 这三项也要真走一遍读写：它们是**按会话存**的显示口径，
+            // 这几项也要真走一遍读写：它们是**按会话存**的显示口径，
             // 落盘丢了就等于每次打开会话都回到出厂值。
             wrap_cols: 120,
             show_ws: false,
             huge_warn: false,
+            tab_width: 8,
+            diff_gap: 3,
         };
         let text = serde_json::to_string(&r).unwrap();
         // 落盘用可读值，不是数字下标：手改 state.json 的人能看懂。
@@ -587,14 +647,15 @@ mod tests {
 mod chunk_default_tests {
     use super::*;
 
-    /// 出厂值必须**自洽**：块大小在范围内、整篇上限至少是块的 2 倍。
+    /// 出厂值必须**自洽**：块大小在范围内、整篇上限 ≡ 块大小，且与超大文件阈值对齐为 128。
     ///
-    /// 为什么要求 2 倍：等于 1 倍时，刚好超过阈值的文件会立刻被切两块
-    /// （128 MB 的文件整篇、129 MB 的变 128+1），体验在阈值处跳变。
+    /// 2026-12-20 起块大小出厂 128：与 `huge_file_mb` 同一条线——≤128 MB 整篇比较（一次给全、
+    /// 全文搜索可用），>128 MB 按 128 MB 块读且默认只读。
     #[test]
     fn chunk_defaults_are_consistent() {
         let c = DEFAULT_CHUNK_MB;
         assert!((CHUNK_MIN_MB..=CHUNK_MAX_MB).contains(&c), "块默认值越界：{c}");
+        assert_eq!(c, DEFAULT_HUGE_MB, "块大小出厂值应与超大文件阈值同线");
         // **不再有"整篇上限"这个独立量**（2026-12-08 合并）：整篇 = 一块。
         // 旧常量留着只为让旧配置能解析；出厂值必须与块大小一致。
         assert_eq!(

@@ -87,14 +87,13 @@ enum AddMode {
 enum Field {
     Tolerance,
     Crc,
-    /// 文本会话的「超大文件阈值（MB）」。取值范围 1..=硬线，见 `TextRules::clamp_huge`。
-    Huge,
+    // 文本会话的「超大文件阈值」本版固定 128 MB、只读展示，不再是一个可编辑的格。
 }
 
 impl Field {
     fn numeric(self) -> bool {
         // 全都走数字键；留着这个方法是因为"哪些格走数字键"是要显式说清的规矩。
-        matches!(self, Field::Tolerance | Field::Crc | Field::Huge)
+        matches!(self, Field::Tolerance | Field::Crc)
     }
 }
 
@@ -171,6 +170,39 @@ pub struct SessionEditWindow {
 }
 
 impl SessionEditWindow {
+    /// 主题 / 密度 / 字体变更后由会话域转交新样式：窗体字段与全部输入框一起换。
+    ///
+    /// 输入框是独立 `TextField` 实体，各自拿着建窗时那份样式拷贝。
+    pub(crate) fn set_style(
+        &mut self,
+        style: &crate::ViewStyle,
+        cx: &mut Context<Self>,
+    ) {
+        self.theme = style.theme;
+        self.metrics = style.metrics;
+        self.ui_family = style.ui_family.clone();
+        self.content_family = style.content_family.clone();
+        self.content_size = style.content_size;
+        let theme = style.theme;
+        let metrics = style.metrics;
+        let ui_family = style.ui_family.clone();
+        let small = theme.font_size(FontRole::Small);
+        for field in [
+            &self.name,
+            &self.description,
+            &self.add_input[0],
+            &self.add_input[1],
+            &self.add_input[2],
+            &self.add_input[3],
+        ] {
+            let family = ui_family.clone();
+            field.update(cx, |f, cx| {
+                f.set_style(theme, metrics, family, small);
+                cx.notify();
+            });
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         kind: ModuleKind,
@@ -470,16 +502,6 @@ impl SessionEditWindow {
                     return false;
                 }
             },
-            // 阈值**夹取而不是报错**：20 是程序硬线（超过一律按超大文件处理），
-            // 用户打 100 的意图是"尽量大"，回一句"不合法"只会让他反复试。
-            // 旧栈的 `TSpinEdit` 也是这么做的（MaxValue 到顶就不动）。
-            Field::Huge => match draft.parse::<u32>() {
-                Ok(v) => self.rules.text.huge_file_mb = pc_core::TextRules::clamp_huge(v),
-                Err(_) => {
-                    self.notice = Some(KEY_ERR_NUMBER);
-                    return false;
-                }
-            },
         }
         self.notice = None;
         true
@@ -490,7 +512,6 @@ impl SessionEditWindow {
         match field {
             Field::Tolerance => self.rules.tolerance_sec.to_string(),
             Field::Crc => self.rules.crc_sample_mb.to_string(),
-            Field::Huge => self.rules.text.huge_file_mb.to_string(),
         }
     }
 

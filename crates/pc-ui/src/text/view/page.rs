@@ -123,6 +123,9 @@ impl TextPage {
         let session = PageSession::with_settings(s);
         let mut view = ViewManager::new();
         view.set_nav_roles(session.nav_roles());
+        // 显示层默认值先取全局「文本比较默认设置」；打开会话时 `set_text_rules` 再按会话覆盖。
+        let defaults = pc_core::TextRules::from_settings(s);
+        view.set_display_rules(defaults.tab_width, defaults.diff_gap);
         Self {
             session,
             view,
@@ -141,7 +144,11 @@ impl TextPage {
 
     /// **套用文本会话规则**（忽略空白/大小写/行尾、对齐与行内粒度、配对门槛）：
     /// 变了就按当前两侧快照重建对齐表并作废/刷新视图（对齐行下标全换）。
+    ///
+    /// 显示层两项（TAB 宽度 / 差异段间距）无论对齐是否重建都同步给视图：
+    /// 它们不改对齐表，只影响渲染（且可能因换规则要重画，调用方负责 notify）。
     pub fn set_text_rules(&mut self, rules: &pc_core::TextRules) -> bool {
+        self.view.set_display_rules(rules.tab_width, rules.diff_gap);
         let changed = self.session.set_align_options(rules.to_align_options());
         if changed {
             self.view.invalidate();
@@ -1372,6 +1379,33 @@ mod tests {
         assert!(page.set_text_rules(&off));
         assert_eq!(page.view().status().unwrap().minor, 0);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 显示层两项（TAB 宽度 / 差异段间距）随会话文本规则写入视图，且不改对齐（返回 false）。
+    #[test]
+    fn display_rules_follow_session_text_rules() {
+        let mut page = TextPage::new();
+        assert_eq!(page.view().tab_width(), 4);
+        assert_eq!(page.view().diff_gap(), 2);
+        let rules = pc_core::TextRules {
+            tab_width: 8,
+            diff_gap: 0,
+            ..Default::default()
+        };
+        // 首开套规则本身会落一次对齐选项；对齐没再变时重复套用返回 false。
+        let _ = page.set_text_rules(&rules);
+        assert_eq!(page.view().tab_width(), 8);
+        assert_eq!(page.view().diff_gap(), 0);
+        assert!(!page.set_text_rules(&rules), "规则没变不重建对齐");
+        // 越界值经 clamp 落进视图
+        let dirty = pc_core::TextRules {
+            tab_width: 99,
+            diff_gap: 99,
+            ..Default::default()
+        };
+        let _ = page.set_text_rules(&dirty);
+        assert_eq!(page.view().tab_width(), 16);
+        assert_eq!(page.view().diff_gap(), 10);
     }
 
     /// 工具栏过滤器状态与地址框跳转：过滤器真的过滤显示行（差异档只剩改过行）；行号按那一侧的显示行号反查对齐行。

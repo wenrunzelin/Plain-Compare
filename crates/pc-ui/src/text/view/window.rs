@@ -577,6 +577,14 @@ pub fn row_is_minor(p: &ViewPair) -> bool {
     p.a.as_ref().is_some_and(|c| c.minor) || p.b.as_ref().is_some_and(|c| c.minor)
 }
 
+/// 这一显示行前面要不要留「差异段间距」（`text.diff_gap`，只管显示）。
+///
+/// 连续非 `Same` 行算一个差异段：某差异行的上一对齐行是 `Same` → 它是新段首行，
+/// 上方留空白；显示首行（`display_first`）前一律不留。判定单放这里，渲染与单测同源。
+pub fn gap_before_row(kind: Kind, prev_kind: Option<Kind>, display_first: bool) -> bool {
+    !display_first && kind != Kind::Same && prev_kind == Some(Kind::Same)
+}
+
 /// 这一格有没有行内差异区间（底线）。
 pub fn has_inline_spans(c: &CellOut) -> bool {
     !c.spans.is_empty()
@@ -733,5 +741,19 @@ mod tests {
         let r1 = (0..w3.rows().len()).find(|&r| w3.kind(r) == Some(Kind::Changed)).unwrap();
         assert!(has_inline_spans(w3.cell(r1, 0).unwrap()) || has_inline_spans(w3.cell(r1, 1).unwrap()));
         let _ = row;
+    }
+
+    #[test]
+    fn diff_gap_only_before_new_change_block() {
+        // 段首：差异行且上一对齐行是 Same；同一段内连续差异行、Same 行、显示首行都不留。
+        assert!(gap_before_row(Kind::Changed, Some(Kind::Same), false));
+        assert!(gap_before_row(Kind::Only0, Some(Kind::Same), false));
+        assert!(gap_before_row(Kind::Only1, Some(Kind::Same), false));
+        assert!(!gap_before_row(Kind::Changed, Some(Kind::Changed), false), "同一段内不重复留白");
+        assert!(!gap_before_row(Kind::Only0, Some(Kind::Only1), false), "连续差异行同一段");
+        assert!(!gap_before_row(Kind::Same, Some(Kind::Same), false));
+        assert!(!gap_before_row(Kind::Same, Some(Kind::Changed), false), "Same 行上方不留");
+        assert!(!gap_before_row(Kind::Changed, None, false), "文件首行不留");
+        assert!(!gap_before_row(Kind::Changed, Some(Kind::Same), true), "显示首行不留");
     }
 }

@@ -217,7 +217,7 @@ FACADES = [
     ("crates/pc-ui/src/text/view/mod.rs", ["edit", "find", "inspect", "nav", "page", "refresh", "shortcuts", "window", "gpui", "history", "caret", "ctx"]),
     ("crates/pc-ui/src/text/view/gpui/mod.rs", ["ime", "render", "text"]),
     ("crates/pc-ui/src/foundation/input/mod.rs", ["render"]),
-    ("crates/pc-ui/src/app/options_window/mod.rs", ["render", "widgets"]),
+    ("crates/pc-ui/src/app/options_window/mod.rs", ["render", "theme_page", "widgets"]),
 ]
 bad_facades = []
 for rel, expected in FACADES:

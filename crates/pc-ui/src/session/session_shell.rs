@@ -9,6 +9,21 @@ use pc_core::command::ModuleKind;
 use pc_core::lang::keys;
 
 impl Shell {
+    /// 配置生效后的样式分发（会话域侧）：刷新开着的新建/编辑会话窗。
+    pub(crate) fn restyle_session_editor(
+        &mut self,
+        style: &crate::ViewStyle,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(handle) = self.edit_window {
+            let s = style.clone();
+            let _ = handle.update(cx, move |view, _w, cx| {
+                view.set_style(&s, cx);
+                cx.notify();
+            });
+        }
+    }
+
     /// 主页第二站快捷键水道（薄转发：由会话控制器持管理器）。
     pub(crate) fn home_shortcut_channel(&mut self) -> Rc<crate::commands::PageReceiver> {
         self.session.home_shortcut_channel()

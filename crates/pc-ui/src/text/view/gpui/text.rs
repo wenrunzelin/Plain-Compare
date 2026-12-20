@@ -7,21 +7,23 @@
 use ::gpui::*;
 use pc_core::text::contract::Kind;
 
-/// TAB 在屏幕上的显示宽度（照旧层 `TAB_WIDTH`）。
-pub(crate) const TAB_WIDTH: usize = 4;
+/// TAB 的出厂显示宽度（照旧层 `TAB_WIDTH`）。实际宽度随会话 `TextRules.tab_width` 走，
+/// 由调用方传入（`TextView` 从 `ViewManager::tab_width` 取，见 `text.tab_width`）。
+pub(crate) const TAB_WIDTH: usize = pc_core::text_rules::DEFAULT_TAB_WIDTH as usize;
 
 // ---------------------------------------------------------------- 纯文本显示辅助
 
-/// 把一行摊成**显示串**：TAB 展开到下一个 `TAB_WIDTH` 的倍数。
+/// 把一行摊成**显示串**：TAB 展开到下一个 `tab_width` 的倍数。
 /// 返回 `(显示字符, 每个显示位对应的源字符列 + 末尾哨兵)`（照旧层 `display_row`）。
-pub(super) fn display_row(line: &str) -> (Vec<char>, Vec<usize>) {
+pub(super) fn display_row(line: &str, tab_width: usize) -> (Vec<char>, Vec<usize>) {
+    let tab_width = tab_width.max(1);
     let mut disp: Vec<char> = Vec::new();
     let mut src_of: Vec<usize> = Vec::new();
     let mut src_len = 0usize;
     for (col, ch) in line.chars().enumerate() {
         src_len = col + 1;
         if ch == '\t' {
-            let n = TAB_WIDTH - (disp.len() % TAB_WIDTH);
+            let n = tab_width - (disp.len() % tab_width);
             for _ in 0..n {
                 disp.push(' ');
                 src_of.push(col);
@@ -111,6 +113,7 @@ pub(super) fn wrap_text(
     size: f32,
     family: &SharedString,
     window: &Window,
+    tab_width: usize,
 ) -> Vec<(usize, usize)> {
     let n = text.chars().count();
     if n == 0 {
@@ -120,7 +123,7 @@ pub(super) fn wrap_text(
     if !text.contains('\t') && n as f32 * size * 1.2 <= text_w {
         return vec![(0, n)];
     }
-    let (disp, _) = display_row(text);
+    let (disp, _) = display_row(text, tab_width);
     if disp.is_empty() {
         return vec![(0, 0)];
     }
@@ -224,7 +227,7 @@ mod tests {
 
     #[test]
     fn display_expands_tabs_and_maps_back() {
-        let (disp, src) = display_row("a\tb");
+        let (disp, src) = display_row("a\tb", 4);
         assert_eq!(disp.len(), 1 + 3 + 1);
         assert_eq!(disp.iter().collect::<String>(), "a   b");
         assert_eq!(src.len(), disp.len() + 1);
@@ -235,15 +238,24 @@ mod tests {
         assert_eq!(cb, vec![0, 1, 2, 3]);
         assert_eq!(byte_to_disp("a\tb", &src, 2), 4, "b 字节 2 → 显示位 4");
         assert_eq!(byte_to_disp("a\tb", &src, 1), 1, "tab 字节 1 → 显示位 1");
+        // TAB 宽度可配：宽度 8 时 a 后补到第 8 列；宽度 1 时一个 TAB 只占 1 列
+        let (d8, _) = display_row("a\tb", 8);
+        assert_eq!(d8.len(), 1 + 7 + 1);
+        assert_eq!(d8.iter().collect::<String>(), "a       b");
+        let (d1, _) = display_row("a\tb", 1);
+        assert_eq!(d1.iter().collect::<String>(), "a b");
+        // 宽度 0 兜底为 1，不除零
+        let (d0, _) = display_row("a\tb", 0);
+        assert_eq!(d0.iter().collect::<String>(), "a b");
     }
 
     #[test]
     fn display_handles_cjk_and_edges() {
-        let (disp, src) = display_row("中\t文");
+        let (disp, src) = display_row("中\t文", 4);
         assert_eq!(disp.len(), 1 + 3 + 1);
         assert_eq!(disp_index(&src, 1), 1);
         assert_eq!(disp_index(&src, 2), 4);
-        let (empty, src_e) = display_row("");
+        let (empty, src_e) = display_row("", 4);
         assert!(empty.is_empty());
         assert_eq!(src_e, vec![0]);
         assert_eq!(byte_to_disp("", &src_e, 0), 0);

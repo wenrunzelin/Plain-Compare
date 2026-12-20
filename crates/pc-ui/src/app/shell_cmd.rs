@@ -330,12 +330,12 @@ impl Shell {
     }
 
     pub(crate) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
-        let next = match self.settings().ui.theme.as_str() {
-            "dark" => "light",
-            _ => "dark",
-        };
+        // 在浅/深两套基线之间切（内置索引 0 ↔ 1）；配置里写的是当前语言的显示名。
+        let next_idx = if self.theme.builtin_index() == Some(1) { 0 } else { 1 };
+        let language = self.settings().ui.language.clone();
+        let next = pc_core::option_spec::builtin_theme_name(next_idx, &language);
         let mut cfg = self.config.service.clone();
-        if let Err(e) = cfg.set("ui.theme", next) {
+        if let Err(e) = cfg.set("ui.theme", &next) {
             // 不静默：写不进去要让用户知道，否则他按了快捷键以为生效了。
             self.show_prompt(
                 PromptRequest::message(keys::PROMPT_CONFIG_FAILED_TITLE, keys::PROMPT_CONFIG_FAILED_BODY)
@@ -548,6 +548,19 @@ impl Shell {
             &self.theme,
             Density::from_name(&self.settings().ui.density),
         );
+        // 样式分发：app 只造一份 `ViewStyle` 快照，按视图归属交给各域控制器/门面；
+        // 不再由 Shell 遍历会话文档、逐个实体推样式（门面规矩：控制器协调自己名下的视图）。
+        let style = crate::ViewStyle {
+            theme: self.theme,
+            metrics: self.metrics,
+            ui_family: self.ui_family.clone(),
+            content_family: self.content_family.clone(),
+            content_size: self.content_size,
+        };
+        self.session.apply_style(&style, cx);
+        self.restyle_folder_shell(&style, cx);
+        self.restyle_session_editor(&style, cx);
+        self.restyle_prompt_window(&style, cx);
 
         // 先把"已生效值"写进共享单元：选项窗每帧拿它比对，用来保持一致。
         self.config.sync_live();
@@ -570,7 +583,7 @@ impl Shell {
             let svc = self.config.service.clone();
             if handle
                 .update(cx, |view, _window, cx| {
-                    view.adopt_effective(live, svc);
+                    view.adopt_effective(live, svc, cx);
                     cx.notify();
                 })
                 .is_err()

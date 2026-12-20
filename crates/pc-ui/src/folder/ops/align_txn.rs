@@ -30,6 +30,9 @@ pub(crate) struct DeleteArgs {
     pub roots: (String, String),
     pub root: String,
     pub items: Vec<RowRef>,
+    /// 用户配置的删除方式（`file_ops.delete_mode`）；`Recycle` 时还要看预演是否
+    /// 遇到不支持回收站的位置，那才需要用户拍板。
+    pub mode: DeleteMode,
     /// 预判：有条目的位置不支持回收站 → 确认段就要说"会永久删除"，
     /// 并把按钮换成「永久删除」。**先问，后动手**：删了一半再问等于没有退路。
     pub asks_permanent: bool,
@@ -169,6 +172,14 @@ impl AlignTxn {
         matches!(&self.kind, Kind::Delete(a) if a.asks_permanent)
     }
 
+    /// 删除确认框要按哪种方式渲染正文/按钮（粘贴事务返回 `None`）。
+    pub(crate) fn delete_mode(&self) -> Option<DeleteMode> {
+        match &self.kind {
+            Kind::Delete(a) => Some(a.mode),
+            _ => None,
+        }
+    }
+
     /// 清单/失败行要用的根：粘贴取源根、删除取被删侧根。
     pub(crate) fn list_root(&self) -> &str {
         match &self.kind {
@@ -240,12 +251,11 @@ impl AlignTxn {
                 is_cut: a.is_cut,
             },
             Kind::Delete(a) => {
-                // 用户在「回收站不可用」里拍过板 → 用第三档：支持的照常进回收站，
-                // 不支持的就强删。没拍板就用默认档（不支持就停下来报）。
-                let mode = if a.asks_permanent {
-                    DeleteMode::RecycleElsePermanent
-                } else {
-                    DeleteMode::Recycle
+                // 用户配置的方式直接生效；只有「回收站优先」档遇到不支持的位置、
+                // 用户在「回收站不可用」里拍过板时才改走第三档（强删）。
+                let mode = match (a.mode, a.asks_permanent) {
+                    (DeleteMode::Recycle, true) => DeleteMode::RecycleElsePermanent,
+                    (mode, _) => mode,
                 };
                 AlignJob::Delete {
                     roots: a.roots.clone(),
@@ -397,10 +407,15 @@ mod tests {
     }
 
     fn delete_kind(asks_permanent: bool) -> Kind {
+        delete_kind_with(DeleteMode::Recycle, asks_permanent)
+    }
+
+    fn delete_kind_with(mode: DeleteMode, asks_permanent: bool) -> Kind {
         Kind::Delete(DeleteArgs {
             roots: ("L".into(), "R".into()),
             root: "L".into(),
             items: vec![item("sub", true)],
+            mode,
             asks_permanent,
         })
     }
@@ -507,6 +522,22 @@ mod tests {
                 assert_eq!(mode, DeleteMode::RecycleElsePermanent);
             }
             _ => panic!("应是删除作业"),
+        }
+    }
+
+    #[test]
+    fn delete_mode_config_drives_execution_job() {
+        for mode in [DeleteMode::Permanent, DeleteMode::RecycleElsePermanent] {
+            let mut txn = AlignTxn::new(delete_kind_with(mode, false), None, Some(delete_plan_ok()));
+            assert!(!txn.asks_permanent(), "配置档不弹「回收站不可用」");
+            assert_eq!(txn.delete_mode(), Some(mode));
+            let AlignConfirm::Start(start) = txn.confirm() else {
+                panic!("应当开始");
+            };
+            match start.job {
+                AlignJob::Delete { mode: got, .. } => assert_eq!(got, mode),
+                _ => panic!("应是删除作业"),
+            }
         }
     }
 

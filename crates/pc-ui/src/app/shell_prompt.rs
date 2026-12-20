@@ -12,6 +12,21 @@ pub(crate) enum OpDialog {
 }
 
 impl Shell {
+    /// 配置生效后的样式分发（应用域侧）：刷新提示窗（若开着）。
+    pub(crate) fn restyle_prompt_window(
+        &mut self,
+        style: &crate::ViewStyle,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(handle) = self.prompt_window.clone() {
+            let s = style.clone();
+            let _ = handle.update(cx, move |view, _w, cx| {
+                view.set_style(&s);
+                cx.notify();
+            });
+        }
+    }
+
     /// 某个操作框窗口此刻是否还活着（按 App 窗口表判活，不去 update 窗口）。
     pub(crate) fn op_dialog_alive<W: 'static>(&self, cx: &App, h: &Option<WindowHandle<W>>) -> bool {
         h.as_ref().is_some_and(|w| {

@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::{self, Settings};
+use crate::config::{self, Settings, ThemeEntry};
 use crate::option_spec::{self, OptionSpec, ValueKind};
 
 /// 启动时发生过的事。写日志用，也进 dump。
@@ -151,6 +151,27 @@ impl ConfigService {
 
     pub fn get(&self, key: &str) -> Option<String> {
         option_spec::value_of(&self.effective, key)
+    }
+
+    /// 当前用户主题表（自定义主题 + 内置主题覆盖）。只读。
+    pub fn themes(&self) -> &BTreeMap<String, ThemeEntry> {
+        &self.effective.themes
+    }
+
+    /// 颜色主题页写入口：**只**把主题表与当前主题名交给调用方改。
+    ///
+    /// 不开放整个 `Settings`：主题页的编辑器只该动这两处（改值仍要过
+    /// `save_theme_colors_into` 等校验），其余配置不许绕开 `set`。
+    pub fn edit_themes<R>(
+        &mut self,
+        f: impl FnOnce(&mut BTreeMap<String, ThemeEntry>, &mut String) -> R,
+    ) -> R {
+        f(&mut self.effective.themes, &mut self.effective.ui.theme)
+    }
+
+    /// 整表替换主题表（撤销改动时把基线主题表搬回来）。调用方负责先校验/规整。
+    pub fn replace_themes(&mut self, themes: BTreeMap<String, ThemeEntry>) {
+        self.effective.themes = themes;
     }
 
     /// 唯一的写入口。范围、枚举、类型都在这里校验。
@@ -359,13 +380,13 @@ mod tests {
     #[test]
     fn set_is_the_single_write_path_and_validates() {
         let mut c = ConfigService::boot(None);
-        assert!(c.set("ui.theme", "dark").is_ok());
-        assert_eq!(c.get("ui.theme").as_deref(), Some("dark"));
+        assert!(c.set("ui.theme", "深色").is_ok());
+        assert_eq!(c.get("ui.theme").as_deref(), Some("深色"));
         assert!(c.set("ui.theme", "neon").is_err());
         assert!(c.set("nope.nope", "1").is_err());
         assert_eq!(
             c.get("ui.theme").as_deref(),
-            Some("dark"),
+            Some("深色"),
             "失败不能改坏现值"
         );
     }
@@ -380,7 +401,7 @@ mod tests {
     #[test]
     fn export_import_round_trip() {
         let mut c = ConfigService::boot(None);
-        c.set("ui.theme", "dark").unwrap();
+        c.set("ui.theme", "深色").unwrap();
         c.set("log.keep_days", "30").unwrap();
         let json = c.export_json();
 
@@ -388,7 +409,7 @@ mod tests {
         let n = fresh.import_json(&json).expect("导出的东西必须能导回来");
         let editable = SPECS.iter().filter(|s| s.kind != ValueKind::Hidden).count();
         assert_eq!(n, editable, "可编辑项应当全部导入");
-        assert_eq!(fresh.get("ui.theme").as_deref(), Some("dark"));
+        assert_eq!(fresh.get("ui.theme").as_deref(), Some("深色"));
         assert_eq!(fresh.get("log.keep_days").as_deref(), Some("30"));
     }
 
@@ -396,7 +417,7 @@ mod tests {
     fn bad_import_changes_nothing() {
         let mut c = ConfigService::boot(None);
         let before = c.effective().clone();
-        let bad = r#"{"ui.theme":"dark","ui.font_ui_size":"999"}"#;
+        let bad = r#"{"ui.theme":"深色","ui.font_ui_size":"999"}"#;
         assert!(c.import_json(bad).is_err());
         assert_eq!(c.effective(), &before, "失败时一项都不许变");
     }
@@ -421,13 +442,13 @@ mod tests {
     #[test]
     fn reset_keys_only_touches_the_page_and_keeps_keymap() {
         let mut c = ConfigService::boot(None);
-        c.set("ui.theme", "dark").unwrap();
+        c.set("ui.theme", "深色").unwrap();
         c.set("ui.font_ui_size", "24").unwrap();
         c.set("diff.level", "3").unwrap();
         c.set_keymap("toggle_theme", "ctrl-shift-k").unwrap();
 
         assert_eq!(c.reset_keys(&["ui.theme", "ui.font_ui_size"]), 2);
-        assert_eq!(c.get("ui.theme").as_deref(), Some("light"));
+        assert_eq!(c.get("ui.theme").as_deref(), Some("浅色"));
         assert_eq!(c.get("ui.font_ui_size").as_deref(), Some("18"));
         assert_eq!(c.get("diff.level").as_deref(), Some("3"), "别的页不该被动");
         assert_eq!(
@@ -442,10 +463,10 @@ mod tests {
     #[test]
     fn reset_all_options_clears_everything_including_keys() {
         let mut c = ConfigService::boot(None);
-        c.set("ui.theme", "dark").unwrap();
+        c.set("ui.theme", "深色").unwrap();
         c.set_keymap("toggle_theme", "ctrl-shift-k").unwrap();
         c.reset_all_options();
-        assert_eq!(c.get("ui.theme").as_deref(), Some("light"));
+        assert_eq!(c.get("ui.theme").as_deref(), Some("浅色"));
         assert!(c.effective().keymap.is_empty(), "全部恢复要连键位一起");
     }
 
@@ -455,9 +476,9 @@ mod tests {
         c.effective
             .keymap
             .insert("toggle_theme".to_string(), "f5".to_string());
-        c.set("ui.theme", "dark").unwrap();
+        c.set("ui.theme", "深色").unwrap();
         c.reset_to_defaults();
-        assert_eq!(c.get("ui.theme").as_deref(), Some("light"));
+        assert_eq!(c.get("ui.theme").as_deref(), Some("浅色"));
         assert_eq!(
             c.effective().keymap.get("toggle_theme").map(|s| s.as_str()),
             Some("f5"),
@@ -466,14 +487,44 @@ mod tests {
     }
 
     #[test]
+    fn themes_only_change_counts_as_a_config_diff() {
+        use crate::config::ThemeEntry;
+        let mut c = ConfigService::boot(None);
+        let before = c.effective().clone();
+        // 空覆盖写进去不改变值（save_theme_colors_into 对全同内置默认会删条目），
+        // 这里直接验证「主题表有变化」时 differs 为真、diff 有记录。
+        let mut with_theme = before.clone();
+        with_theme.themes.insert(
+            "mine".into(),
+            ThemeEntry {
+                base: "浅色".into(),
+                colors: std::collections::BTreeMap::from([("surface".to_string(), "#010203".to_string())]),
+            },
+        );
+        assert!(option_spec::differs(&before, &with_theme));
+        let d = option_spec::diff(&before, &with_theme);
+        assert!(d.iter().any(|x| x.key == "themes"), "{d:?}");
+        // edit_themes 只交主题表与当前主题名；改别的配置仍要走 set
+        c.edit_themes(|themes, ui_theme| {
+            *themes = with_theme.themes.clone();
+            *ui_theme = "浅色".into();
+        });
+        assert!(option_spec::differs(&before, c.effective()));
+        assert_eq!(c.themes().len(), 1);
+        // 全部恢复默认连主题表一起清
+        c.reset_all_options();
+        assert!(c.themes().is_empty());
+    }
+
+    #[test]
     fn save_text_keeps_comments() {
         let mut c = ConfigService::boot(None);
-        c.set("ui.theme", "dark").unwrap();
+        c.set("ui.theme", "深色").unwrap();
         let text = c.save_text(&default_template());
-        assert!(text.contains("theme = \"dark\""));
+        assert!(text.contains("theme = \"深色\""));
         assert!(text.contains('#'), "注释是 config.toml 存在的理由");
         let again = ConfigService::boot(Some(&text));
-        assert_eq!(again.get("ui.theme").as_deref(), Some("dark"));
+        assert_eq!(again.get("ui.theme").as_deref(), Some("深色"));
     }
 
     #[test]

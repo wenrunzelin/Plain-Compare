@@ -14,7 +14,7 @@
 //! - 只持"显示层的本机量"：视口尺寸、折行缓存（按宽度/文本作废）、每个文本段的屏幕起点
 //!   （点哪落哪要用）、悬停行。
 //!
-//! 口径与旧 `EditDemo` 一致处：TAB 展成 4 个显示位、折行按真排版量（不猜字宽）、
+//! 口径与旧 `EditDemo` 一致处：TAB 展成 `tab_width` 个显示位（默认 4，随会话 `TextRules`）、折行按真排版量（不猜字宽）、
 //! 行号槽右对齐、缺行铺 45° 斜纹（空行不铺）、差异字色（仅第 0 栏 / 仅第 1 栏）、
 //! 行内差异底色、选区/查找命中底色、当前命中反白、当前行浅蓝（`RowCursor`）、
 //! 斑马纹按对齐行奇偶。折行后的行高 = 两侧视觉段数取大，整个逻辑行对齐行等高。
@@ -46,7 +46,7 @@ mod render;
 mod text;
 
 use render::{CachedFold, FoldCache, SegX};
-use text::{wrap_text, TAB_WIDTH};
+use text::wrap_text;
 
 // ---------------------------------------------------------------- GPUI 适配组件
 
@@ -386,14 +386,25 @@ impl TextView {
         self.page.pump()
     }
 
-    /// 换主题 / 字体 / 字号（配置变更后由壳转交）。
-    pub fn set_style(&mut self, theme: Theme, metrics: Metrics, family: SharedString, size: f32) {
-        self.theme = theme;
-        self.metrics = metrics;
-        self.family = family;
-        self.size = size;
-        self.line_h = size * 1.6;
+    /// 换主题 / 度量 / 字体与字号（配置变更后由所属控制器/门面经 `ViewStyle` 转交）。
+    ///
+    /// 自己的字段换了还不够：行号地址框（`addr_box`）是独立 `TextField` 实体，
+    /// 它也拿着建页时那份样式拷贝，必须一并转交并重绘。
+    pub fn set_style(&mut self, style: &crate::ViewStyle, cx: &mut Context<Self>) {
+        self.theme = style.theme;
+        self.metrics = style.metrics;
+        self.family = style.content_family.clone();
+        self.size = style.content_size;
+        self.line_h = style.content_size * 1.6;
         self.folds.borrow_mut().map.clear();
+        let theme = style.theme;
+        let metrics = style.metrics;
+        let family = style.content_family.clone();
+        let size = style.content_size;
+        self.addr_box.update(cx, |f, cx| {
+            f.set_style(theme, metrics, family, size);
+            cx.notify();
+        });
     }
 
     // ------------------------------------------------------------ 折行缓存
@@ -407,12 +418,13 @@ impl TextView {
         window: &Window,
     ) -> Vec<(usize, usize)> {
         let key = (row, side);
+        let tab = self.page.view().tab_width();
         if let Some(f) = self.folds.borrow().map.get(&key) {
-            if f.text == text && (f.w - width).abs() <= 0.5 {
+            if f.text == text && f.tab == tab && (f.w - width).abs() <= 0.5 {
                 return f.segs.clone();
             }
         }
-        let segs = wrap_text(text, width, self.size, &self.family, window);
+        let segs = wrap_text(text, width, self.size, &self.family, window, tab);
         {
             let mut c = self.folds.borrow_mut();
             if c.map.len() > 2048 {
@@ -423,6 +435,7 @@ impl TextView {
                 CachedFold {
                     w: width,
                     text: text.to_string(),
+                    tab,
                     segs: segs.clone(),
                 },
             );
@@ -488,7 +501,8 @@ impl TextView {
 
     fn outdent(&mut self) {
         self.page.edit(|vm, a| {
-            vm.outdent(a, TAB_WIDTH);
+            let tab = vm.tab_width();
+            vm.outdent(a, tab);
         });
     }
 

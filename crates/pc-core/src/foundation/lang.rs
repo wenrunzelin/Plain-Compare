@@ -647,6 +647,8 @@ pub mod keys {
     pub const OPT_KEYS_BAD: &str = "opt.keys.bad";
     pub const OPT_KEYS_CUSTOM: &str = "opt.keys.custom";
     pub const OPT_KEYS_BUILTIN: &str = "opt.keys.builtin";
+    /// 固定附加键位（不可改）的标签：选项窗快捷键表里跟在附加键位框后面。
+    pub const OPT_KEYS_FIXED: &str = "opt.keys.fixed";
     /// 快捷键页的分组标题与说明（按站分组：应用级 / 两个比较页）。
     pub const OPT_KEYS_GROUP_APP: &str = "opt.keys.group_app";
     pub const OPT_KEYS_GROUP_FOLDER: &str = "opt.keys.group_folder";
@@ -662,10 +664,26 @@ pub mod keys {
     /// 文本类控件在 M1 不提供编辑（输入框留到 M6），界面要如实说明。
     pub const OPT_M6_ONLY: &str = "opt.m6_only";
 
-    // 选项窗口的八页（`选项配置规划.md` §20.1）。页是呈现，但页名要走键表。
+    // 选项窗口的页（原「外观」拆成「字体字号」「颜色主题」）。页是呈现，但页名要走键表。
     pub const PAGE_COMMON: &str = "page.common";
-    pub const PAGE_APPEARANCE: &str = "page.appearance";
+    pub const PAGE_FONTS: &str = "page.fonts";
+    pub const PAGE_THEME: &str = "page.theme";
     pub const PAGE_SESSION: &str = "page.session";
+    /// 颜色主题页角色表下方的开关：点「应用」时未保存的主题自动保存。
+    pub const OPT_UI_THEME_AUTOSAVE: &str = "opt.ui.theme_autosave_on_apply";
+
+    // 颜色主题页（选项窗里的主题颜色编辑器）
+    pub const THEME_ADD: &str = "theme.add";
+    pub const THEME_DELETE: &str = "theme.delete";
+    pub const THEME_SAVE_COLORS: &str = "theme.save_colors";
+    pub const THEME_CURRENT_LABEL: &str = "theme.current_label";
+    pub const THEME_LIST_NOTE: &str = "theme.list_note";
+    pub const THEME_ROLES_NOTE: &str = "theme.roles_note";
+    pub const THEME_NAME_INVALID: &str = "theme.name_invalid";
+    pub const THEME_ONLY_CUSTOM_DELETABLE: &str = "theme.only_custom_deletable";
+    pub const THEME_COLORS_SAVED: &str = "theme.colors_saved";
+    pub const THEME_UNSAVED: &str = "theme.unsaved";
+    pub const THEME_DISCARDED: &str = "theme.discarded";
 
     // 会话页：会话日志保留策略（选项窗「会话」页）。
     pub const OPT_SESSION_KEEP_DAYS: &str = "opt.log.session_keep_days";
@@ -794,6 +812,12 @@ pub mod keys {
     pub const TABLE_COL_NAME: &str = "table.col.name";
     pub const TABLE_COL_SIZE: &str = "table.col.size";
     pub const TABLE_COL_TIME: &str = "table.col.time";
+    /// 相对时间（日期格式选 relative 时主表「已修改」列用；{0}=数量）。
+    pub const TIME_REL_FUTURE: &str = "time.rel.future";
+    pub const TIME_REL_JUST_NOW: &str = "time.rel.just_now";
+    pub const TIME_REL_MINUTES: &str = "time.rel.minutes";
+    pub const TIME_REL_HOURS: &str = "time.rel.hours";
+    pub const TIME_REL_DAYS: &str = "time.rel.days";
     pub const CMP_PROBLEM_WANT_DIR: &str = "cmp.problem.want_dir";
     /// 文本比较选了一个不像文本的文件（只提示，不拦）。
     pub const CMP_PROBLEM_NOT_TEXT: &str = "cmp.problem.not_text";
@@ -1062,6 +1086,9 @@ pub mod keys {
     pub const DLG_DELETE_TITLE_CANCELLED: &str = "dialog.delete.title.cancelled";
     pub const DLG_DELETE_TITLE_FAILED: &str = "dialog.delete.title.failed";
     pub const DLG_DELETE_TITLE_ASK: &str = "dialog.delete.title.ask";
+    pub const DLG_DELETE_TITLE_PERMANENT: &str = "dialog.delete.title.permanent";
+    pub const DLG_DELETE_BODY_PERMANENT: &str = "dialog.delete.body.permanent";
+    pub const DLG_DELETE_BODY_FALLBACK: &str = "dialog.delete.body.fallback";
     pub const DLG_DELETE_BODY_CONFIRM: &str = "dialog.delete.body.confirm";
     pub const DLG_DELETE_BODY_ASK: &str = "dialog.delete.body.ask";
     pub const DLG_DELETE_LIST_TITLE: &str = "dialog.delete.list_title";
@@ -1140,6 +1167,7 @@ pub mod keys {
     pub const FACTS_MODE: &str = "facts.mode";
     pub const FACTS_NO_BACKUP: &str = "facts.no_backup";
     pub const FACTS_BACKUP: &str = "facts.backup";
+    pub const FACTS_BACKUP_OFF: &str = "facts.backup_off";
     pub const FACTS_TRUNCATED: &str = "facts.truncated";
     /// 一行摘要的碎片（日志与结果段共用）。
     pub const STAT_NEW: &str = "stat.new";

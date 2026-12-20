@@ -98,6 +98,7 @@ mod tests {
         assert_eq!(s.on_key("ctrl-c"), Some(CommandId::TextCopy));
         assert_eq!(s.on_key("ctrl-v"), Some(CommandId::TextPaste));
         assert_eq!(s.on_key("delete"), Some(CommandId::TextDelete));
+        assert_eq!(s.on_key("ctrl-d"), Some(CommandId::TextDelete), "删除主键 Ctrl+D 与固定附加键 Delete 都命中");
         assert_eq!(s.on_key("ctrl-shift-right"), Some(CommandId::TextCopyToRight));
         assert_eq!(s.on_key("ctrl-shift-left"), Some(CommandId::TextCopyToLeft));
         // 文件夹页独有键：文本页表里没有

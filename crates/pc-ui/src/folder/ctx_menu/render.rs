@@ -195,6 +195,12 @@ impl Shell {
                     row = row.bg(rgb(theme.color(Role::Hover)));
                 }
             }
+            // 鼠标掠过即可用项要有高亮（禁用项不高亮）：与文本页右键菜单、
+            // 菜单栏下拉同一手感；之前只有"已展开的子菜单父项"有静态底色，
+            // 普通项悬停毫无反馈（搭档截图实报）。
+            if usable {
+                row = row.hover(|d| d.bg(rgb(theme.color(Role::Hover))));
+            }
             card = card.child(row);
         }
 
@@ -256,7 +262,7 @@ impl Shell {
                 } else {
                     Role::TextDisabled
                 };
-                let line = div()
+                let mut line = div()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -278,6 +284,9 @@ impl Shell {
                     Act::PairTextWith => 8,
                     _ => 0,
                 };
+                if usable && act != 0 {
+                    line = line.hover(|d| d.bg(rgb(theme.color(Role::Hover))));
+                }
                 panel = panel.child(if !usable || act == 0 {
                     line
                 } else {

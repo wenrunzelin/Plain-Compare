@@ -191,6 +191,63 @@ pub(crate) struct InlineEdit {
 }
 
 /// 表头 + 窗口化的行列表。
+/// 「已修改」列的时间文本：按配置的日期格式格式化。
+///
+/// `system` 保持原有 `YYYY/MM/DD HH:MM:SS`（本地时间，默认，兼容既有判据）；
+/// `iso8601` 固定 UTC 带 `Z`；`relative` 用语言包里的相对时间（超过 30 天退回本地绝对时间）。
+fn format_time_text(ns: i64, format: &str, now_secs: i64, pack: &pc_core::lang::LangPack) -> String {
+    if ns <= 0 {
+        return String::new();
+    }
+    match format {
+        "iso8601" => pc_platform::clock::format_unix_ns_iso(ns),
+        "relative" => format_relative_time(ns, now_secs, pack),
+        _ => pc_platform::clock::format_unix_ns(ns),
+    }
+}
+
+fn relative_text(pack: &pc_core::lang::LangPack, key: &str, n: Option<i64>) -> String {
+    match n {
+        Some(n) => pc_core::lang::fill(pack.t(key), &[n.to_string()]),
+        None => pack.t(key).to_string(),
+    }
+}
+
+fn format_relative_time(ns: i64, now_secs: i64, pack: &pc_core::lang::LangPack) -> String {
+    let secs = ns / 1_000_000_000;
+    let delta = now_secs - secs;
+    if delta < 0 {
+        return relative_text(pack, keys::TIME_REL_FUTURE, None);
+    }
+    if delta < 60 {
+        return relative_text(pack, keys::TIME_REL_JUST_NOW, None);
+    }
+    if delta < 3_600 {
+        return relative_text(pack, keys::TIME_REL_MINUTES, Some(delta / 60));
+    }
+    if delta < 86_400 {
+        return relative_text(pack, keys::TIME_REL_HOURS, Some(delta / 3_600));
+    }
+    if delta < 30 * 86_400 {
+        return relative_text(pack, keys::TIME_REL_DAYS, Some(delta / 86_400));
+    }
+    pc_platform::clock::format_unix_ns(ns)
+}
+
+/// 「已修改」列渲染时的日期格式上下文（`uniform_list` 闭包要 `'static`，把语言包拷一份搬进去）。
+#[derive(Clone)]
+struct DateTimeFmt {
+    format: String,
+    now_secs: i64,
+    pack: pc_core::lang::LangPack,
+}
+
+impl DateTimeFmt {
+    fn text(&self, ns: i64) -> String {
+        format_time_text(ns, &self.format, self.now_secs, &self.pack)
+    }
+}
+
 pub(crate) fn table_panel(
     rows: &Arc<Vec<RowVM>>,
     theme: Theme,
@@ -199,6 +256,7 @@ pub(crate) fn table_panel(
     sel: &Selection,
     inline: Option<InlineEdit>,
     i18n: &I18n,
+    datetime_format: &str,
     cx: &mut gpui::Context<crate::Shell>,
 ) -> AnyElement {
     let small = theme.font_size(FontRole::Small);
@@ -256,6 +314,11 @@ pub(crate) fn table_panel(
         .child(div().flex_none().w(px(status_w)).h_full())
         .child(half_header());
 
+    let time_fmt = DateTimeFmt {
+        format: datetime_format.to_string(),
+        now_secs: pc_platform::clock::unix_now(),
+        pack: i18n.pack_clone(),
+    };
     let count = rows.len();
     let rendered = Rc::clone(wiring.rendered);
     let data = Arc::clone(rows);
@@ -281,6 +344,7 @@ pub(crate) fn table_panel(
                     &sel,
                     weak.clone(),
                     inline.as_ref(),
+                    &time_fmt,
                 )
             })
             .collect::<Vec<_>>()
@@ -400,6 +464,7 @@ pub(crate) fn table_panel(
 }
 
 /// 画一行：左三列 + 状态列 + 右三列。
+#[allow(clippy::too_many_arguments)]
 fn row_div(
     row: &RowVM,
     index: usize,
@@ -408,6 +473,7 @@ fn row_div(
     sel: &Selection,
     weak: WeakEntity<crate::Shell>,
     inline: Option<&InlineEdit>,
+    time_fmt: &DateTimeFmt,
 ) -> AnyElement {
     let row_h = metrics.row_height.value();
     let small = theme.font_size(FontRole::Small);
@@ -444,7 +510,7 @@ fn row_div(
         } else {
             group_digits(size)
         };
-        let time_text = pc_platform::clock::format_unix_ns(mtime);
+        let time_text = time_fmt.text(mtime);
         let name = if left || row.right_name.is_empty() {
             row.name.clone()
         } else {
@@ -777,6 +843,41 @@ mod tests {
         assert_eq!(paint::text_role(SideDisp::Older), Role::DiffOlder);
         assert_eq!(paint::text_role(SideDisp::Unique), Role::DiffUnique);
         assert_eq!(paint::text_role(SideDisp::Special), Role::DiffSpecial);
+    }
+
+    #[test]
+    fn time_column_respects_configured_format() {
+        let pack = pc_core::lang::load("zh-CN", None).0;
+        let now = 1_700_000_000i64;
+        let ns = now * 1_000_000_000;
+        assert_eq!(format_time_text(0, "relative", now, &pack), "");
+        assert_eq!(format_time_text(ns, "system", now, &pack).len(), 19);
+        assert_eq!(
+            format_time_text(ns, "iso8601", now, &pack),
+            "2023-11-14T22:13:20Z"
+        );
+        assert_eq!(
+            format_time_text((now - 30) * 1_000_000_000, "relative", now, &pack),
+            "刚刚"
+        );
+        assert_eq!(
+            format_time_text((now - 120) * 1_000_000_000, "relative", now, &pack),
+            "2 分钟前"
+        );
+        assert_eq!(
+            format_time_text((now - 3 * 3_600) * 1_000_000_000, "relative", now, &pack),
+            "3 小时前"
+        );
+        assert_eq!(
+            format_time_text((now - 2 * 86_400) * 1_000_000_000, "relative", now, &pack),
+            "2 天前"
+        );
+        let old = (now - 31 * 86_400) * 1_000_000_000;
+        assert_eq!(
+            format_time_text(old, "relative", now, &pack),
+            format_time_text(old, "system", now, &pack),
+            "超过 30 天退回绝对时间"
+        );
     }
 
     #[test]

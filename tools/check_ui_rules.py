@@ -324,12 +324,14 @@ SETTINGS_PREFIX = {
     "TextSettings": "text",
     "WindowSettings": "window",
     "LogSettings": "log",
+    "FileOpsSettings": "file_ops",
 }
 
 # 明确不进选项面板、也不算遗漏的字段：键位表是表结构（`log.sources` 那种），
 # M6 单独做界面。放白名单的每一条都要能说清理由。
 G11_ALLOW = {
     "keymap",  # 表结构：命令→键位，不是单值，M6 做独立的键位页
+    "themes",  # 表结构：主题名→{base, 角色色表}，由「颜色主题」页专门编辑
 }
 
 

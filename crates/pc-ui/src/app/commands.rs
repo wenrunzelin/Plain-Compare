@@ -712,8 +712,7 @@ mod tests {
             assert_eq!(t.hit_for(key, MenuPage::TextCompare), Some(id), "{key} 文本页该命中");
             assert_eq!(t.hit_for(key, MenuPage::FolderCompare), None, "{key} 不得在文件夹页命中");
         }
-        // 删除：文件夹页 Ctrl+D（主键）与 Delete（隐藏附加键）都命中删除条目；
-        // 文本页只有 Delete 命中文本删除，Ctrl+D 不命中文件夹页命令。
+        // 删除：两页统一为「主键 Ctrl+D + 固定附加键 Delete」，各自命中自己的删除命令。
         assert_eq!(
             t.hit_for("ctrl-d", MenuPage::FolderCompare),
             Some(CommandId::DeleteItems)
@@ -723,12 +722,17 @@ mod tests {
             Some(CommandId::DeleteItems)
         );
         assert_eq!(
+            t.hit_for("ctrl-d", MenuPage::TextCompare),
+            Some(CommandId::TextDelete)
+        );
+        assert_eq!(
             t.hit_for("delete", MenuPage::TextCompare),
             Some(CommandId::TextDelete)
         );
-        assert_eq!(t.hit_for("ctrl-d", MenuPage::TextCompare), None);
-        // 界面提示只读主键位：删除只提示 ctrl-d，不把隐藏的 delete 印出来。
+        // 菜单/右键提示只读主键位：两页删除都只提示 ctrl-d，不把固定附加的 delete 印在菜单里
+        // （选项窗「快捷键」页会把它作为「固定」附加键一并显示）。
         assert_eq!(t.binding_of(CommandId::DeleteItems), "ctrl-d");
+        assert_eq!(t.binding_of(CommandId::TextDelete), "ctrl-d");
         for (key, text_id, folder_id) in [
             ("ctrl-x", CommandId::TextCut, CommandId::CutItems),
             ("ctrl-c", CommandId::TextCopy, CommandId::CopyItems),
@@ -785,7 +789,7 @@ mod tests {
             (CommandId::TextCut, "ctrl-x"),
             (CommandId::TextCopy, "ctrl-c"),
             (CommandId::TextPaste, "ctrl-v"),
-            (CommandId::TextDelete, "delete"),
+            (CommandId::TextDelete, "ctrl-d"),
         ] {
             assert_eq!(id.default_binding(), key, "{}", id.key());
         }

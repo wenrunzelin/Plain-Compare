@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""域界收口判据（DB-01…DB-07，2026-12-20 锁定）。
+"""域界收口判据（DB-01…DB-09，2026-12-20 锁定）。
 
 锁在 `docs/域界收口/验收与判据.md` §二。查“字段私有到域 + 域外只经窄门面 + 不出口内部 &mut”：
 字段可见性 / 无 DerefMut / 域内方法不返回内部 &mut / 域外不穿透调用 / facade 名单 / SessionChrome 出口 /
-基座不执行业务域 / 文档。
+基座不执行业务域 / 文档 / 样式分发归域（app 不集中穿透视图实体）。
 用法：python tools/criteria/domain_boundary_verify.py
 """
 import os
@@ -254,6 +254,35 @@ for rel in rs_files("crates/pc-ui/src/foundation"):
 if exists("crates/pc-ui/src/foundation/async_state.rs") or not exists("crates/pc-ui/src/app/async_state.rs"):
     bad.append("async_state.rs 应在 app/（异步快照编排归应用域）")
 check("DB-08", not bad, f"违规={bad[:8]}")
+
+# ---------- DB-09 样式分发归域：主题经控制器/门面下发，app 不集中穿透视图实体 ----------
+bad = []
+app_style_files = rs_files("crates/pc-ui/src/app")
+for rel in app_style_files:
+    s = strip_comments(read(rel))
+    for pat in (
+        r"\brestyle_open_views\b",
+        r"\.text_inputs\s*\(",
+        r"\.rename_input_field\s*\(",
+    ):
+        for m in re.finditer(pat, s):
+            line_no = s[:m.start()].count("\n") + 1
+            bad.append(f"{rel}:{line_no}:{pat}")
+cmd_src = strip_comments(read("crates/pc-ui/src/app/shell_cmd.rs"))
+for pat in (
+    r"\.op_handle_copy\s*\(",
+    r"\.op_handle_align\s*\(",
+    r"\.op_handle_exact\s*\(",
+):
+    for m in re.finditer(pat, cmd_src):
+        bad.append(f"app/shell_cmd.rs:{cmd_src[:m.start()].count(chr(10))+1}:{pat}")
+# 主题变更必须经会话控制器/各域薄入口，不再由 Shell 遍历 docs 推开
+if not re.search(r"self\.session\.apply_style\s*\(", cmd_src):
+    bad.append("shell_cmd 未经 SessionController::apply_style 分发样式")
+for needle in ("self.restyle_folder_shell(", "self.restyle_session_editor(", "self.restyle_prompt_window("):
+    if needle not in cmd_src:
+        bad.append(f"shell_cmd 缺域入口：{needle}")
+check("DB-09", not bad, f"违规={bad[:8]}")
 
 # ---------- DB-07 文档 ----------
 conv = read("docs/CONVENTIONS.md")
