@@ -1,0 +1,55 @@
+# cargo-deny 配置（F2-14 依赖/构建卫生，2026-12-17 定）。
+#
+# 跑法（本机源走 rsproxy；公告库走 hk.gh-proxy 预拉进 $CARGO_HOME/advisory-dbs）：
+#   cargo deny --offline check
+# 在能直连 GitHub 的环境直接 `cargo deny check` 即可。
+#
+# 判据：advisories / bans / licenses / sources 四类全过（只允许本文件里写明理由的 ignore）。
+
+[graph]
+all-features = false
+
+[advisories]
+# 公告库默认放 $CARGO_HOME/advisory-dbs，URL 保持官方源；国内网络请先手工克隆到该目录，
+# 再带 --offline 跑（本机 2026-12-17 用 hk.gh-proxy 拉过一份）。
+db-path = "$CARGO_HOME/advisory-dbs"
+db-urls = ["https://github.com/RustSec/advisory-db"]
+ignore = [
+    # url 2.5.8（经 gpui_http_client / zed-reqwest 传递）：RUSTSEC-2026-0592 修复版 >=2.5.9，
+    # 截止 2026-12-17 rsproxy 镜像还没有 2.5.9，锁文件升不上去；下次刷新依赖时复核并删掉本条。
+    { id = "RUSTSEC-2026-0592", reason = "url via gpui; fix >=2.5.9 not yet on rsproxy mirror (2026-12-17)" },
+]
+
+[licenses]
+# 允许的许可证族：宽松开源许可 + 少数已在此逐条列出的弱/非 Copyleft 条目。
+# MPL-2.0 仅 3 个传递依赖（文件级 Copyleft，未改源码，可接受，记录在此）。
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "Unlicense",
+    "BSL-1.0",
+    "NCSA",
+]
+confidence-threshold = 0.8
+
+[bans]
+# 重复版本只预警（gpui 的依赖树本身就带多版本 async-channel 等），新增重复不拦。
+multiple-versions = "warn"
+# 内部 crate 走 workspace path 依赖（不写版本号）；这是仓库约定，不按"通配版本"拦。
+wildcards = "allow"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

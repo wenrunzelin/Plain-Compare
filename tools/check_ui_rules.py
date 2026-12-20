@@ -65,8 +65,23 @@ RE_RAW_THREAD = re.compile(r"\b(?:std\s*::\s*)?thread\s*::\s*spawn\b")
 #   expect / panic  —— 崩给开发者看的
 #   eprintln        —— 诊断，走 stderr
 #   assert          —— 测试断言，只在测试时存在
+# 行级正则只能认出**写在同一行**的调用；跨行的 `assert!(\n "中文")`、
+# `debug_assert_eq!(\n ...）` 由 blank_non_ui_calls() 按配对括号整段抹掉
+# （保留换行，行号不变）。`debug_assert*` 也必须列进来：它们是断言，不是文案。
+NON_UI_MACROS = (
+    "debug_assert_eq", "debug_assert_ne", "debug_assert",
+    "assert_eq", "assert_ne", "assert", "panic", "unreachable",
+    "eprintln", "todo", "unimplemented",
+)
+RE_NON_UI_CALL_START = re.compile(
+    r"(?<![A-Za-z0-9_])(?:"
+    + "|".join(NON_UI_MACROS)
+    + r")\s*!\s*[\(\[\{]"
+    r"|\.\s*(?:expect)\s*\("
+)
 RE_NON_UI_TEXT = re.compile(
-    r"\b(panic!|expect\(|eprintln!|assert!|assert_eq!|assert_ne!|unreachable!)"
+    r"\b(?:panic!|expect\(|eprintln!|assert!|assert_eq!|assert_ne!"
+    r"|debug_assert!|debug_assert_eq!|debug_assert_ne!|unreachable!)"
 )
 RE_IMPL_RENDER = re.compile(r"impl\s+Render\s+for\s+(\w+)")
 RE_IMPL_DUMP = re.compile(r"impl\s+DumpState\s+for\s+(\w+)")
@@ -121,6 +136,70 @@ def strip_comments(text):
             out.append("\n" if text[i] == "\n" else " ")
             i += 1
     return "".join(out)
+
+
+def blank_non_ui_calls(code):
+    """把断言/诊断调用（含跨行参数）整段抹成等长空白，保留换行与行号。
+
+    只处理 `NON_UI_MACROS` + `.expect(`：这些位置里的中文字符串是崩给开发者/测试看的，
+    不是界面文案。按括号配对扫描，字符串字面量与字符字面量里的括号不参与配对；
+    找不到配对就不再吞（宁可漏抹一处，也不能把后面的真文案一起遮掉）。
+    """
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    chars = list(code)
+    pos = 0
+    n = len(code)
+    while pos < n:
+        m = RE_NON_UI_CALL_START.search(code, pos)
+        if not m:
+            break
+        open_i = m.end() - 1
+        closer = pairs[code[open_i]]
+        stack = [closer]
+        i = open_i + 1
+        end = None
+        while i < n and stack:
+            c = code[i]
+            if c == '"':
+                i += 1
+                while i < n:
+                    if code[i] == "\\":
+                        i += 2
+                        continue
+                    if code[i] == '"':
+                        i += 1
+                        break
+                    i += 1
+                continue
+            if c == "'":
+                # 字符字面量 'x' / '\n'；生命周期 'a 不动（不会含括号）
+                if i + 2 < n and code[i + 1] != "\\" and code[i + 2] == "'":
+                    i += 3
+                    continue
+                if i + 3 < n and code[i + 1] == "\\":
+                    j = code.find("'", i + 2)
+                    if j != -1 and j - i <= 7:
+                        i = j + 1
+                        continue
+            if c in "([{":
+                stack.append(pairs[c])
+            elif c in ")]}":
+                if c == stack[-1]:
+                    stack.pop()
+                else:
+                    break
+            i += 1
+        if not stack and i > 0:
+            end = i  # 已越过闭括号
+        if end is None:
+            # 配对失败：只跳过这次调用的名字，继续往后找（别遮住后续代码）。
+            pos = open_i + 1
+            continue
+        for k in range(m.start(), end):
+            if chars[k] != "\n":
+                chars[k] = " "
+        pos = end
+    return "".join(chars)
 
 
 def rs_files(base):
@@ -189,16 +268,18 @@ def scan_value_literals(paths):
 
         # G-3 只扫"渲染路径"：测试块与 panic/诊断输出不算用户可见文案。
         # 不这么分的话，写一条测试断言就报一次违规，判据会因为噪音被关掉。
+        if base in TEST_ONLY_FILES or base in KEY_TABLE_FILES:
+            continue
         code = raw
         cut = code.find("#[cfg(test)]")
         if cut > 0:
             code = code[:cut]
+        code = blank_non_ui_calls(code)
         for no, line in enumerate(code.split("\n"), 1):
             if (
                 RE_CJK.search(line)
                 and not RE_TCALL.search(line)
                 and not RE_NON_UI_TEXT.search(line)
-                and base not in KEY_TABLE_FILES
             ):
                 hits["G-3"].append((rel(p), no, line.strip()))
     return hits
@@ -299,9 +380,9 @@ def check_g11():
     为什么是三处而不是一处：值的规格归配置模块（core），呈现归装修模块（ui），
     两边分家之后，只改一边就会出现"界面上有、存不进去"或"存得进去、看不见"。
     """
-    cfg = os.path.join(CRATES, "pc-core", "src", "config.rs")
-    spec_file = os.path.join(CRATES, "pc-core", "src", "option_spec.rs")
-    view_file = os.path.join(CRATES, "pc-ui", "src", "option_view.rs")
+    cfg = os.path.join(CRATES, "pc-core", "src", "app", "config.rs")
+    spec_file = os.path.join(CRATES, "pc-core", "src", "app", "option_spec.rs")
+    view_file = os.path.join(CRATES, "pc-ui", "src", "app", "option_view.rs")
 
     # 文件不见了就**报错**，不许静默通过——监控失效比没有监控更糟（K-14 第 4 条）。
     for f in (cfg, spec_file, view_file):
@@ -419,6 +500,7 @@ def check_g6():
             cut = code.find("#[cfg(test)]")
             if cut > 0:
                 code = code[:cut]
+            code = blank_non_ui_calls(code)
             for no, line in enumerate(code.split("\n"), 1):
                 if RE_CJK.search(line) and not RE_NON_UI_TEXT.search(line):
                     bad.append((rel(p), no, line.strip()))

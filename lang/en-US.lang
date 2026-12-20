@@ -177,6 +177,8 @@ opt.text.inline = Inline changes
 opt.text.ignore_ws = Ignore whitespace
 opt.text.ignore_case = Ignore case
 opt.text.ignore_eol = Ignore line endings
+opt.text.pair_min = Line pairing threshold (0-1000)
+opt.note.text_pair_min = Two lines whose shared-word score is below this are not shown as "changed" but as "only on this side". Higher: longer table, but unrelated lines are never forced into a pair; lower: shorter table, but brace lines may be paired with content lines; 0 = always pair in order.
 opt.text.exts = Comparable text types
 opt.enc.auto = Auto-detect
 opt.enc.utf8 = UTF-8

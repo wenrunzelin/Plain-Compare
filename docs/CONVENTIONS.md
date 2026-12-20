@@ -1,5 +1,7 @@
 # 工程约定
 
+> 最近校准：2026-12-20（对照当前 PlainCompare 源码；随仓库公开）。
+
 这份文档是代码里那些 `（见 CONVENTIONS.md · xxx）` 的落点。
 每条约定都对应一次真实的代价——多数是"不这么定会出什么事"，而不是风格偏好。
 
@@ -16,31 +18,91 @@ pc-app → pc-ui → pc-platform → pc-core
 两条由依赖表保证的红线：
 
 - **只有 `pc-ui` 能 `use gpui`。** 其余三层的依赖表里没有它，写了就编译失败。
-  `pc-app` 全文只有一句 `pc_ui::run(...)`，它拿不到窗口类型，也就不会长出第二套渲染逻辑。
+  `pc-app` 依赖表里没有 gpui，只通过 `pc_ui` 的装配入口（`StartupOptions` / `Page` / `run`）
+  起程序，拿不到窗口类型，也就不会长出第二套渲染逻辑。
 - **只有 `pc-platform` 允许 `unsafe`。** 每个 `unsafe` 块就近写明"为什么这里安全"，
   不接受整块 `unsafe fn` 包一片逻辑。
 
 `pc-core` 是纯判定：不碰框架、不碰 Win32、不拼用户可见的句子。所以它能脱离界面单测，
 换 UI 框架时这一层一行不用改。
 
-- **`pc-ui` 里不许出现平台调用。** 现状是全文 `windows::` / `unsafe` / `GetDpi` **零处**，
-  唯一的平台句柄也经 `pc_platform` 取。理由不是洁癖：将来过跨平台这道门，界面层要能
+- **`pc-ui` 里不许出现平台调用。** 该 crate `#![forbid(unsafe_code)]`，没有 `unsafe`、
+  不直接调 Win32；平台句柄与系统能力一律经 `pc_platform` 取。理由不是洁癖：将来过跨平台这道门，界面层要能
   **整层替换**（TD-059），平台差异一旦漏进界面层，换 UI 时就得连平台代码一起搬。
   要加平台能力，去 `pc-platform` 加模块，别在界面里就地写。
-- **`pc-platform` 是平台差异的唯一落点，也是跨平台时工作量的主体。** 现在这 24 个模块
-  （文件系统、回收站、文件选择器、剪贴板、DPI、模态、右键菜单注册、单实例、日志）
-  整片是 Win32，只有 `fs_write` 带 `cfg(windows)` 门控。换 UI 框架解决的是控件与输入行为的
+- **`pc-platform` 是平台差异的唯一落点，也是跨平台时工作量的主体。** 它按
+  `foundation/`、`folder/`、`session/`、`text/` 四域分目录（通用平台适配、文件夹比较、会话管理、
+  文本比较），平台相关实现集中在最底层。
+  换 UI 框架解决的是控件与输入行为的
   跨平台一致性（IME、文本编辑、滚动、焦点），**解决不了这一层**——这批无论换不换都要按平台各写一遍。
+
+### 目录与模块边界（2026-12-19 定；2026-12-20 基座域正名）
+
+各 crate 内按**五个域**分目录：
+
+- `foundation/`（**基座域**：任何软件都可能需要的通用机制——主题/令牌/字号/度量与缩放、语言与通用格式、
+  键位字符串归一化/校验、诊断/错误码/日志开关、取消、提示基座与通用控件 `form.rs`、面板几何与滚动 `pane.rs`、
+  第一站快捷键泛型机制 `AppShortcutManager<Id, Page, Row>`、无障碍、图标、文件系统/剪贴板抽象、日志/配置 IO 原语）；
+- `app/`（**应用域**：本比较软件的产品规格与主壳——命令表/默认键位、配置模型/服务、选项规格、
+  程序现场模型、CLI/MCP 能力表、数据目录策略、系统右键菜单注册、选项窗/菜单栏/页面枚举/地址栏/
+  状态栏/唯一心跳槽/自检/异步快照，以及 `run`/`shell_*` 装配路由；规格可被业务域引用，主壳协调业务域）；
+- `folder/`（文件夹比较域）、`session/`（会话管理域，只留本比较软件独有的会话定义/栈/文档宿主/
+  主页/标签栏/编辑窗/生命周期流程）、`text/`（文本比较域）。
+
+`lib.rs` 只留装配；不要互相翻对方内部模块。归属判据：拿掉三块业务后仍成立、换一个软件也能用 →
+`foundation/`；离开本产品不成立但跨三域共用 → `app/`；只属某块业务 → 对应业务域。
+**`foundation/` 不得引用 `app/` 或任何业务域**（`crate::app` 已在 F-12 禁用；白名单已清零，
+2026-12-20 拆分见 `docs/应用域/`）。基座边界由 `tools/criteria/foundation_verify.py` 与
+`tools/criteria/app_split_verify.py` 机械检查；旧 `common/` 路径清零。
+
+模块化采用**两层分工**（与页控制器同构）：一个控制器直接与各模块门面及 Shell 全局通信；
+模块门面互不调用、不发中间状态/事件/回调，**一次调用返回最终结果或快照**；控制器不穿透门面内部，
+也不放权让模块互调。解耦判据是"可替换"：流程归控制器，模块按契约合规即可替换并独立单测。
+层界由 `scripts/check_layers.sh` 机械检查。
+
+**门面必须真封装（2026-12-20 定，`tools/criteria/facade_verify.py` FA-01…FA-05 锁死）**：
+每个组合模块的门面文件（`mod.rs` / 单文件模块）只导出能力；内部子模块一律私有 `mod x;`，
+外部靠 Rust 可见性**编译期就调不到**（不是靠约定或注释）。门面类型的状态字段私有，只经方法读写；
+`foundation_verify.py` F-17 会跑门面判据。改回 `pub(crate) mod` 或新增穿透路径即红。
+
+**域界收口（2026-12-20，`tools/criteria/domain_boundary_verify.py` DB-01…DB-08）**：
+域内共享类型的字段只允许私有或 `pub(in crate::<域>)`——`CompareDoc`/`FolderView`/`FolderChrome`/`FolderTree`/`FolderDiag`/`RenameEdit`/`DriveState` 归
+`folder`，`SessionChrome`/`HomeView` 归 `session`，`TextState`/`TextShellState`/`PendingSaves` 归 `text`；`CompareDoc` 不实现 `DerefMut`，
+`FolderView` 方法与 `FolderChrome`/`FolderTree` 字段不再对域外可见，`Shell` 的 `chrome()/chrome_mut()` 收 `pub(in crate::folder)`。
+域外只能调 `CompareDoc`/`Shell`/`SessionController` 的窄方法（标量查询、只读引用、单命令），
+**不得拿内部状态子类型的 `&mut`**（`&mut CompareDoc` 作为文档门面句柄允许）；`TextState` 字段归 `text` 域，
+`CompareDoc` 的文本页读写只经 `text_view*`/`install_text_view`/`clear_text_view`/`set_text_filter`/`flip_ignore_whitespace`。
+跨域日志/自动刷新走 `CompareDoc::log_line()/set_auto_refresh_sec()`，内部改名现场走 `Shell::rename_edit_info()`，剪贴板走 `Shell::set_folder_clip_refs()/dump_folder_clip()`；`foundation/` 不得 `impl Shell` 或摸业务域壳层字段（异步快照在途计数 `async_state.rs` 归 `app/`）。
+规则全文、facade 名单与允许/禁止示例见 `docs/域界收口/`；改回字段放宽或返回内部 `&mut` 即红。
+**现场字段也已收紧（2026-12-20 第 2 轮，`tools/criteria/facade_debt_verify.py` FD-01…FA-07 锁）**：
+`SessionController` 字段私有（控制器外只经门面方法；`catalog()`/`view()` 是只读方法，写只经控制器）；
+`HomeView` 字段私有；`SessionChrome` 字段 `pub(in crate::session)`（跨出会话域只经方法）；
+`CompareDoc`/`FolderView` 字段 `pub(in crate::folder)`（session/text/foundation 编译期不可直读，
+只经文档页门面方法）。`session_shell.rs` 只留薄转发，`CompareDoc` 现场修改收进 `apply_open_*/apply_edit_update/set_*`。
+
+文本比较页只有**整篇一条路**（无分块/流式支线）；文件读写全部异步（见「文件操作一律异步」）。
 
 ## 错误码
 
-**core 返回 `ErrCode` + 参数，句子由界面渲染。**
+**下层返回「稳定编号 + 文案键 + 参数」，句子由界面渲染。**
 
 不是洁癖。旧实现里拒绝原因是内部枚举，界面各自拼句子，结果"用户报打不开、我们查不到是哪一步拒的"。
 错误码是文案层与诊断层的共同基础，定一次两处受益：日志里有 `PC-E001 ...` 能 grep，
 界面里有对应的一条译文。
 
-号码分段，**已发布的号不再改**——改一次，历史日志里的记录就指错东西。
+- 统一接口是 `pc-core::AppError`：`code()`（稳定编号，写日志/诊断）、`message_key()`（`err.*` 键）、
+  `args()`（位置参数）、`msg()`（转成 `Msg { key, args }`）；界面只经 `I18n::m(&e.msg())` 成句，
+  不拼 `format!("{e:?}")`。
+- 底层 IO 走 `IoCause { kind, detail, raw_os }`，不再用 `Io(String)` 裸串；字符串只在 `detail`
+  里当技术细节，错误分类走 `kind`。
+- 文本打开/写回的 `OpenError` 也全量结构化（`NotThisFormat` / `Io` / `TooLarge` / `Decode` /
+  `SaveUnsupported` / `BackupFailed` / `WriteFailed` / `Internal` → `PC-E261`~`PC-E268`）；
+  `AttachErr::Open(OpenError)` 直接沿用它的编号、文案键与参数，界面不再见到裸串或 `format!("{e:?}")`。
+- 下层诊断、断言消息（`assert*` / `debug_assert*` / `panic!` / `eprintln!` / `.expect(`）是给开发者看的，
+  用英文技术细节；**面向用户的句子才走键表**。护栏 G-3 / G-6 按配对括号整段跳过这些调用
+  （含跨行参数），并在 G-3 里同样跳过 `tests.rs` / `testfs.rs`——否则测试断言的中文会被误报成界面文案。
+- 号码分段：`PC-E0xx` 配置与落盘、`PC-E1xx` 语言包与文案、`PC-E2xx` 文件系统读写与装配；
+  **已发布的号不再改**——改一次，历史日志里的记录就指错东西。
 
 ## 文案
 
@@ -97,7 +159,7 @@ pc-app → pc-ui → pc-platform → pc-core
 |---|---|---|
 | 命令表 | 菜单项、快捷键、作用域 | 加一个命令变体 |
 | 值的规格（`pc-core::option_spec`） | 类型、范围、合法取值、归谁 | 加一条 `OptionSpec` |
-| 呈现规格（`pc-ui::option_view`） | 标签、放哪页、用什么控件 | 加一条 `OptionView` |
+| 呈现规格（`pc-ui::foundation::option_view`） | 标签、放哪页、用什么控件 | 加一条 `OptionView` |
 
 判定由 `tools/check_ui_rules.py` 的 **G-11** 机械保证：三张表任一漏项即报错。
 历史教训是一份 77 项的配置表里，23 项「功能有、界面上没入口」——加一项要改四处，第四处总被忘。
@@ -110,7 +172,7 @@ GPUI 不提供控件，行为全是自己调的——**正因为调教一次很�
 组件里**，否则第二个用到它的页面会重新踩一遍（2026-11-07 搭档定的纪律）。
 判断标准只有一句：**这段行为，第二个地方要不要再写一次？** 要，就说明它待错地方了。
 
-已经沉淀的（清单与"怎么复用"见 `docs/ELEMENTS.md`）：
+已经沉淀的（复用方式看各组件源码与单测）：
 
 - `input::TextField`：IME 全链路、**点哪落哪**、**单行横向滚动**、**按键归属**
   （`field_owns_key` 自己掐冒泡）、多行滚动条；
@@ -353,8 +415,8 @@ CommandContext    此刻能不能按   选中集 + 本侧     动态，随用户
 它的三个读者是「工具栏与菜单的可用性」「右键菜单露哪一项」「复制的源侧」。
 分开算过一次，结果菜单说"复制到左侧"、工具栏灰的却是"复制到右侧"。
 
-判据：`s62a_copy_avail.py`（24 条：左/右/无选中三态 × 工具栏与主菜单、
-光标移到对侧仍按选中侧、右键两个变体、占位命令不被牵连）。
+判据：左/右/无选中三态 × 工具栏与主菜单的可用性、光标移到对侧仍按选中侧、右键两个变体、
+占位命令不被牵连，均须有单测/判据覆盖。
 
 ### 选中分两层：行级地基与业务选择，别合并
 
@@ -524,7 +586,7 @@ prepaint 时消费。`uniform_list` 自己排、自己画，永远不看这个�
 判据：这个 bug 在 `--dump-state` 里看不出来——`table.scroll.offset` 是"这一帧的布局结果"，
 而滚动请求要**下一帧**才被消费，dump 模式只渲染一帧，读到的永远是 0。
 只能量画面：命中行整行铺选中色（`#d5eaf7`），滚进去了这一片颜色才出现在表格区域里
-（`s52c` 就是这么断言的；把实现换回 `base_handle` 那版，这一片颜色立刻变 0.000）。
+（把实现换回 `base_handle` 那版，这一片颜色立刻变 0.000；这条断言就是这么来的）。
 
 ### 跨字段约束：先问"这项该不该存在"，再问"三层怎么收窄"
 
@@ -651,6 +713,13 @@ prepaint 时消费。`uniform_list` 自己排、自己画，永远不看这个�
   谁生效取决于注册顺序——那种 bug 从界面上看不出来）；配置文件手改出来的冲突则在表里标红。
 - **应用后要实时重绑**：`App::bind_keys` 是**追加**，必须先 `clear_key_bindings()` 再绑，
   否则改走的键照样生效。本项目没有别的键位来源，清空是安全的。
+- **三站分工**：第一站是基座 `foundation/shortcuts.rs::AppShortcutManager`（全软件唯一一份，
+  只装 `Station::App` 应用级登记：选项/关于/退出等）；第二站是各页自己的管理器，住在**各业务域**：
+  主页 `session/home/shortcuts.rs::HomeShortcuts`（由 `SessionController` 持有）、
+  文件夹页 `folder/shortcuts.rs::FolderShortcuts`（由 `FolderController` 持有）、
+  文本页 `text/view/shortcuts.rs::TextShortcuts`（由 `TextPage` 持有）；三页各自按自己的
+  `MenuPage` 过滤登记，实现 `PageShortcutReceiver`，活动页激活时把自己的水槽交进第一站单槽；
+  第三站是活动控件（输入框/表格等）。**第二站管理器不进基座**，否则等于把各页自己的表交给公共层。
 
 ## 能力层
 
@@ -766,6 +835,28 @@ MCP 的 `tools/list` 由能力表生成，不手写——手写的两份会慢�
    画一根百分比条就是在编数字。
 3. **dump 模式必须同步**。`--dump-state` 是一次性快照，后台还没跑完就写走，
    读出来是空表。`Shell::dump_mode` 就是为这条存在的。
+
+## 文件操作一律异步（2026-12-19 定）
+
+**后台线程只碰 `Send` 的纯数据；主线程只做「开始」与「装回」两段。**
+
+范围：文本打开 / 重载 / 保存 / 外部改动心跳；文件夹预演、重命名、分段增量刷新；路径校验与文件类型探测
+（打开会话、换路径、交换左右、地址栏回车、编辑窗、拖入）；关闭会话归档；标签分离写交接单；
+配置落盘与语言包重载；系统文件/文件夹选择框。
+
+- **两段式**：`begin_*`（主线程取快照、校验、拷贝 `Arc` 行表）→ 后台作业 → `finish_*`（主线程装回
+  结果、写日志、弹窗、`cx.notify`）。后台不碰 `Entity` / `Window` / `Rc`。
+- **代次守卫**：打开/重载带 `TextShellState.load_gen`，路径校验带 `CompareDoc.validate_gen`；
+  切换会话、换页、新请求即作废旧结果。在途期间 `TextPage.io_busy` / `CompareDoc.probing`
+  让位编辑或禁止开页。
+- **配置只经 `ConfigHost`**：`ConfigService` / 共享 `live` / 选项窗单句柄 / 落盘 / 语言包重载
+  收在一处；选项窗开关、复用、应用回写都走它，避免出现第二份工作副本。
+- **系统对话框绝不能同步弹**：在 gpui 更新闭包里弹系统文件/文件夹选择框会重入 `borrow_mut` panic。
+  一律后台 `pick_file/pick_folder(owner hwnd)` + 前台 `tx.update` 回填 + `picker_busy` 防连点。
+- **长文本布局**：放进 `flex_1` 的文本必须配 `min_w(0)` + `truncate()`，否则长路径会撑坏整行与上层容器。
+- **`dump_mode` 同步分支要保留**：`--dump-state-sync` 与单测夹具要的是"一次写快照就是终态"。
+  默认 `--dump-state` 走真实异步快照：开真窗口、按阶段 + 静止屏障等后台完成再写；
+  在途簿记由 `pending_async` 计数与 `async_busy`（扫描/投影/校验/文本 IO/操作窗执行段）汇总。
 
 ## 谁碰磁盘
 
@@ -1080,6 +1171,15 @@ cannot update pc_ui::Shell while it is already being updated
   dump 模式里 `page` 仍是 `home`）。所以"命令有没有跑通"这类判据要么用 GUI 截图等价，
   要么只断言参数路径。
 
+- **当前仓库自带的可执行验收**：`cargo test --workspace` 全量单测；
+  `tools/criteria/` 下是当前有效的黑盒门禁脚本（G1 文件夹页 / G2 共用件 / J08 三操作框互斥 /
+  J12 诊断分级 / folder_perf 文件夹性能 / s195 文本性能 / async_accept 真实异步验收 /
+  async_fs 异步化静态检查 / sm_session_* 会话管理域 / shell_slim 结构棘轮 /
+  foundation_verify 基座边界与迁移 / facade_verify 门面真伪 / facade_debt_verify 控制器与现场字段封装 /
+  domain_boundary_verify 域界字段与窄门面），
+  按仓库相对路径找 `target/debug/plaincompare.exe`（J12 用 release 版），用法见
+  `tools/criteria/README.md`。开发期的历史试验脚本不随公开仓分发。
+
 ## 系统右键菜单
 
 四条口径，改这块之前先看：
@@ -1232,7 +1332,7 @@ cannot update pc_ui::Shell while it is already being updated
 
 **判据怎么读行号**：`view.compare.tree.rows` 是展平后的行序（就是表格从上到下）。
 **绝不在脚本里写死行号**：夹具少一个文件、多一个目录，行号整体错位，
-而"窗照开、断言照红"最难查（s63b 上吃过一次）。
+而"窗照开、断言照红"最难查（早期验收脚本上吃过一次）。
 
 **诊断为什么是"同步算完再开窗"**：`--dump-state` 的快照写在下一帧的 `defer` 里，
 而 `cx.defer` 按注册顺序执行——开窗后再补一次勾选，必然落在写快照**之后**，
@@ -1369,7 +1469,7 @@ cannot update pc_ui::Shell while it is already being updated
 6. **名单只有一份实现**（`Shell::recent_items`），面板与 `--dump-state` 共用；
    两处各写一遍排序，就会出现"界面 3 条、判据说 5 条"。
 
-判据：`s72_recent_saved.py` 8 条（按使用时间排序 / 上限 5 / 两类混排 /
+判据：按使用时间排序 / 上限 5 / 两类混排 /
 久不用的保存项照样掉出名单 / 打开后只刷使用时间而创建时间不动 / 重启稳定 /
 老记录按创建时间迁移）。
 
@@ -1396,7 +1496,7 @@ cannot update pc_ui::Shell while it is already being updated
 7. **可观测**：dump 里 `view.auto_refresh = {sec, gen}`；真正触发那一刻在时间线上
    打 `auto-refresh:fired`（`PC_TRACE=<文件>`）。日志面板不收定时器这类噪音。
 
-判据：`s69_auto_refresh.py` 7 条（关闭不刷 / 不到点不刷 / 开满 65 秒至少刷一次 /
+判据：关闭不刷 / 不到点不刷 / 开满 65 秒至少刷一次 /
 dump 里的 sec 与配置一致 / 两档都能写盘）。这条判据**必须等满一分钟**，
 因为 60 秒是功能本身的下限，没有更短的档——不要为了跑得快去造一个假档位。
 
@@ -1412,7 +1512,7 @@ dump 里的 sec 与配置一致 / 两档都能写盘）。这条判据**必须�
 写失败就停的理由：它不是"这一项不行"，而是环境有问题（盘满 / 权限 / 被独占）——
 继续写只会连环失败，还可能把已备份的目标一个个换掉。旧栈
 `ManualSyncOps.pas:898` 同样是 `if not AReport.Ok then Break;`，新栈照抄。
-判据 `s56c_plain_copy.py` 的 F 段钉着这条：独占目标 → 该项失败、排在后面的不搬；
+判据钉着这条：独占目标 → 该项失败、排在后面的不搬；
 解除占用重跑 → 两个都搬过去。
 
 ## 结果窗的「不再提示」：只吞干净的结果（2026-11-09）
@@ -1437,8 +1537,8 @@ dump 里的 sec 与配置一致 / 两档都能写盘）。这条判据**必须�
    不许在对话框里另写一份文件。
 4. **静默不等于不记账。** 摘要与失败明细照旧进操作日志与状态栏；只是不再开那个窗。
 
-判据：`s73_hide_results.py` 7 条（开关关着 → 结果窗在；开关开着 + 成功 → 没有结果窗
-且复制本身不受影响；开关开着 + 失败 → 仍然弹；配置能读能写）。
+判据：开关关着 → 结果窗在；开关开着 + 成功 → 没有结果窗且复制本身不受影响；
+开关开着 + 失败 → 仍然弹；配置能读能写。
 
 ## 展开/折叠的手势与可观测点（F-07，2026-11-09）
 
@@ -1494,4 +1594,4 @@ dump 里的 sec 与配置一致 / 两档都能写盘）。这条判据**必须�
 5. 大文件夹具用 `truncate` 造（写 1.5 GB 零要好几秒，读出来是一样的零）。中间态窗口
    等于"算完第二个文件"的时间，夹具太小这一帧会被抓漏 —— 那是夹具的问题，不是功能的。
 
-判据：`s74_exact_async.py` 13 条。
+判据：中间态由专项判据覆盖（单个文件算完先报值、界面确实显示部分结果、结论不提前置位）。

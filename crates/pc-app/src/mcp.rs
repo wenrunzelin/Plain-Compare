@@ -302,8 +302,10 @@ fn host_intent(
                     "total": counts.total,
                     "same": counts.same,
                     "diff": counts.diff,
-                    "left_only": counts.left_only,
-                    "right_only": counts.right_only,
+                    // **文件夹页**的左右是真的屏幕两半（它从不交换），所以这里
+                    // 沿用老键名，输出契约不动；字段本身已按名字叫 `only0/only1`。
+                    "left_only": counts.only0,
+                    "right_only": counts.only1,
                     "special": counts.special,
                     "containers": counts.containers,
                 },

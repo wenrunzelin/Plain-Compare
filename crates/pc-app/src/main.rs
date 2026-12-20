@@ -42,7 +42,10 @@ const HELP: &str = "\
 
 界面模式（默认）:
   --page <home|selftest> 启动落在哪一页（默认 home；selftest = 地基自检页）
-  --dump-state <文件>   把当前视图状态写成 JSON 后退出（可测性钩子）
+  --dump-state <文件>   异步快照：开真窗口走真实异步路径，等后台静止后把视图状态写成 JSON 退出
+  --dump-state-sync <文件>  同步快照（旧口径，dump_mode 同步旁路；对照/排障用）
+  --diag-paint <帧数>   配合 --dump-state：写快照前强制画这么多帧
+                        （软折行、视口尺寸、两栏补高都只在渲染阶段成立）
   --diag-dispatch <命令> 启动后程序化分发一次该命令（验证 keymap -> action 通路）
   --diag-open-pair <左> <右> 启动后程序化开一条会话（判据得先有会话才能验别的）
   --diag-rule <键=值>    配合 --diag-open-pair：给这条会话带一条过滤规则，可重复
@@ -66,6 +69,93 @@ const HELP: &str = "\
   --unregister-shell    注销系统右键菜单
   --version, -V         打印版本
   --help, -h            打印本帮助";
+
+/// 判据脚本会传、但**本阶段还没实现**的诊断口 → 它要吞掉几个值。
+///
+/// ## 为什么要有这张表
+///
+/// `tools/criteria/` 里的判据是从旧栈整批拷过来的（35 个脚本、几百条断言）。
+/// 它们调用的诊断口有一多半属于还没做的阶段：文本页、分块读、坐标行号、保存闸门。
+/// 参数解析若照着"不认识就退出"处理，第一条就 `exit 2`、dump 根本不会写出来——
+/// 于是脚本拿到的是「exe 不认识这个参数」，而不是「红在哪一条」。
+/// 那既排不出活的清单，也看不出"这条判据在等哪一块代码"。
+///
+/// 所以把两件事分开：
+///
+/// - **认识的未实现** → 记账（stderr + `PC_DIAG_UNIMPL`）、继续跑、照样出 dump。
+///   断言会因为"视图里没有那一块"而红，那才是真话。
+/// - **真写错的参数**（不在表里）→ 照旧报错退出，不留"静默吞掉"的口子。
+///
+/// ## 怎么退场
+///
+/// 某一块做完，就把对应几行从表里删掉，让上面真正的解析分支接手。
+/// 表里每一条都挂着它是为哪个阶段登记的——删的时候不会误伤。
+///
+/// ⚠ 值必须吞掉（arity 不能填 0 了事）：`--diag-text-pair <左> <右>` 的路径若漏在
+/// 外面，会变成两个位置参数被当成"要比较的一对文件"，启动就去比两份不存在的东西。
+const PENDING_DIAG: &[(&str, usize)] = &[
+    // 阶段 1 · 页面骨架（整篇驱动）——`--diag-text-pair` 已接（只建空壳，不读盘）
+    // 阶段 2 · 对比业务（行内高亮、选区、光标落点）
+    ("--diag-text-tip", 1),
+    ("--diag-text-edit", 1),
+    ("--diag-text-del", 1),
+    ("--diag-text-save", 1),
+    ("--diag-text-save-ask", 1),
+    // 阶段 3 · 基础编辑（点击落点、单元格编辑）
+    ("--diag-click", 1),
+    ("--diag-cell-edit", 1),
+    ("--diag-cell-text", 1),
+    ("--diag-line-op", 1),
+    // 阶段 4 · 超大文件（分块 / 按需 / 块表 / 回溯 / 滑动 / 坐标 / 跳转）
+    ("--diag-huge", 1),
+    ("--diag-text-driver", 1),
+    ("--diag-text-stream", 0),
+    ("--diag-text-back", 1),
+    ("--diag-text-cpl", 1),
+    ("--diag-text-seek", 0),
+    ("--diag-text-seek-frac", 1),
+    ("--diag-text-seek-row", 1),
+    ("--diag-text-seek-frames", 1),
+    ("--diag-text-gap-fill", 1),
+    ("--diag-text-cancel-before", 1),
+    ("--diag-text-goto", 1),
+    ("--diag-text-diff", 1),
+    ("--diag-find-repeat", 1),
+    ("--diag-goto-enter", 1),
+    // 阶段 5 · 编辑保存（保存闸门 / 关窗保存）
+    ("--diag-exit-save", 0),
+];
+
+/// 试用窗的内置样本文本。
+///
+/// 刻意带上这几样：中文（字符 ≠ 字节）、TAB 缩进、行尾空格、空行、
+/// 一条超长行（试裁切与拖动）、以及几个重复出现的词（试查找与回绕）。
+/// 放在装配层（`pc-app`）而不是界面层：界面层不持有一份"样例数据"，
+/// 它只负责把给它的行显示出来。
+const SAMPLE_EDIT_TEXT: &str = "PlainCompare · 编辑内核试用\n\
+\n\
+一、定位与选区\n\
+  1. 在这一行中间点一下 —— 光标应该落在两个汉字之间\n\
+\t2. 这一行以 TAB 开头（试 TAB 不被吞、也不会被换成空格）\n\
+  3. 这一行结尾留了三个空格   \n\
+  4. 下面是一个空行：\n\
+\n\
+  5. 这一行很长，用来试拖动选中与右边缘裁切：绝对路径 绝对路径 绝对路径 绝对路径 相对路径 相对路径 相对路径 相对路径 相对路径 长行结尾\n\
+\n\
+二、选词与选行\n\
+  双击「绝对路径」这四个字：应该正好选中这个词（不多不少）\n\
+  三击这一行任意处：应该选中整行（含行尾那个换行）\n\
+  Shift + 点上面某一行：应该得到一个跨行选区\n\
+  拖动鼠标划过三五行：选区应跟着鼠标走，行尾那一小截也该涂上\n\
+\n\
+三、剪贴板与撤销\n\
+  Ctrl+C 复制选中的几行 → 点到最后 → Ctrl+V 粘上来\n\
+  Ctrl+X 剪切一段 → Ctrl+Z 撤销一次 → Ctrl+Y 重做\n\
+  Ctrl+A 全选 → 直接打字：应该整篇被替换掉\n\
+  Ctrl+F 查找「绝对路径」→ 回车下一处，Shift+回车上一处（末尾会绕回开头）\n\
+  Ctrl+G 输入行号 → 回车：光标应落在那一行的行首\n\
+\n\
+（窗口底部那一行会写出光标位置、选了几行几个字、以及上一步做了什么。）\n";
 
 fn main() -> ExitCode {
     // ⚠ 崩溃记录必须早于任何可能 panic 的代码——包括参数解析。
@@ -92,15 +182,171 @@ fn main() -> ExitCode {
 ///
 /// 两者分开是 **2026-11-04 的一条实报教训**：合在一起时，用户数据跟着 `exe` 住在
 /// `target/debug/`，一次清场或一次 `cargo clean` 就把会话历史清空。
+/// P-06 分级门控：写盘 / 代操作类诊断参数**仅调试构建可用**（release 明确拒绝）。
+const WRITE_DIAG_FLAGS: &[&str] = &[
+    "--diag-copy-run",
+    "--diag-copy-cancel-after",
+    "--diag-align-run",
+    "--diag-text-save",
+    "--diag-text-save-ask",
+    "--diag-save-fail",
+    "--diag-touch",
+    "--diag-shift-orig",
+    "--diag-task",
+];
+
+/// 参数里是否带了写盘 / 代操作类诊断（返回命中的旗标名）。
+fn write_diag_requested(args: &[String]) -> Option<&'static str> {
+    for (i, a) in args.iter().enumerate() {
+        let name = a.split('=').next().unwrap_or(a);
+        if let Some(f) = WRITE_DIAG_FLAGS.iter().find(|f| **f == name) {
+            return Some(*f);
+        }
+        // `--diag-align rename:<新名>` 当场落盘改名（不等 run 旗），同样只许调试构建用；
+        // `rename-open` 只进入编辑框、不提交，保持只读。
+        if name == "--diag-align" {
+            if let Some(v) = args.get(i + 1) {
+                if v.starts_with("rename") && !v.starts_with("rename-open") {
+                    return Some("--diag-align rename");
+                }
+            }
+        }
+    }
+    None
+}
+
 fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
+    // 写盘 / 代操作类诊断：release 构建一律拒绝（非零退出、不执行、夹具零改动）。
+    #[cfg(not(debug_assertions))]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if let Some(flag) = write_diag_requested(&args) {
+            return Err(format!("{flag} 仅调试构建可用"));
+        }
+    }
     let mut dump_state_to: Option<PathBuf> = None;
-    let mut diag_dispatch: Option<CommandId> = None;
+    // `--dump-state` 默认走**异步快照**（真实 UI 异步路径 + 静止屏障）；
+    // `--dump-state-sync` 保留旧同步旁路（仅用于对照/排障）。
+    let mut dump_async = true;
+    // **可重复**：判据一次要按顺序跑好几条（先把当前行复制到对侧，再保存）。
+    // 收成 `Option` 时后一条会把前一条顶掉，`s82` 的 C 段就永远造不出"脏"。
+    let mut diag_dispatch: Vec<CommandId> = Vec::new();
+    // 判据里还没实现的那一截诊断口（见 `PENDING_DIAG`）：只记账，不拦启动。
+    let mut diag_pending: Vec<String> = Vec::new();
+    // `--diag-dispatch` 给了个还没做的命令名：先收着，等参数解析完再判。
+    // 判据是"脚本还是人手敲错"，只能看 `--dump-state` 在不在——而它可能排在后面。
+    let mut unknown_command: Option<String> = None;
     let mut diag_task: Option<u64> = None;
     let mut diag_cancel_after_ms: Option<u64> = None;
     let mut diag_log_flood: Option<u64> = None;
     let mut start_page: Option<pc_ui::Page> = None;
     // 可重复：每给一次开一条会话（多条标签才测得了拖拽）。
     let mut diag_open_pair: Vec<(String, String)> = Vec::new();
+    // 文本空壳会话：只把路径挂上去，页面能画、内容没有。
+    let mut diag_text_pair: Vec<(String, String)> = Vec::new();
+    let mut diag_stream_all = false;
+    let mut diag_chunk_bytes: Option<u64> = None;
+    let mut diag_huge_mb: Option<u64> = None;
+    let mut diag_save_fail: Option<usize> = None;
+    let mut diag_budget_mb: Option<u32> = None;
+    let mut diag_budget_answer: Option<bool> = None;
+    let mut diag_text_fill: Vec<(usize, usize)> = Vec::new();
+    let mut diag_text_dirty: Option<usize> = None;
+    let mut diag_type2: Option<(usize, usize, String)> = None;
+    let mut diag_missing: Option<usize> = None;
+    // **删除并设为缺行**：逗号分隔的行号（一次操作 = 一组撤销）。
+    let mut diag_del_missing: Vec<usize> = Vec::new();
+    let mut diag_del_missing_right = false;
+    let mut diag_insert_row: Option<usize> = None;
+    let mut diag_select_rows: Option<(usize, usize)> = None;
+    let mut diag_clear_rows: Option<(usize, usize)> = None;
+    let mut diag_viewport: Option<(f32, f32)> = None;
+    let mut diag_dump_align: Option<std::path::PathBuf> = None;
+    let mut diag_missing_right: Option<usize> = None;
+    let mut diag_make_editable: Option<usize> = None;
+    let mut diag_stale_before_save = false;
+    let mut diag_scroll2: Option<usize> = None;
+    let mut diag_text_addr: Option<(u32, u32)> = None;
+    let mut diag_text_back: Option<usize> = None;
+    let mut diag_text_block: Option<usize> = None;
+    let mut diag_nav_frac: Option<f32> = None;
+    let mut diag_undo: Option<usize> = None;
+    let mut diag_redo: Option<usize> = None;
+    let mut diag_scroll3: Option<usize> = None;
+    let mut diag_edit2: Option<(usize, String)> = None;
+    let mut diag_save2 = false;
+    let mut diag_bench_tamper: Option<usize> = None;
+    let mut diag_bench_open: Vec<usize> = Vec::new();
+    let mut diag_bench_commit = false;
+    let mut diag_landing: Vec<(usize, usize)> = Vec::new();
+    let mut diag_caret_only: Vec<(usize, usize)> = Vec::new();
+    let mut diag_resident: Option<usize> = None;
+    let mut diag_avail_mb: Option<u64> = None;
+    let mut diag_force_readonly = false;
+    let mut diag_free_mb: Option<u64> = None;
+    let mut diag_overlap: Option<usize> = None;
+    let mut diag_used_mb: Option<u64> = None;
+    let mut diag_text_frac: Option<f32> = None;
+    /// `--diag-paint N`：写快照前强制画几帧（见 `TextStreamDiag::paint_frames`）。
+    let mut diag_paint: usize = 0;
+    /// `--diag-nav-wheel N`：写快照前让导航条滚轮走 N 格（见 `TextStreamDiag::nav_wheel`）。
+    let mut diag_nav_wheel: i32 = 0;
+    /// `--diag-scroll-steps N`：模拟翻 N 页（见 `TextStreamDiag::scroll_steps`）。
+    let mut diag_scroll_steps: usize = 0;
+    /// `--diag-addr-side left|right`：行号地址看哪一侧。
+    let mut diag_addr_right: Option<bool> = None;
+    /// `--diag-text-click <side>:<行>:<列>`：模拟一次按下。
+    let mut diag_text_click: Option<(bool, usize, usize)> = None;
+    /// `--diag-goto <地址>`：在地址框里回车。
+    let mut diag_goto: Option<String> = None;
+    /// `--diag-active-side left|right`：切活动侧。
+    let mut diag_text_join: Option<(usize, Option<usize>)> = None;
+    let mut diag_text_join_next: Option<(usize, Option<usize>)> = None;
+    let mut diag_text_cut_rows: Option<(usize, usize)> = None;
+    // 0 保存并重载 / 1 放弃并重载 / 2 取消：替用户按重载提示上的按钮。
+    let mut diag_prompt_button: Option<u8> = None;
+    let mut diag_text_edit_right: Option<(usize, String)> = None;
+    let mut diag_align_from: usize = 0;
+    let mut diag_paste: Option<String> = None;
+    let mut diag_text_click2: Option<(bool, usize, usize)> = None;
+    let mut diag_active_right: Option<bool> = None;
+    // 会话规则里带上「忽略空白」（载入那一次对齐就按它算）。
+    let mut diag_ignore_ws: Option<bool> = None;
+    // 打开之后按几次「忽略空白」那颗按钮（含整篇重判）。
+    let mut diag_toggle_ignore_ws: Option<usize> = None;
+    let mut diag_text_active: Option<usize> = None;
+    let mut diag_text_hover: Option<usize> = None;
+    let mut diag_strip_h: Option<f32> = None;
+    let mut diag_scroll_rows: Option<usize> = None;
+    let mut diag_align_get: Option<usize> = None;
+    let mut diag_align_all = false;
+    let mut diag_wheel_down: Option<usize> = None;
+    let mut diag_wheel_up: Option<usize> = None;
+    let mut diag_text_advance: Option<isize> = None;
+    let mut diag_text_edit: Option<(usize, String)> = None;
+    let mut diag_text_type: Option<(usize, usize, String)> = None;
+    let mut diag_text_enter: Option<(usize, usize)> = None;
+    let mut diag_text_del: Option<usize> = None;
+    let mut diag_text_save: Option<usize> = None;
+    let mut diag_text_save_ask: Option<usize> = None;
+    let mut diag_jump_percent: Option<u32> = None;
+    let mut diag_view_w: Option<f32> = None;
+    let mut diag_view_h: Option<f32> = None;
+    // `--diag-activate <下标>`：启动后切到第 n 个标签（可重复，按顺序切）。
+    let mut diag_activate: Vec<usize> = Vec::new();
+    // 文本页"造现场"的四个口（阶段 2 的编辑/选区用）：都是判据在用的名字。
+    let mut diag_caret: Option<String> = None;
+    let mut diag_text_sel: Option<String> = None;
+    let mut diag_line_op: Option<String> = None;
+    let mut diag_copy_sel = false;
+    // 覆写/关页确认的答案：`allow` = 是，`deny` = 否。不传 = 真弹框等人。
+    let mut diag_save_confirm: Option<bool> = None;
+    // 诊断：双击表格第 n 行（判「双击文本文件进不进文本页」）。
+    let mut diag_dbl_row: Option<usize> = None;
+    // 诊断：从「最近会话」里打开第 n 条（saved / auto 两张表）。
+    let mut diag_history: Option<(bool, usize)> = None;
+    // 编辑器试用窗的初始文本（第一步的验收台）。
+    let mut diag_edit_demo: Option<String> = None;
     let mut diag_rules: Vec<(String, String)> = Vec::new();
     let mut diag_toggle: Vec<String> = Vec::new();
     let mut diag_select: Vec<String> = Vec::new();
@@ -113,6 +359,7 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     let mut diag_nav: Vec<String> = Vec::new();
     // 诊断：查找词，等价"Ctrl+F 输入 + 回车"。
     let mut diag_find: Option<String> = None;
+    let mut diag_find_step: Option<bool> = None;
     // 诊断：按键序列（`up` / `down` / `ctrl-a`），按顺序"按"下去。
     // P0 的键盘路径（方向键移光标、Ctrl+A 全选本侧）在 dump 里没有窗口可造，
     // 只能由程序把 KeyDownEvent 递给同一个分派函数 `Shell::compare_key`。
@@ -146,7 +393,8 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     // 诊断：`--diag-copy left|right` → 启动就走一次复制（预演 → 打开复制对话框）。
     // 复制对话框是独立模态窗口，脚本点不到里面的按钮；没有这条参数就只能在
     // 人工测试里看见它。
-    let mut diag_copy: Option<bool> = None;
+    // 来源侧**名字**（0/1）；参数仍按用户熟悉的 left/right 写。
+    let mut diag_copy: Option<usize> = None;
     // 诊断：`--diag-align cut|copy|paste|delete|rename:<名字>` → 启动就走一次对齐类动作。
     // 对齐类要"有选中行"才走得通，而脚本点不到表格行；这个参数让整条链路
     // （剪贴板 → 预演 → 对话框 → 落盘）能在真盘上跑一遍。
@@ -186,11 +434,18 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--dump-state" => {
+            "--dump-state" | "--dump-state-async" => {
                 // ⚠ 必须给输出文件。旧栈的实测后果：不给的话下一个参数会被当成文件名，
                 // 于是生成一个名叫 `--no-lang-dialog` 的垃圾文件。
                 let p = it.next().ok_or("--dump-state 需要一个输出文件路径")?;
                 dump_state_to = Some(PathBuf::from(p));
+                dump_async = true;
+            }
+            "--dump-state-sync" => {
+                // 旧同步旁路（dump_mode=true）：只给对照/排障用，判据默认不用它。
+                let p = it.next().ok_or("--dump-state-sync 需要一个输出文件路径")?;
+                dump_state_to = Some(PathBuf::from(p));
+                dump_async = false;
             }
             // 命令行模式：不开窗口，把能力跑完就退出。
             // 剩下的参数全部交给 cli 模块（它自己解析 `--key value`）。
@@ -219,9 +474,12 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
             }
             "--diag-dispatch" => {
                 let v = it.next().ok_or("--diag-dispatch 需要一个命令名")?;
-                diag_dispatch = CommandId::from_key(&v);
-                if diag_dispatch.is_none() {
-                    return Err(format!("未知命令名：{}", v));
+                match CommandId::from_key(&v) {
+                    Some(id) => diag_dispatch.push(id),
+                    // 判据里还有一截命令属于没做的阶段（`text_save` / `text_copy_to_right`）。
+                    // 先收着：dump 模式（脚本）下记账继续跑，GUI 模式照旧当场报错——
+                    // 人手敲错一个命令名该立刻知道，不该"启动了一切正常、什么都没发生"。
+                    None => unknown_command = Some(v),
                 }
             }
             // 诊断：启动即用两条路径开一条比较会话。
@@ -254,8 +512,8 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
                     None => (v.as_str(), None),
                 };
                 diag_copy = Some(match side {
-                    "left" => true,
-                    "right" => false,
+                    "left" => 0,
+                    "right" => 1,
                     other => return Err(format!("--diag-copy 只认 left/right，收到：{other}")),
                 });
                 if let Some(m) = mode {
@@ -306,21 +564,23 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
                 // `folder_left` 是内存状态，拆成两次起进程就丢了。
                 for one in v.split(';') {
                     let parts: Vec<&str> = one.split(':').collect();
+                    let act = parts.get(2).copied().unwrap_or("open");
+                    // 认得的动作。文本比较那两步（`text-pick` / `text-with`）
+                    // 与另外两族是同一层的处理器，2026-11-14 接上。
+                    let known = matches!(
+                        act,
+                        "open" | "reveal" | "menu" | "pick-left" | "pair"
+                            | "pick-exact" | "pair-exact" | "mark-special"
+                            | "text-pick" | "text-with"
+                    ) || act == "exact"
+                        || act.starts_with("exact:");
                     if parts.len() < 2
                         || parts[0].parse::<usize>().is_err()
                         || !matches!(parts[1], "left" | "right")
-                        || !{
-                            let a = parts.get(2).copied().unwrap_or("open");
-                            matches!(
-                                a,
-                                "open" | "reveal" | "menu" | "pick-left" | "pair"
-                                    | "pick-exact" | "pair-exact" | "mark-special"
-                            ) || a == "exact"
-                                || a.starts_with("exact:")
-                        }
+                        || !known
                     {
                         return Err(format!(
-                            "--diag-ctx 每段都应写成 <行>:<left|right>:<动作>（open/reveal/menu/pick-left/pair/pick-exact/pair-exact/exact[:cmsb[!]]），收到：{one}"
+                            "--diag-ctx 每段都应写成 <行>:<left|right>:<动作>（open/reveal/menu/pick-left/pair/pick-exact/pair-exact/exact[:cmsb[!]]/text-pick/text-with），收到：{one}"
                         ));
                     }
                 }
@@ -404,6 +664,710 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
                 let right = it.next().ok_or("--diag-open-pair 需要右路径")?;
                 diag_open_pair.push((left, right));
             }
+            // 从主页「最近会话 / 已保存会话」里打开第 n 条：走**真实入口**
+            // （`open_history_entry`）。点树是鼠标手势，自动化里合成不了。
+            "--diag-history" => {
+                let v = it.next().ok_or("--diag-history 需要 saved:N 或 auto:N")?;
+                let (list, idx) = v.split_once(':').ok_or("格式应为 saved:0 或 auto:1")?;
+                let saved = match list {
+                    "saved" => true,
+                    "auto" => false,
+                    other => return Err(format!("列表只能是 saved / auto，收到 {other}")),
+                };
+                let index = idx
+                    .parse::<usize>()
+                    .map_err(|e| format!("--diag-history 的下标不是数字：{e}"))?;
+                diag_history = Some((saved, index));
+            }
+            // 编辑器试用窗：`--diag-edit-demo <文件|->`。给 `-` 用内置样本文本。
+            //
+            // 为什么单开一个窗而不是塞进文本比较页：文本页的两栏要等缓冲区与比较模块，
+            // 而"光标准不准、选区对不对、剪贴板通不通"现在就得能试。单开一个窗，
+            // 进出的只有一份行数组，试出来的问题就一定是编辑内核的问题。
+            "--diag-edit-demo" => {
+                let v = it.next().ok_or("--diag-edit-demo 需要一个文件路径（或用 - 取样本文本）")?;
+                let text = if v == "-" {
+                    SAMPLE_EDIT_TEXT.to_string()
+                } else {
+                    std::fs::read(&v)
+                        .map_err(|e| format!("读不了 {v}：{e}"))
+                        .map(|bytes| String::from_utf8_lossy(&bytes).to_string())?
+                };
+                diag_edit_demo = Some(text);
+            }
+            // 双击表格第 n 行：走**真实入口**（`dbl_click_row`），不是另写一条路。
+            // 双击是鼠标手势，自动化里合成不了，所以只能由程序替用户点。
+            "--diag-dbl-row" => {
+                let v = it.next().ok_or("--diag-dbl-row 需要行号")?;
+                diag_dbl_row = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-dbl-row 的行号不是数字：{e}"))?,
+                );
+            }
+            // 开一条**文本比较空壳**：只建壳，不读盘、不切行、不对齐。
+            // 阶段 1 之前，"页面画得对不对"只能靠它看（真实入口要等类型判定接上）。
+            "--diag-save-confirm" => {
+                let ans = it.next().ok_or("--diag-save-confirm 需要 allow|deny")?;
+                diag_save_confirm = Some(match ans.as_str() {
+                    "allow" => true,
+                    "deny" => false,
+                    other => {
+                        return Err(format!("--diag-save-confirm 只认 allow|deny：{other}"))
+                    }
+                });
+            }
+            "--diag-caret" => {
+                diag_caret = Some(it.next().ok_or("--diag-caret 需要 side:r,c-r,c")?.to_string());
+            }
+            "--diag-text-sel" => {
+                diag_text_sel = Some(it.next().ok_or("--diag-text-sel 需要 r-c")?.to_string());
+            }
+            "--diag-line-op" => {
+                diag_line_op = Some(it.next().ok_or("--diag-line-op 需要 insert|delete")?.to_string());
+            }
+            "--diag-copy-sel" => diag_copy_sel = true,
+            "--diag-activate" => {
+                let v = it
+                    .next()
+                    .ok_or("--diag-activate 需要一个标签下标（0 起）")?;
+                diag_activate.push(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-activate 的下标不是数字：{e}"))?,
+                );
+            }
+            // 分块窗口的三个口子：强制走分块、块大小、驻留块数。
+            //
+            // 判据 `s90` 靠它在一个几十 KB 的夹具上验"块数封顶 / 累计读照记 /
+            // 驻留远小于累计"——用真 5 MB 块跑 6000 行要造 20 MB 文件。
+            "--diag-text-stream-all" => diag_stream_all = true,
+            "--diag-text-chunk" => {
+                let v = it.next().ok_or("--diag-text-chunk 需要字节数")?;
+                diag_chunk_bytes = Some(
+                    v.parse::<u64>()
+                        .map_err(|e| format!("--diag-text-chunk 不是数字：{e}"))?,
+                );
+            }
+            // 保存前把文件写一下（模拟别的程序刚存过）：验外部改动检测。
+            "--diag-stale-before-save" => diag_stale_before_save = true,
+            // 编辑之后再滚到第 N 行：验"滚走再撤销"（撤销栈该清）。
+            "--diag-text-scroll2" => {
+                let v = it.next().ok_or("--diag-text-scroll2 需要行号")?;
+                diag_scroll2 = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-scroll2 不是数字：{e}"))?,
+                );
+            }
+            // 第一次存完之后**再改一行**：验"改→存→再改→再存"（第二次存不许把上次插入的行再插一遍）
+            "--diag-text-edit2" => {
+                let v = it.next().ok_or("--diag-text-edit2 需要 行:内容")?;
+                let (a, b) = v
+                    .split_once(':')
+                    .ok_or("--diag-text-edit2 的格式是 行:内容")?;
+                let row = a
+                    .parse::<usize>()
+                    .map_err(|e| format!("--diag-text-edit2 的行号不是数字：{e}"))?;
+                diag_edit2 = Some((row, b.to_string()));
+            }
+            // **再存一次**
+            "--diag-text-save2" => diag_save2 = true,
+            // 故意改掉某一侧**窗口外**的一行：验「窗外不动」这条断言真的会咬（只给判据）。
+            "--diag-bench-open" => {
+                let v = it.next().ok_or("--diag-bench-open 需要行号")?;
+                diag_bench_open.push(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-bench-open 的行号不是数字：{e}"))?,
+                );
+            }
+            "--diag-bench-commit" => diag_bench_commit = true,
+            // 只移光标（不置落点）：模拟方向键 / 跳转，验总台的兜底换段。
+            "--diag-text-caret-only" => {
+                let v = it.next().ok_or("--diag-text-caret-only 需要 行:列")?;
+                let (r, c) = v
+                    .split_once(':')
+                    .ok_or("--diag-text-caret-only 的格式是 行:列")?;
+                diag_caret_only.push((
+                    r.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-caret-only 的行号不是数字：{e}"))?,
+                    c.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-caret-only 的列号不是数字：{e}"))?,
+                ));
+            }
+            // 落点：与鼠标按下同一个写点（`set_click_point`），可给多次。
+            "--diag-landing" => {
+                let v = it.next().ok_or("--diag-landing 需要 行:列")?;
+                let (r, c) = v
+                    .split_once(':')
+                    .ok_or("--diag-landing 的格式是 行:列")?;
+                diag_landing.push((
+                    r.parse::<usize>()
+                        .map_err(|e| format!("--diag-landing 的行号不是数字：{e}"))?,
+                    c.parse::<usize>()
+                        .map_err(|e| format!("--diag-landing 的列号不是数字：{e}"))?,
+                ));
+            }
+            "--diag-bench-tamper" => {
+                let v = it.next().ok_or("--diag-bench-tamper 需要 active 或 passive")?;
+                diag_bench_tamper = Some(match v.as_str() {
+                    "active" => 0,
+                    "passive" => 1,
+                    other => {
+                        return Err(format!(
+                            "--diag-bench-tamper 只认 active/passive，收到：{other}"
+                        ))
+                    }
+                });
+            }
+            // 保存之后**再**滚一次：验"别的会话存过了 → 我这边重读"。
+            "--diag-text-scroll3" => {
+                let v = it.next().ok_or("--diag-text-scroll3 需要行号")?;
+                diag_scroll3 = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-scroll3 不是数字：{e}"))?,
+                );
+            }
+            // 按几次撤销。
+            "--diag-text-undo" => {
+                let v = it.next().ok_or("--diag-text-undo 需要次数")?;
+                diag_undo = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-undo 不是数字：{e}"))?,
+                );
+            }
+            // 撤销之后按几次重做（与撤销对称）。
+            "--diag-text-redo" => {
+                let v = it.next().ok_or("--diag-text-redo 需要次数")?;
+                diag_redo = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-redo 不是数字：{e}"))?,
+                );
+            }
+            // 把某一行标成"这一侧没有"（对齐来的缺行占位）
+            "--dump-align" => {
+                diag_dump_align = Some(std::path::PathBuf::from(
+                    it.next().ok_or("--dump-align 需要文件路径")?,
+                ));
+            }
+            "--diag-viewport" => {
+                let v = it.next().ok_or("--diag-viewport 需要 宽x高")?;
+                let (w, h) = v.split_once('x').ok_or("--diag-viewport 格式是 宽x高")?;
+                diag_viewport = Some((
+                    w.parse().map_err(|e| format!("宽不是数字：{e}"))?,
+                    h.parse().map_err(|e| format!("高不是数字：{e}"))?,
+                ));
+            }
+            "--diag-text-clear" => {
+                let v = it.next().ok_or("--diag-text-clear 需要 起:止")?;
+                let (a, b) = v.split_once(':').ok_or("--diag-text-clear 格式是 起:止")?;
+                diag_clear_rows = Some((
+                    a.parse().map_err(|e| format!("起不是数字：{e}"))?,
+                    b.parse().map_err(|e| format!("止不是数字：{e}"))?,
+                ));
+            }
+            "--diag-select-rows" => {
+                let v = it.next().ok_or("--diag-select-rows 需要 起:止")?;
+                let (a, b) = v.split_once(':').ok_or("--diag-select-rows 格式是 起:止")?;
+                diag_select_rows = Some((
+                    a.parse().map_err(|e| format!("起不是数字：{e}"))?,
+                    b.parse().map_err(|e| format!("止不是数字：{e}"))?,
+                ));
+            }
+            "--diag-insert-row" => {
+                let v = it.next().ok_or("--diag-insert-row 需要行号")?;
+                diag_insert_row = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-insert-row 不是数字：{e}"))?,
+                );
+            }
+            "--diag-del-missing" => {
+                let v = it.next().ok_or("--diag-del-missing 需要行号（逗号分隔）")?;
+                // `right:0,1` = 在**右栏**做（验"操作里没有左/右"）。
+                let (list, right) = match v.strip_prefix("right:") {
+                    Some(rest) => (rest.to_string(), true),
+                    None => (v.to_string(), false),
+                };
+                diag_del_missing_right = right;
+                for one in list.split(',') {
+                    diag_del_missing.push(
+                        one.trim()
+                            .parse::<usize>()
+                            .map_err(|e| format!("--diag-del-missing 不是数字：{e}"))?,
+                    );
+                }
+            }
+            "--diag-text-missing" => {
+                let v = it.next().ok_or("--diag-text-missing 需要行号")?;
+                // `left:N` / `right:N` 指定落在哪一栏；只写数字 = 左栏（老用法）。
+                let (right, num) = match v.split_once(':') {
+                    Some(("right", n)) => (true, n),
+                    Some(("left", n)) => (false, n),
+                    Some((other, _)) => {
+                        return Err(format!("--diag-text-missing 只认 left/right，收到：{other}"))
+                    }
+                    None => (false, v.as_str()),
+                };
+                let n = num
+                    .parse::<usize>()
+                    .map_err(|e| format!("--diag-text-missing 不是数字：{e}"))?;
+                if right {
+                    diag_missing_right = Some(n);
+                } else {
+                    diag_missing = Some(n);
+                }
+            }
+            // 回车**之后**再打字（先开行、再输入，与用户顺序一致）
+            "--diag-text-type2" => {
+                let v = it.next().ok_or("--diag-text-type2 需要 行:列:文本")?;
+                let mut p = v.splitn(3, ':');
+                let row = p
+                    .next()
+                    .ok_or("--diag-text-type2 的格式是 行:列:文本")?
+                    .parse::<usize>()
+                    .map_err(|e| format!("--diag-text-type2 的行号不是数字：{e}"))?;
+                let col = p
+                    .next()
+                    .ok_or("--diag-text-type2 的格式是 行:列:文本")?
+                    .parse::<usize>()
+                    .map_err(|e| format!("--diag-text-type2 的列号不是数字：{e}"))?;
+                let text = p.next().unwrap_or_default().to_string();
+                diag_type2 = Some((row, col, text));
+            }
+            // 把一行填成 N 字节（造脏行占用）。
+            "--diag-text-fill" => {
+                let v = it.next().ok_or("--diag-text-fill 需要 行:字节数")?;
+                let (a, b) = v
+                    .split_once(':')
+                    .ok_or("--diag-text-fill 的格式是 行:字节数")?;
+                let row = a
+                    .parse::<usize>()
+                    .map_err(|e| format!("--diag-text-fill 的行号不是数字：{e}"))?;
+                let bytes = b
+                    .parse::<usize>()
+                    .map_err(|e| format!("--diag-text-fill 的字节数不是数字：{e}"))?;
+                diag_text_fill.push((row, bytes));
+            }
+            // 性能基准：均匀把 N 行标成脏（造「保存 1000 脏行」现场；不走逐行撤销组开销）。
+            "--diag-text-dirty" => {
+                let v = it.next().ok_or("--diag-text-dirty 需要行数")?;
+                diag_text_dirty = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-dirty 不是数字：{e}"))?,
+                );
+            }
+            // 撞线那一问怎么答：`save` = 先保存，`continue` = 继续编辑（下次自动保存）。
+            "--diag-budget-answer" => {
+                let v = it.next().ok_or("--diag-budget-answer 需要 save|continue")?;
+                diag_budget_answer = Some(match v.as_str() {
+                    "save" => true,
+                    "continue" => false,
+                    other => return Err(format!("--diag-budget-answer 只认 save|continue，收到 {other}")),
+                });
+            }
+            // 打开后把某一侧切成可编辑（替用户点那颗按钮）。
+            "--diag-text-editable" => {
+                let v = it.next().ok_or("--diag-text-editable 需要 0|1")?;
+                diag_make_editable = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-editable 不是数字：{e}"))?,
+                );
+            }
+            // 覆盖脏行临时区上限（MB）：判据用它把"撞线"压到几条改动之内。
+            "--diag-budget-mb" => {
+                let v = it.next().ok_or("--diag-budget-mb 需要 MB 数")?;
+                diag_budget_mb = Some(
+                    v.parse::<u32>()
+                        .map_err(|e| format!("--diag-budget-mb 不是数字：{e}"))?,
+                );
+            }
+            // 让保存写到第 N 字节就失败：验"写失败之后原文件完好"。
+            "--diag-save-fail" => {
+                let v = it.next().ok_or("--diag-save-fail 需要字节数")?;
+                diag_save_fail = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-save-fail 不是数字：{e}"))?,
+                );
+            }
+            // 把"超过多大就默认只读"的门槛调成 N MB：`s90` 要在几百 KB 的夹具上
+            // 验"只读闸门"，而按真配置（128 MB）那夹具是可写的。
+            "--diag-text-huge-mb" => {
+                let v = it.next().ok_or("--diag-text-huge-mb 需要 MB 数")?;
+                diag_huge_mb = Some(
+                    v.parse::<u64>()
+                        .map_err(|e| format!("--diag-text-huge-mb 不是数字：{e}"))?,
+                );
+            }
+            "--diag-text-paste" => {
+                let v = it.next().ok_or("--diag-text-paste 需要一段文本")?;
+                diag_paste = Some(v.to_string());
+            }
+            "--diag-align-from" => {
+                let v = it.next().ok_or("--diag-align-from 需要一个行号")?;
+                diag_align_from = v.parse().map_err(|_| format!("--diag-align-from 要数字：{v}"))?;
+            }
+            "--diag-text-edit" => {
+                let v = it.next().ok_or("--diag-text-edit 需要 行号:内容")?;
+                let (n, t) = v
+                    .split_once(':')
+                    .ok_or("--diag-text-edit 格式是 行号:内容")?;
+                let row = n
+                    .parse::<usize>()
+                    .map_err(|e| format!("行号不是数字：{e}"))?;
+                diag_text_edit = Some((row, t.to_string()));
+            }
+            // 像用户那样敲字：`行:列:内容`。走输入法同一条写口（`insert`），
+            // 不是 `set_row_text`——判据要验的正是打字这条路。
+            "--diag-text-type" => {
+                let v = it.next().ok_or("--diag-text-type 需要 行:列:内容")?;
+                let mut parts = v.splitn(3, ':');
+                let row = parts
+                    .next()
+                    .and_then(|x| x.parse::<usize>().ok())
+                    .ok_or("--diag-text-type 的行号不对")?;
+                let col = parts
+                    .next()
+                    .and_then(|x| x.parse::<usize>().ok())
+                    .ok_or("--diag-text-type 的列号不对")?;
+                let text = parts.next().unwrap_or("").to_string();
+                diag_text_type = Some((row, col, text));
+            }
+            // 在 `行:列` 按回车（劈行）
+            "--diag-text-enter" => {
+                let v = it.next().ok_or("--diag-text-enter 需要 行:列")?;
+                let (r, c) = v.split_once(':').ok_or("--diag-text-enter 格式是 行:列")?;
+                let row = r
+                    .parse::<usize>()
+                    .map_err(|e| format!("行号不是数字：{e}"))?;
+                let col = c
+                    .parse::<usize>()
+                    .map_err(|e| format!("列号不是数字：{e}"))?;
+                diag_text_enter = Some((row, col));
+            }
+            "--diag-text-del" => {
+                let v = it.next().ok_or("--diag-text-del 需要行号")?;
+                diag_text_del = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("行号不是数字：{e}"))?,
+                );
+            }
+            "--diag-text-save" => {
+                let v = it.next().ok_or("--diag-text-save 需要 0|1")?;
+                diag_text_save = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-save 不是数字：{e}"))?,
+                );
+            }
+            // 走用户按 Ctrl+S 那条路（会真的弹出问句，判据据此验提示是否存在）。
+            "--diag-text-save-ask" => {
+                let v = it.next().ok_or("--diag-text-save-ask 需要 0|1")?;
+                diag_text_save_ask = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-save-ask 不是数字：{e}"))?,
+                );
+            }
+            "--diag-text-jump" => {
+                let v = it.next().ok_or("--diag-text-jump 需要百分比")?;
+                diag_jump_percent = Some(
+                    v.parse::<u32>()
+                        .map_err(|e| format!("--diag-text-jump 不是数字：{e}"))?,
+                );
+            }
+            "--diag-text-view-w" => {
+                let v = it.next().ok_or("--diag-text-view-w 需要像素数")?;
+                diag_view_w = Some(v.parse::<f32>().map_err(|e| format!("不是数字：{e}"))?);
+            }
+            "--diag-text-view-h" => {
+                let v = it.next().ok_or("--diag-text-view-h 需要像素数")?;
+                diag_view_h = Some(v.parse::<f32>().map_err(|e| format!("不是数字：{e}"))?);
+            }
+            "--diag-text-advance" => {
+                let v = it.next().ok_or("--diag-text-advance 需要行数")?;
+                diag_text_advance = Some(
+                    v.parse::<isize>()
+                        .map_err(|e| format!("--diag-text-advance 不是数字：{e}"))?,
+                );
+            }
+            "--diag-wheel-down" => {
+                let v = it.next().ok_or("--diag-wheel-down 需要格数")?;
+                diag_wheel_down = Some(v.parse::<usize>().map_err(|e| format!("{e}"))?);
+            }
+            "--diag-wheel-up" => {
+                let v = it.next().ok_or("--diag-wheel-up 需要格数")?;
+                diag_wheel_up = Some(v.parse::<usize>().map_err(|e| format!("{e}"))?);
+            }
+            "--diag-align-all" => {
+                diag_align_all = true;
+            }
+            "--diag-align-get" => {
+                let v = it.next().ok_or("--diag-align-get 需要条数")?;
+                diag_align_get = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-align-get 不是数字：{e}"))?,
+                );
+            }
+            "--diag-text-scroll" => {
+                let v = it.next().ok_or("--diag-text-scroll 需要 行号 或 行地址 y-z")?;
+                if let Some((a, b)) = v.split_once('-') {
+                    diag_text_addr = Some((
+                        a.parse::<u32>().map_err(|e| format!("行地址 y 不是数字：{e}"))?,
+                        b.parse::<u32>().map_err(|e| format!("行地址 z 不是数字：{e}"))?,
+                    ));
+                } else {
+                    diag_scroll_rows = Some(
+                        v.parse::<usize>()
+                            .map_err(|e| format!("--diag-text-scroll 不是数字：{e}"))?,
+                    );
+                }
+            }
+            // **导航条点击**：在 frac 处落一次（与用户点导航条同一条路）。
+            "--diag-nav-frac" => {
+                let v = it.next().ok_or("--diag-nav-frac 需要比例")?;
+                diag_nav_frac = Some(
+                    v.parse::<f32>()
+                        .map_err(|e| format!("--diag-nav-frac 不是数字：{e}"))?,
+                );
+            }
+            // 撤销之前跳回第 y 块（1 起）。
+            "--diag-text-block" => {
+                let v = it.next().ok_or("--diag-text-block 需要块号")?;
+                diag_text_block = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-block 不是数字：{e}"))?,
+                );
+            }
+            // 撤销之前先滚回这一行（验"滚走再滚回还能撤"）。
+            "--diag-text-back" => {
+                let v = it.next().ok_or("--diag-text-back 需要行号")?;
+                diag_text_back = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-back 不是数字：{e}"))?,
+                );
+            }
+            "--diag-resident" => {
+                let v = it.next().ok_or("--diag-resident 需要块数")?;
+                diag_resident = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-resident 不是数字：{e}"))?,
+                );
+            }
+            // 诊断：把"可用物理内存"注入成一个固定值（MB），验预算降级。
+            //
+            // 判据要在 4 GB 档位上验"128 MB 文件必须走分块"，但不能真改物理内存；
+            // 注入之后 `mem::facts()` 与 `Budget` 走的是同一条判断。
+            "--diag-avail-mb" => {
+                let v = it.next().ok_or("--diag-avail-mb 需要 MB 数")?;
+                diag_avail_mb = Some(
+                    v.parse::<u64>()
+                        .map_err(|e| format!("--diag-avail-mb 不是数字：{e}"))?,
+                );
+            }
+            // 诊断：把页面强制压成只读（验"只读闸门"用，不需要参数）。
+            "--diag-force-readonly" => {
+                diag_force_readonly = true;
+            }
+            // 诊断：覆盖**对齐上下文**的行数（`0` = 不读）。
+            //
+            // 判据要验"读上下文没有动正文"：同一份夹具读两遍，一遍带、一遍不带，
+            // 正文必须一模一样。没有这个口就只能靠"看着像没变"。
+            "--diag-overlap" => {
+                let v = it.next().ok_or("--diag-overlap 需要行数")?;
+                diag_overlap = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-overlap 不是数字：{e}"))?,
+                );
+            }
+            // 诊断：假装别的文本会话已经占了 N MB（验跨会话的内存总账）。
+            // 诊断：走拖动同一个入口滚到 F（0..1）。
+            // 诊断：在右栏设活动行，模拟"鼠标掠过右栏某一行"。
+            "--diag-text-active" => {
+                let v = it.next().ok_or("--diag-text-active 需要行号")?;
+                diag_text_active = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-active 不是数字：{e}"))?,
+                );
+            }
+            // 诊断：只设"掠过行"（高亮），用来验"掠过不动单行框"。
+            "--diag-text-hover" => {
+                let v = it.next().ok_or("--diag-text-hover 需要行号")?;
+                diag_text_hover = Some(
+                    v.parse::<usize>()
+                        .map_err(|e| format!("--diag-text-hover 不是数字：{e}"))?,
+                );
+            }
+            // 诊断：单行对比区横滚到 F（0..1），走横滚条拖动同一个入口。
+            "--diag-strip-h" => {
+                let v = it.next().ok_or("--diag-strip-h 需要 0..1 的比例")?;
+                diag_strip_h = Some(
+                    v.parse::<f32>()
+                        .map_err(|e| format!("--diag-strip-h 不是数字：{e}"))?,
+                );
+            }
+            "--diag-text-frac" => {
+                let v = it.next().ok_or("--diag-text-frac 需要 0..1 的比例")?;
+                diag_text_frac = Some(
+                    v.parse::<f32>()
+                        .map_err(|e| format!("--diag-text-frac 不是数字：{e}"))?,
+                );
+            }
+            // 诊断：写快照之前强制画 N 帧（折行 / 视口 / 两栏补高都在渲染阶段才成立）。
+            "--diag-paint" => {
+                let v = it.next().ok_or("--diag-paint 需要帧数")?;
+                diag_paint = v
+                    .parse::<usize>()
+                    .map_err(|e| format!("--diag-paint 不是数字：{e}"))?;
+            }
+            // 诊断：把活动侧切到左/右（查找只动活动侧，判据要能来回切）。
+            "--diag-active-side" => {
+                let v = it.next().ok_or("--diag-active-side 需要 left|right")?;
+                diag_active_right = Some(match v.as_str() {
+                    "left" => false,
+                    "right" => true,
+                    other => return Err(format!("--diag-active-side 只认 left|right：{other}")),
+                });
+            }
+            // 诊断：在某一行的行首按退格（= 与上一行合并）。`行` 或 `行:列`。
+            "--diag-text-join" => {
+                let v = it.next().ok_or("--diag-text-join 需要行号")?;
+                diag_text_join = Some(parse_row_col(&v, "--diag-text-join")?);
+            }
+            // 诊断：在某一行的**行末**按 Delete（= 把下一行搬上来）。`行` 或 `行:列`。
+            "--diag-text-join-next" => {
+                let v = it.next().ok_or("--diag-text-join-next 需要行号")?;
+                diag_text_join_next = Some(parse_row_col(&v, "--diag-text-join-next")?);
+            }
+            // 诊断：改**右侧**某一行的内容（`行:内容`）。
+            "--diag-text-edit-right" => {
+                let v = it.next().ok_or("--diag-text-edit-right 需要 行:内容")?;
+                let (r, t) = v.split_once(':').ok_or("--diag-text-edit-right 格式是 行:内容")?;
+                let r: usize = r.parse().map_err(|e| format!("行号不是数字：{e}"))?;
+                diag_text_edit_right = Some((r, t.to_string()));
+            }
+            // 诊断：替用户按重载提示上的按钮（save_reload|discard_reload|cancel）。
+            "--diag-prompt-button" => {
+                let v = it
+                    .next()
+                    .ok_or("--diag-prompt-button 需要 save_reload|discard_reload|cancel")?;
+                diag_prompt_button = Some(match v.as_str() {
+                    "save_reload" => 0,
+                    "discard_reload" => 1,
+                    "cancel" => 2,
+                    other => {
+                        return Err(format!(
+                            "--diag-prompt-button 只认 save_reload|discard_reload|cancel：{other}"
+                        ))
+                    }
+                });
+            }
+            // 诊断：选中若干整行再按 Delete（`起:止`，0 起、含止）。
+            "--diag-text-cut-rows" => {
+                let v = it.next().ok_or("--diag-text-cut-rows 需要 起:止")?;
+                let (a, b) = v
+                    .split_once(':')
+                    .ok_or("--diag-text-cut-rows 格式是 起:止")?;
+                let a: usize = a.parse().map_err(|e| format!("起始行不是数字：{e}"))?;
+                let b: usize = b.parse().map_err(|e| format!("结束行不是数字：{e}"))?;
+                diag_text_cut_rows = Some((a, b));
+            }
+            // 诊断：会话规则里带上「忽略空白」——在**读盘对齐之前**生效。
+            "--diag-ignore-ws" => {
+                let v = it.next().ok_or("--diag-ignore-ws 需要 0|1")?;
+                diag_ignore_ws = Some(match v.as_str() {
+                    "0" => false,
+                    "1" => true,
+                    other => return Err(format!("--diag-ignore-ws 只认 0|1：{other}")),
+                });
+            }
+            // 诊断：打开之后替用户按 N 次「忽略空白」（走按钮同一个入口）。
+            "--diag-toggle-ignore-ws" => {
+                let v = it.next().ok_or("--diag-toggle-ignore-ws 需要次数")?;
+                diag_toggle_ignore_ws =
+                    Some(v.parse::<usize>().map_err(|e| format!("次数不是数字：{e}"))?);
+            }
+            // 诊断：**第二次按下**（`<left|right>:<行>:<列>`）——造"两栏代数追平"现场。
+            "--diag-text-click2" => {
+                let v = it.next().ok_or("--diag-text-click2 需要 left|right:行:列")?;
+                let mut it2 = v.split(':');
+                let side = it2.next().unwrap_or("");
+                let row: usize = it2
+                    .next()
+                    .and_then(|x| x.parse().ok())
+                    .ok_or_else(|| format!("--diag-text-click2 行号不对：{v}"))?;
+                let col: usize = it2
+                    .next()
+                    .and_then(|x| x.parse().ok())
+                    .ok_or_else(|| format!("--diag-text-click2 列号不对：{v}"))?;
+                diag_text_click2 = Some(match side {
+                    "left" => (false, row, col),
+                    "right" => (true, row, col),
+                    other => return Err(format!("--diag-text-click2 只认 left/right：{other}")),
+                });
+            }
+            // 诊断：在行号地址框里敲进去并回车（走 `jump_to_addr` 同一个入口）。
+            "--diag-goto" => {
+                let v = it.next().ok_or("--diag-goto 需要一段地址")?;
+                diag_goto = Some(v);
+            }
+            // 诊断：模拟一次按下 `<left|right>:<行>:<列>`（状态栏「当前位置」只认按下）。
+            "--diag-text-click" => {
+                let v = it.next().ok_or("--diag-text-click 需要 left|right:行:列")?;
+                let mut it2 = v.split(':');
+                let side = it2.next().unwrap_or("");
+                let row = it2
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .ok_or_else(|| format!("--diag-text-click 行号不对：{v}"))?;
+                let col = it2
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .ok_or_else(|| format!("--diag-text-click 列号不对：{v}"))?;
+                let right = match side {
+                    "left" => false,
+                    "right" => true,
+                    other => return Err(format!("--diag-text-click 侧别只认 left|right：{other}")),
+                };
+                diag_text_click = Some((right, row, col));
+            }
+            // 诊断：行号地址看哪一侧（左 / 右）。
+            "--diag-addr-side" => {
+                let v = it.next().ok_or("--diag-addr-side 需要 left|right")?;
+                diag_addr_right = Some(match v.as_str() {
+                    "left" => false,
+                    "right" => true,
+                    other => return Err(format!("--diag-addr-side 只认 left|right：{other}")),
+                });
+            }
+            // 诊断：写快照之前模拟"翻 N 页"（每步都折行 + 对行高）。
+            "--diag-scroll-steps" => {
+                let v = it.next().ok_or("--diag-scroll-steps 需要页数")?;
+                diag_scroll_steps = v
+                    .parse::<usize>()
+                    .map_err(|e| format!("--diag-scroll-steps 不是数字：{e}"))?;
+            }
+            // 诊断：写快照之前让导航条滚轮走 N 格（正 = 下）。
+            "--diag-nav-wheel" => {
+                let v = it.next().ok_or("--diag-nav-wheel 需要格数")?;
+                diag_nav_wheel = v
+                    .parse::<i32>()
+                    .map_err(|e| format!("--diag-nav-wheel 不是整数：{e}"))?;
+            }
+            "--diag-used-mb" => {
+                let v = it.next().ok_or("--diag-used-mb 需要 MB 数")?;
+                diag_used_mb = Some(
+                    v.parse::<u64>()
+                        .map_err(|e| format!("--diag-used-mb 不是数字：{e}"))?,
+                );
+            }
+            // 诊断：把"磁盘剩余空间"注成固定值（MB），验空间闸。
+            "--diag-free-mb" => {
+                let v = it.next().ok_or("--diag-free-mb 需要 MB 数")?;
+                diag_free_mb = Some(
+                    v.parse::<u64>()
+                        .map_err(|e| format!("--diag-free-mb 不是数字：{e}"))?,
+                );
+            }
+            "--diag-text-pair" => {
+                let left = it.next().ok_or("--diag-text-pair 需要左路径")?;
+                let right = it.next().ok_or("--diag-text-pair 需要右路径")?;
+                diag_text_pair.push((left, right));
+            }
             // 诊断：跑一次压力任务。验证三条判据（能报进度 / 能取消 / 界面不卡）。
             // 展开某个相对路径。判据要断言展开后第几行是什么，
             // 而展开是鼠标点击的结果，命令行造不出来。
@@ -466,12 +1430,22 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
                 diag_filter_after = Some(v.to_string());
             }
             "--diag-key" => {
-                let v = it.next().ok_or("--diag-key 需要 up / down / ctrl-a")?;
+                let v = it
+                    .next()
+                    .ok_or("--diag-key 需要 up / down / left / right / enter / ctrl-a / ctrl-f / esc / f3 / shift-f3")?;
                 diag_key.push(v.to_string());
             }
             "--diag-find" => {
                 let v = it.next().ok_or("--diag-find 需要一个查找词")?;
                 diag_find = Some(v.to_string());
+            }
+            "--diag-find-step" => {
+                let v = it.next().ok_or("--diag-find-step 需要 next / prev")?;
+                diag_find_step = Some(match v.as_str() {
+                    "next" => false,
+                    "prev" => true,
+                    other => return Err(format!("--diag-find-step 要 next 或 prev，收到：{other}").into()),
+                });
             }
             "--diag-big-rows" => {
                 let v = it.next().ok_or("--diag-big-rows 需要一个行数")?;
@@ -509,7 +1483,19 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
                 return Ok(());
             }
             other if other.starts_with('-') => {
-                return Err(format!("未知参数：{}（--help 看用法）", other));
+                // 已登记、但本阶段还没实现的诊断口：吞掉属于它的值，记一笔，继续跑。
+                // 判断顺序在"未知参数"之前——两组都靠 `starts_with('-')` 进场，
+                // 谁先谁后决定了"认识"能不能盖住"不认识"。
+                if let Some((name, arity)) =
+                    PENDING_DIAG.iter().find(|(name, _)| *name == other)
+                {
+                    for _ in 0..*arity {
+                        let _ = it.next();
+                    }
+                    diag_pending.push((*name).to_string());
+                } else {
+                    return Err(format!("未知参数：{}（--help 看用法）", other));
+                }
             }
             // 不带 `-` 的一律当路径收着：右键菜单/命令行拖入就是这种形状。
             //
@@ -519,6 +1505,126 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
             // "一个文件 + 一个不存在的东西"——四态判定直接落空。
             path if path.starts_with('%') && path.len() == 2 => {}
             path => positional.push(path.to_string()),
+        }
+    }
+
+    // 没实现的命令名：参数解析完了才判得了（`--dump-state` 可能排在 `--diag-dispatch` 后面）。
+    if let Some(name) = unknown_command {
+        if dump_state_to.is_some() {
+            diag_pending.push(format!("--diag-dispatch {name}"));
+        } else {
+            return Err(format!("未知命令名：{}", name));
+        }
+    }
+
+    // 分块窗口的诊断开关：解析完就定死（`OnceLock`，进程内只设一次）。
+    //
+    // 放在这里而不是解析循环里：循环在处理每个参数时 `diag_text_*` 还在变，
+    // 定死了就只认第一个（`s90` 一次只传一组）。也保证"没传任何诊断参数"时
+    // 就是默认值（不强制分块、块大小用配置）。
+    pc_platform::diag::set(pc_platform::diag::TextStreamDiag {
+        force_stream: diag_stream_all,
+        chunk_bytes: diag_chunk_bytes,
+        resident: diag_resident,
+        huge_bytes: diag_huge_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
+        avail_bytes: diag_avail_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
+        force_readonly: diag_force_readonly,
+        free_bytes: diag_free_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
+        text_save_ask: diag_text_save_ask,
+        fail_after: diag_save_fail,
+        budget_mb: diag_budget_mb,
+        text_fill: diag_text_fill,
+        text_dirty_rows: diag_text_dirty,
+        text_type2: diag_type2,
+        text_missing: diag_missing,
+        text_del_missing: diag_del_missing,
+        text_del_missing_right: diag_del_missing_right,
+        text_insert_row: diag_insert_row,
+        text_select_rows: diag_select_rows,
+        text_clear_rows: diag_clear_rows,
+        text_viewport: diag_viewport,
+        dump_align: diag_dump_align,
+        text_missing_right: diag_missing_right,
+        budget_answer: diag_budget_answer,
+        make_editable: diag_make_editable,
+        stale_before_save: diag_stale_before_save,
+        scroll2_rows: diag_scroll2,
+        text_addr: diag_text_addr,
+        text_back: diag_text_back,
+        text_block: diag_text_block,
+        nav_frac: diag_nav_frac,
+        scroll3_rows: diag_scroll3,
+        text_edit2: diag_edit2,
+        align_from: diag_align_from,
+        text_paste: diag_paste,
+        text_save2: diag_save2,
+        bench_tamper: diag_bench_tamper,
+        bench_open: diag_bench_open,
+        bench_commit: diag_bench_commit,
+        landing: diag_landing,
+        caret_only: diag_caret_only,
+        text_undo: diag_undo,
+        text_redo: diag_redo,
+        scroll_rows: diag_scroll_rows,
+        align_get: diag_align_get,
+        align_all: diag_align_all,
+        wheel_down: diag_wheel_down,
+        wheel_up: diag_wheel_up,
+        advance_rows: diag_text_advance,
+        text_edit: diag_text_edit,
+        text_type: diag_text_type,
+        text_enter: diag_text_enter,
+        text_del: diag_text_del,
+        text_save: diag_text_save,
+        jump_percent: diag_jump_percent,
+        view: match (diag_view_w, diag_view_h) {
+            (Some(w), Some(h)) => Some((w, h)),
+            _ => None,
+        },
+        overlap_rows: diag_overlap,
+        used_mb: diag_used_mb,
+        text_frac: diag_text_frac,
+        text_active: diag_text_active,
+        text_hover: diag_text_hover,
+        strip_h: diag_strip_h,
+        paint_frames: diag_paint,
+        nav_wheel: diag_nav_wheel,
+        scroll_steps: diag_scroll_steps,
+        addr_right: diag_addr_right,
+        text_click: diag_text_click,
+        goto: diag_goto,
+        text_join: diag_text_join,
+        text_join_next: diag_text_join_next,
+        text_cut_rows: diag_text_cut_rows,
+        prompt_button: diag_prompt_button,
+        text_edit_right: diag_text_edit_right,
+        text_click2: diag_text_click2,
+        active_right: diag_active_right,
+        ignore_ws: diag_ignore_ws,
+        toggle_ignore_ws: diag_toggle_ignore_ws,
+    });
+
+    // 「还没做」必须说出来，不能静默吞掉——不然判据的红会看起来像"功能坏了"。
+    // 两个去处：
+    //
+    // 1. stderr：人手敲 `--diag-text-pair` 时当场看得见；
+    // 2. `PC_DIAG_UNIMPL` 指的文件：判据脚本把 exe 的 stderr 吞了（`capture_output`），
+    //    总跑器给每次调用设这个变量，于是"这一条为什么红"能一路带进报告。
+    if !diag_pending.is_empty() {
+        for name in &diag_pending {
+            eprintln!("{APP_NAME}: 诊断口尚未实现：{name}");
+        }
+        if let Some(path) = std::env::var_os("PC_DIAG_UNIMPL") {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(PathBuf::from(path))
+            {
+                for name in &diag_pending {
+                    let _ = writeln!(f, "{name}");
+                }
+            }
         }
     }
 
@@ -800,8 +1906,8 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     // 模板取**当前文件**而不是内置模板：用户手加的注释和自定义项都保住。
     // 文件读不了才退回内置模板——那种情况下能写出一个正确的配置比保注释重要。
     let save_path = config_path.clone();
-    let save_config: std::rc::Rc<dyn Fn(&Settings) -> Result<(), String>> =
-        std::rc::Rc::new(move |s: &Settings| {
+    let save_config: std::sync::Arc<dyn Fn(&Settings) -> Result<(), String> + Send + Sync> =
+        std::sync::Arc::new(move |s: &Settings| {
             let template = std::fs::read_to_string(&save_path)
                 .unwrap_or_else(|_| pc_core::config::default_template());
             let text = pc_core::option_spec::to_toml(s, &template);
@@ -812,7 +1918,7 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     // 与启动时同一个加载函数，外部 `lang/<tag>.lang` 也照样生效。
     let reload_dir = exe_dir.clone();
     let reload_log_dir = log_dir.clone();
-    let reload_lang: std::rc::Rc<dyn Fn(&str) -> LangPack> = std::rc::Rc::new(move |tag: &str| {
+    let reload_lang: std::sync::Arc<dyn Fn(&str) -> LangPack + Send + Sync> = std::sync::Arc::new(move |tag: &str| {
         let l = AppLog::new(reload_log_dir.clone());
         load_lang(&reload_dir, tag, &l)
     });
@@ -822,9 +1928,16 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
         config: config.clone(),
         lang,
         dump_state_to,
+        dump_async,
         diag_dispatch,
         diag_log_lines,
         diag_big_rows,
+        diag_activate,
+        diag_caret,
+        diag_text_sel,
+        diag_line_op,
+        diag_copy_sel,
+        diag_save_confirm,
         start_page,
         diag_task,
         diag_cancel_after_ms,
@@ -839,6 +1952,10 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
         // 不自己 `std::fs`（见 `pc_core::integration::FileSystem` 的说明）。
         fs: std::sync::Arc::new(pc_platform::std_fs::StdFileSystem::new()),
         diag_open_pair,
+        diag_text_pair,
+        diag_dbl_row,
+        diag_history,
+        diag_edit_demo,
         diag_rules,
         diag_toggle,
         diag_select,
@@ -847,6 +1964,7 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
         diag_expand_after,
         diag_nav,
         diag_find,
+        diag_find_step,
         diag_key,
         diag_filter_after,
         diag_refresh,
@@ -1185,4 +2303,42 @@ fn load_config(path: &Path, log: &AppLog) -> ConfigService {
 
     cfg.register(pc_core::option_spec::OWNER_SHELL, pc_core::option_spec::SPECS);
     cfg
+}
+
+/// 解析诊断参数里的 `行` 或 `行:列`（列可选：不给就是"行首/行末"，由调用方定）。
+///
+/// 两条诊断口共用：`--diag-text-join`（退格）与 `--diag-text-join-next`（Delete）。
+/// 给列是为了造出**行中删字符**那条路——它和"顶到行边再按一次"完全不是一回事，
+/// 判据必须能把两者分开验。
+fn parse_row_col(v: &str, flag: &str) -> Result<(usize, Option<usize>), String> {
+    let parse = |x: &str, what: &str| {
+        x.parse::<usize>()
+            .map_err(|e| format!("{flag} 的{what}不是数字：{e}"))
+    };
+    match v.split_once(':') {
+        Some((r, c)) => Ok((parse(r, "行号")?, Some(parse(c, "列号")?))),
+        None => Ok((parse(v, "行号")?, None)),
+    }
+}
+
+#[cfg(test)]
+mod diag_gate_tests {
+    use super::write_diag_requested;
+
+    #[test]
+    fn write_diag_flags_are_classified() {
+        let a = vec!["--dump-state=out.json".to_string()];
+        assert!(write_diag_requested(&a).is_none(), "只读类诊断不在拒绝名单");
+        let b = vec!["--diag-copy-run".to_string()];
+        assert_eq!(write_diag_requested(&b), Some("--diag-copy-run"));
+        let c = vec!["--diag-align-run".to_string()];
+        assert_eq!(write_diag_requested(&c), Some("--diag-align-run"));
+        let d = vec!["--diag-text-save=0".to_string()];
+        assert_eq!(write_diag_requested(&d), Some("--diag-text-save"));
+        let e = vec!["--diag-align".to_string(), "rename:x.txt".to_string()];
+        assert_eq!(write_diag_requested(&e), Some("--diag-align rename"));
+        let f = vec!["--diag-align".to_string(), "rename-open".to_string()];
+        assert!(write_diag_requested(&f).is_none(), "rename-open 只进编辑框不落盘");
+        assert!(write_diag_requested(&[]).is_none());
+    }
 }

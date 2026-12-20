@@ -7,12 +7,17 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 pc-core.workspace = true
 pc-platform.workspace = true
 
 # 全工程唯一声明 gpui 的地方。其余三个 crate 的依赖表里没有它，
 # 所以"只有界面层依赖框架"是编译器强制的，不是靠约定。
 gpui.workspace = true
+
+# 折行/光标/删除都要按**字素簇**走（见 `edit_demo` 的 `grapheme` 注释）。
+unicode-segmentation.workspace = true
+unicode-linebreak.workspace = true
 
 # 视图状态快照（`DumpState`）。ui 负责把状态序列化成 JSON，落盘交给 pc-platform。
 serde_json.workspace = true

@@ -178,6 +178,8 @@ opt.text.inline = 行内差异
 opt.text.ignore_ws = 忽略空白
 opt.text.ignore_case = 忽略大小写
 opt.text.ignore_eol = 忽略行尾符
+opt.text.pair_min = 配对相似度门槛（0–1000）
+opt.note.text_pair_min = 两行共同词不到这个比例就不算"改过"，落成"这一侧独有"。调高：表格更长、但不会把不像的两行硬配成改过；调低：表格短、但会出现"`}` 配一整行 CSS"那种硬配；0 = 一律按顺序配。
 opt.text.exts = 可比较的文本类型
 opt.enc.auto = 自动检测
 opt.enc.utf8 = UTF-8

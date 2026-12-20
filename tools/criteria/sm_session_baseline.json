@@ -1,0 +1,818 @@
+{
+ "editor": {
+  "edit_kind": "folder",
+  "edit_open": true,
+  "home": {
+   "status": {
+    "sessions": 0
+   },
+   "tabs": 0,
+   "tree": {
+    "cursor": null,
+    "rows": [
+     {
+      "command": null,
+      "depth": 0,
+      "entry": null,
+      "expanded": true,
+      "id": "new",
+      "label": "新建"
+     },
+     {
+      "command": "new_folder_compare",
+      "depth": 1,
+      "entry": null,
+      "expanded": false,
+      "id": "new.folder",
+      "label": "新建文件夹比较"
+     },
+     {
+      "command": "new_text_compare",
+      "depth": 1,
+      "entry": null,
+      "expanded": false,
+      "id": "new.text",
+      "label": "新建文本比较"
+     },
+     {
+      "command": null,
+      "depth": 0,
+      "entry": null,
+      "expanded": true,
+      "id": "saved",
+      "label": "用户保存"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": {
+       "index": 0,
+       "list": "saved"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "SavedToday"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": {
+       "index": 1,
+       "list": "saved"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "SavedYesterday"
+     },
+     {
+      "command": null,
+      "depth": 0,
+      "entry": null,
+      "expanded": true,
+      "id": "auto",
+      "label": "自动保存"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g0",
+      "label": "今天"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 0,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoToday"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g1",
+      "label": "昨天"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 3,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoYesterday"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g5",
+      "label": "5 天前"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 1,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoOld1"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g7",
+      "label": "超过 6 天前"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 2,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoOld2"
+     }
+    ],
+    "selected": null
+   },
+   "tree_view": true,
+   "tree_width": 156.0
+  },
+  "menu_page": "home",
+  "page": "home",
+  "recent": [
+   "SavedToday",
+   "AutoToday",
+   "SavedYesterday",
+   "AutoYesterday",
+   "AutoOld1"
+  ],
+  "sessions": {
+   "active": 0,
+   "active_module": "empty",
+   "at_home": true,
+   "depth": 0,
+   "stack": []
+  },
+  "tab_menu": {
+   "open": false
+  },
+  "tabs": {
+   "count": 0,
+   "items": []
+  },
+  "tabs_visible": false,
+  "tree_scroll": {
+   "max_offset_y": 0.0,
+   "offset_y": 0.0,
+   "rows": 15,
+   "viewport_h": 472.0
+  },
+  "tree_width": 250.0
+ },
+ "history": {
+  "edit_kind": null,
+  "edit_open": false,
+  "home": {
+   "status": {
+    "sessions": 1
+   },
+   "tabs": 1,
+   "tree": {
+    "cursor": null,
+    "rows": [
+     {
+      "command": null,
+      "depth": 0,
+      "entry": null,
+      "expanded": true,
+      "id": "new",
+      "label": "新建"
+     },
+     {
+      "command": "new_folder_compare",
+      "depth": 1,
+      "entry": null,
+      "expanded": false,
+      "id": "new.folder",
+      "label": "新建文件夹比较"
+     },
+     {
+      "command": "new_text_compare",
+      "depth": 1,
+      "entry": null,
+      "expanded": false,
+      "id": "new.text",
+      "label": "新建文本比较"
+     },
+     {
+      "command": null,
+      "depth": 0,
+      "entry": null,
+      "expanded": true,
+      "id": "saved",
+      "label": "用户保存"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": {
+       "index": 0,
+       "list": "saved"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "SavedToday"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": {
+       "index": 1,
+       "list": "saved"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "SavedYesterday"
+     },
+     {
+      "command": null,
+      "depth": 0,
+      "entry": null,
+      "expanded": true,
+      "id": "auto",
+      "label": "自动保存"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g0",
+      "label": "今天"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 0,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoToday"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g1",
+      "label": "昨天"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 3,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoYesterday"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g5",
+      "label": "5 天前"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 1,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoOld1"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g7",
+      "label": "超过 6 天前"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 2,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoOld2"
+     }
+    ],
+    "selected": null
+   },
+   "tree_view": false,
+   "tree_width": 156.0
+  },
+  "menu_page": "folder_compare",
+  "page": "home",
+  "recent": [
+   "SavedToday",
+   "AutoToday",
+   "SavedYesterday",
+   "AutoYesterday",
+   "AutoOld1"
+  ],
+  "sessions": {
+   "active": 1,
+   "active_module": "folder",
+   "at_home": false,
+   "depth": 1,
+   "stack": [
+    {
+     "id": 1,
+     "module": "folder"
+    }
+   ]
+  },
+  "tab_menu": {
+   "open": false
+  },
+  "tabs": {
+   "count": 1,
+   "items": [
+    {
+     "active": true,
+     "id": 1,
+     "kind": "folder",
+     "name": "SavedToday"
+    }
+   ]
+  },
+  "tabs_visible": false,
+  "tree_scroll": {
+   "max_offset_y": 0.0,
+   "offset_y": 0.0,
+   "rows": 15,
+   "viewport_h": 0.0
+  },
+  "tree_width": 250.0
+ },
+ "home": {
+  "edit_kind": null,
+  "edit_open": false,
+  "home": {
+   "status": {
+    "sessions": 0
+   },
+   "tabs": 0,
+   "tree": {
+    "cursor": null,
+    "rows": [
+     {
+      "command": null,
+      "depth": 0,
+      "entry": null,
+      "expanded": true,
+      "id": "new",
+      "label": "新建"
+     },
+     {
+      "command": "new_folder_compare",
+      "depth": 1,
+      "entry": null,
+      "expanded": false,
+      "id": "new.folder",
+      "label": "新建文件夹比较"
+     },
+     {
+      "command": "new_text_compare",
+      "depth": 1,
+      "entry": null,
+      "expanded": false,
+      "id": "new.text",
+      "label": "新建文本比较"
+     },
+     {
+      "command": null,
+      "depth": 0,
+      "entry": null,
+      "expanded": true,
+      "id": "saved",
+      "label": "用户保存"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": {
+       "index": 0,
+       "list": "saved"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "SavedToday"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": {
+       "index": 1,
+       "list": "saved"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "SavedYesterday"
+     },
+     {
+      "command": null,
+      "depth": 0,
+      "entry": null,
+      "expanded": true,
+      "id": "auto",
+      "label": "自动保存"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g0",
+      "label": "今天"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 0,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoToday"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g1",
+      "label": "昨天"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 3,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoYesterday"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g5",
+      "label": "5 天前"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 1,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoOld1"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g7",
+      "label": "超过 6 天前"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 2,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoOld2"
+     }
+    ],
+    "selected": null
+   },
+   "tree_view": true,
+   "tree_width": 156.0
+  },
+  "menu_page": "home",
+  "page": "home",
+  "recent": [
+   "SavedToday",
+   "AutoToday",
+   "SavedYesterday",
+   "AutoYesterday",
+   "AutoOld1"
+  ],
+  "sessions": {
+   "active": 0,
+   "active_module": "empty",
+   "at_home": true,
+   "depth": 0,
+   "stack": []
+  },
+  "tab_menu": {
+   "open": false
+  },
+  "tabs": {
+   "count": 0,
+   "items": []
+  },
+  "tabs_visible": false,
+  "tree_scroll": {
+   "max_offset_y": 0.0,
+   "offset_y": 0.0,
+   "rows": 15,
+   "viewport_h": 472.0
+  },
+  "tree_width": 250.0
+ },
+ "tabs": {
+  "edit_kind": null,
+  "edit_open": false,
+  "home": {
+   "status": {
+    "sessions": 2
+   },
+   "tabs": 2,
+   "tree": {
+    "cursor": null,
+    "rows": [
+     {
+      "command": null,
+      "depth": 0,
+      "entry": null,
+      "expanded": true,
+      "id": "new",
+      "label": "新建"
+     },
+     {
+      "command": "new_folder_compare",
+      "depth": 1,
+      "entry": null,
+      "expanded": false,
+      "id": "new.folder",
+      "label": "新建文件夹比较"
+     },
+     {
+      "command": "new_text_compare",
+      "depth": 1,
+      "entry": null,
+      "expanded": false,
+      "id": "new.text",
+      "label": "新建文本比较"
+     },
+     {
+      "command": null,
+      "depth": 0,
+      "entry": null,
+      "expanded": true,
+      "id": "saved",
+      "label": "用户保存"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": {
+       "index": 0,
+       "list": "saved"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "SavedToday"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": {
+       "index": 1,
+       "list": "saved"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "SavedYesterday"
+     },
+     {
+      "command": null,
+      "depth": 0,
+      "entry": null,
+      "expanded": true,
+      "id": "auto",
+      "label": "自动保存"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g0",
+      "label": "今天"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 0,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoToday"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 4,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "da"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 5,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "da2"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g1",
+      "label": "昨天"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 3,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoYesterday"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g5",
+      "label": "5 天前"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 1,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoOld1"
+     },
+     {
+      "command": null,
+      "depth": 1,
+      "entry": null,
+      "expanded": true,
+      "id": "auto.g7",
+      "label": "超过 6 天前"
+     },
+     {
+      "command": null,
+      "depth": 2,
+      "entry": {
+       "index": 2,
+       "list": "auto"
+      },
+      "expanded": false,
+      "id": "",
+      "label": "AutoOld2"
+     }
+    ],
+    "selected": null
+   },
+   "tree_view": false,
+   "tree_width": 156.0
+  },
+  "menu_page": "folder_compare",
+  "page": "home",
+  "recent": [
+   "da",
+   "da2",
+   "SavedToday",
+   "AutoToday",
+   "SavedYesterday"
+  ],
+  "sessions": {
+   "active": 2,
+   "active_module": "folder",
+   "at_home": false,
+   "depth": 2,
+   "stack": [
+    {
+     "id": 1,
+     "module": "folder"
+    },
+    {
+     "id": 2,
+     "module": "folder"
+    }
+   ]
+  },
+  "tab_menu": {
+   "anchor_left": 8.0,
+   "index": 0,
+   "items": [
+    "关闭",
+    "关闭其它",
+    "关闭右侧",
+    "关闭全部"
+   ],
+   "left": 8.0,
+   "open": true,
+   "strip_bottom": 61.0,
+   "target": 1,
+   "top": 61.0
+  },
+  "tabs": {
+   "count": 2,
+   "items": [
+    {
+     "active": false,
+     "id": 1,
+     "kind": "folder",
+     "name": "da"
+    },
+    {
+     "active": true,
+     "id": 2,
+     "kind": "folder",
+     "name": "da2"
+    }
+   ]
+  },
+  "tabs_visible": true,
+  "tree_scroll": {
+   "max_offset_y": 0.0,
+   "offset_y": 0.0,
+   "rows": 17,
+   "viewport_h": 0.0
+  },
+  "tree_width": 250.0
+ }
+}
