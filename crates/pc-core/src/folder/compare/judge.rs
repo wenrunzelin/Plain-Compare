@@ -35,7 +35,7 @@ pub enum JudgeLevel {
     Fast = 1,
     /// 二档：一档 + CRC32
     Crc32 = 2,
-    /// 三档：二档 + MD5
+    /// 三档：一档 + 全文逐字节比对（历史键名 md5；不计算 MD5 哈希）
     Md5 = 3,
 }
 
@@ -379,7 +379,7 @@ pub struct JudgeInput<'a> {
 pub trait ContentHash {
     /// CRC32。文件大于等于 `sample_mb` 时允许只采样，`sampled` 要如实报。
     fn crc32(&self, path: &str, sample_mb: u32) -> HashOutcome;
-    /// MD5，**一律全量**（三档存在的意义就是不接受采样的不确定性）。
+    /// MD5，**一律全量**（保留接口供精确比较/历史兼容实现；三档已改用 `compare_pair` 逐字节比对）。
     fn md5(&self, path: &str) -> HashOutcome;
 
     /// 逐字节比一对文件。

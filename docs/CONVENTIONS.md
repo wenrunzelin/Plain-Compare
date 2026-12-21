@@ -555,6 +555,8 @@ P7b 的粘贴 / 删除 / 重命名应该只喂数据、不改 `progress.rs`。
 而且**读到第一个不同的字节就能下结论**，相同才读到底。不可逆地更严格：没有碰撞可能。
 只在"需要指纹本身"（缓存、跨次比对）时才值得算哈希。
 
+**现行口径（2026-12-21 复核）：三档 = 一档 + 全文逐字节比对，不再计算 MD5；`md5` 只是历史键名（`JudgeLevel::Md5`、`diff.level=3`、dump/mcp 键）；界面文案为「三档：加强校验（一档 + 全文逐字节比对）」。大文件先做头/中/尾 CRC 采样只用于否定，判“相同”必须全文逐字节比过。**
+
 判据怎么验：假的指纹源记调用次数（`level3_compares_bytes_instead_of_hashing`、
 `level3_skips_the_redundant_crc_pass`），真文件的小样本（`compare_pair_is_exact_and_short_circuits`）；
 进度只能量画面，或者用"回调说停就停"的单测

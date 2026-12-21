@@ -8,7 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 pc-core.workspace = true
-# 内容指纹（二档 CRC32 / 三档 MD5）。只在平台层：core 定"要不要比内容"，
+# 内容指纹与逐字节比对（二档 CRC32 / 精确比较 MD5/SHA-256 / 三档全文逐字节；历史键名 md5）。只在平台层：core 定"要不要比内容"，
 # 这里负责"怎么读字节"。见 docs/CONVENTIONS.md · 谁碰磁盘。
 crc32fast.workspace = true
 md-5.workspace = true
