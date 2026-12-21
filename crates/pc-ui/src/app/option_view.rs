@@ -35,8 +35,6 @@ pub const PAGE_SESSION: &str = "session";
 pub const PAGE_FOLDER: &str = "folder";
 pub const PAGE_TEXT: &str = "text";
 pub const PAGE_KEYS: &str = "keys";
-/// 右键菜单（资源管理器集成）。没有配置值，整页是一个动作区。
-pub const PAGE_SHELL: &str = "shell";
 pub const PAGE_MANAGE: &str = "manage";
 pub const PAGE_ABOUT: &str = "about";
 
@@ -68,10 +66,6 @@ pub const PAGES: &[Page] = &[
     Page {
         key: PAGE_KEYS,
         label_key: keys::PAGE_KEYS,
-    },
-    Page {
-        key: PAGE_SHELL,
-        label_key: keys::PAGE_SHELL,
     },
     Page {
         key: PAGE_MANAGE,
@@ -321,7 +315,8 @@ pub const VIEWS: &[OptionView] = &[
         widget: Widget::Stepper,
     },
     // ---- 配置管理 ----
-    // 这里只剩"导入 / 导出 / 恢复全部默认"三件事（后两件还没接）——
+    // 导入 / 导出 / 恢复全部默认三件事是动作不是配置项（没有键），由
+    // `options_window/manage_page.rs` 整页自绘，不进本表。
     // 日志那两项已搬到「常用」页。
     // ---- 文本比较的默认值（新建文本会话的起点）----
     OptionView {
@@ -486,7 +481,6 @@ pub fn page_title(page: &str) -> Option<&'static str> {
     match page {
         PAGE_FOLDER => Some("page.folder.title"),
         PAGE_TEXT => Some("page.text.title"),
-        PAGE_SHELL => Some(keys::PAGE_SHELL_TITLE),
         _ => None,
     }
 }
@@ -500,7 +494,6 @@ pub fn page_note(page: &str) -> Option<&'static str> {
     match page {
         PAGE_FOLDER => Some("page.folder.note"),
         PAGE_TEXT => Some("page.text.note"),
-        PAGE_SHELL => Some(keys::PAGE_SHELL_NOTE),
         _ => None,
     }
 }
@@ -510,11 +503,7 @@ pub fn page_note(page: &str) -> Option<&'static str> {
 /// 立空壳页最怕的是空白一片，用户以为坏了；写明缺什么，他心里有数。
 pub fn pending_of(page: &str) -> &'static [(&'static str, &'static str)] {
     match page {
-        // 右键菜单已经不在这页挂着"待做"了：它自己成了「右键菜单」页（见 PAGE_SHELL）。
-        // 日期时间格式与文件操作三项都已接上消费者，本页不再挂待做。
         PAGE_COMMON => &[],
-        // 这一页没有配置值，整页就是一个动作区（注册 / 注销），没有"缺什么"。
-        PAGE_SHELL => &[],
         // 会话页：**这一页不缺东西**。
         // 日志留存两项已接（关会话时归档 + 启动时清理）；会话清单就是会话树、
         // 逐条编辑就是会话编辑窗，都在主页和树上，不属于本页的配置项。
@@ -526,16 +515,11 @@ pub fn pending_of(page: &str) -> &'static [(&'static str, &'static str)] {
         PAGE_TEXT => &[],
         // 快捷键页已经能改键、能看冲突（2026-11-01），不再有"缺什么"。
         PAGE_KEYS => &[],
-        PAGE_MANAGE => &[
-            ("opt.pending.import", "opt.pending.m6"),
-            ("opt.pending.export", "opt.pending.m6"),
-            ("opt.pending.reset_all", "opt.pending.m6"),
-        ],
-        PAGE_ABOUT => &[
-            ("opt.pending.version", "opt.pending.done"),
-            ("opt.pending.license", "opt.pending.m6"),
-            ("opt.pending.links", "opt.pending.m6"),
-        ],
+        // 配置管理页：导入/导出/恢复全部默认三件事都已接上（整页自绘），不再有欠项。
+        PAGE_MANAGE => &[],
+        // 关于页整页自绘（2026-12-21）：名称/版本/构建信息、帮助/许可/第三方 PDF、
+        // 项目主页/下载地址、支持项目、QQ 群号（复制）都已接上，不再有欠项。
+        PAGE_ABOUT => &[],
         _ => &[],
     }
 }
@@ -619,6 +603,9 @@ pub fn choices_of(key: &str) -> &'static [&'static str] {
     }
     match option_spec::spec(key).map(|s| s.kind) {
         Some(ValueKind::Choice(v)) => v,
+        // 语言的可选值是动态的（内置 + 外部 lang/*.lang），这里只给内置两项兜底
+        // （测试与"没有选项窗上下文"的调用方用；下拉框实际走 OptionsWindow::language_choices）。
+        Some(ValueKind::Language) => option_spec::LANG_VALUES,
         _ => &[],
     }
 }
@@ -680,8 +667,8 @@ mod tests {
             if v.widget == Widget::Select {
                 let s = option_spec::spec(v.key).expect("选项必须存在");
                 assert!(
-                    matches!(s.kind, ValueKind::Choice(_)),
-                    "{} 用了下拉但值不是枚举",
+                    matches!(s.kind, ValueKind::Choice(_) | ValueKind::Language),
+                    "{} 用了下拉但值不是枚举/语言",
                     v.key
                 );
             }
@@ -902,6 +889,12 @@ mod tests {
         assert!(
             pending_of(PAGE_TEXT).is_empty(),
             "TAB 宽度与差异段间距已做，别再挂欠项"
+        );
+
+        // 配置管理页：导入 / 导出 / 恢复全部默认已接上（整页自绘），不该再挂"计划在 M6"。
+        assert!(
+            pending_of(PAGE_MANAGE).is_empty(),
+            "配置管理三件事已做，别再挂占位"
         );
     }
 }

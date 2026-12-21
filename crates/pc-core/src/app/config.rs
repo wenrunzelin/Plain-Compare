@@ -698,6 +698,16 @@ impl Settings {
             }
         }
 
+        // 语言代码要能当文件名用（外部 `lang/<tag>.lang`）：手改出带空格/斜杠的写法则退回默认。
+        if !crate::lang::valid_tag(&self.ui.language) {
+            rec.push(ClampRecord {
+                key: "ui.language",
+                from: self.ui.language.clone(),
+                to: d.ui.language.clone(),
+            });
+            self.ui.language = d.ui.language.clone();
+        }
+
         // 文本比较的默认值：阈值夹到硬线内，三个枚举空就落默认，
         // 扩展名列表过一遍规整（用户在 TOML 里怎么写都行，落盘统一成规范形）。
         // 超大文件阈值与块大小：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。

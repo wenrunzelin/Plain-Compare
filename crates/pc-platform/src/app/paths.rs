@@ -33,6 +33,16 @@ pub fn data_dir() -> PathBuf {
     exe_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+/// 安装目录 exe 旁的 `resources\about`（关于页材料：帮助/许可/第三方 PDF 与两张收款码）。
+///
+/// 开发运行时靠把 `resources/about` 复制到 exe 同级来命中；找不到时由界面报「文件缺失」。
+pub fn about_dir() -> PathBuf {
+    exe_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("resources")
+        .join("about")
+}
+
 /// 把旧位置（exe 同级）的用户数据搬到新位置。**只搬不删**。
 ///
 /// 只搬 `config.toml` 与 `state.json`：前者是设置，后者就是会话栈与历史——

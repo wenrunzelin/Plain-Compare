@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui::*;
 use pc_core::command::MenuPage;
 
-use crate::{Page, Shell};
+use crate::Shell;
 
 impl Shell {
     /// 页面活动状态变化时把当前页自己的水槽登记到第一站（幂等；渲染入口每帧对一下，
@@ -17,13 +17,6 @@ impl Shell {
     pub(crate) fn sync_shortcut_page(&mut self, cx: &mut Context<Self>) {
         // 心跳单槽对齐当前活动页：切页/回主页/失活即注销，槽空即停（幂等）。
         self.heartbeat_sync(cx);
-        // 地基自检页不是主页 / 会话页：没有页级水槽，摘掉当前登记。
-        if self.page != Page::Home {
-            if self.shortcuts.active_page().is_some() {
-                self.shortcuts.leave_page();
-            }
-            return;
-        }
         match self.menu_page() {
             MenuPage::Home => {
                 // 主页只有一页：主页自己的管理器（首次活动建立）留在主页状态里。

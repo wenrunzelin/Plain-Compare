@@ -24,9 +24,9 @@ use pc_core::icon::{Icon, IconScale};
 use pc_core::lang::keys;
 use pc_core::prompt::PromptRequest;
 // `FileSystem` 是 trait：不导入的话 `fs.list_names()` 找不到方法（trait 方法不在固有实现里）。
-use pc_core::{FileSystem, Role, ScaleFactor};
+use pc_core::{FileSystem, ScaleFactor};
 
-use crate::{Metrics, Shell, Theme};
+use crate::Shell;
 
 impl Shell {
 
@@ -265,102 +265,5 @@ impl Shell {
             }),
             None => serde_json::json!({ "open": false }),
         }
-    }
-
-    /// 任务行：状态 + 一个按钮。
-    ///
-    /// 按钮只有两种语义（开始 / 取消），所以一个按钮够用；
-    /// 等真有多个任务并存时再拆成列表。
-    // 借住（D）：任务行渲染，同 `start_stress_task`。
-    pub(crate) fn task_row(
-        &self,
-        theme: Theme,
-        metrics: Metrics,
-        small: f32,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let status = format!(
-            "{} / {}{}",
-            self.task.done(),
-            self.task.total(),
-            self.task
-                .percent()
-                .map(|p| format!("  {p}%"))
-                .unwrap_or_default()
-        );
-        let running = self.task.is_running();
-        let btn_key = if running {
-            keys::TASK_CANCEL
-        } else {
-            keys::TASK_START
-        };
-
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(metrics.gap.value()))
-            .child(
-                div()
-                    .text_size(px(small))
-                    .text_color(rgb(theme.color(Role::TextSecondary)))
-                    .child(self.i18n.t(keys::TASK_LABEL).to_string()),
-            )
-            .child(
-                div()
-                    .text_size(px(small))
-                    .text_color(rgb(theme.color(Role::TextPrimary)))
-                    .child(status),
-            )
-            .child(
-                div()
-                    .text_size(px(small))
-                    .text_color(rgb(theme.color(Role::TextSecondary)))
-                    .child(self.i18n.t(self.task.label_key()).to_string()),
-            )
-            .child(
-                crate::foundation::button::button_base(theme, true)
-                    .child(self.i18n.t(btn_key).to_string())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(
-                            move |this: &mut Shell,
-                                  _ev: &MouseDownEvent,
-                                  _window: &mut Window,
-                                  cx: &mut Context<Shell>| {
-                                if this.task.is_running() {
-                                    // 只置位、不等待：界面立刻能响应下一次点击
-                                    this.cancel_task();
-                                } else {
-                                    this.start_stress_task(cx, 100_000, None);
-                                }
-                                cx.notify();
-                            },
-                        ),
-                    ),
-            )
-    }
-
-    /// 一行「标签 + 值」。标签与值是两个元素、靠间距分开，不拼字符串。
-    pub(crate) fn kv_row(items: Vec<(String, String)>, theme: Theme, metrics: Metrics) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_row()
-            .gap(px(metrics.gap.value()))
-            .children(items.into_iter().map(move |(label, value)| {
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(metrics.cell_padding_x.value() / 2.0))
-                    .child(
-                        div()
-                            .text_color(rgb(theme.color(Role::TextSecondary)))
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(theme.color(Role::TextPrimary)))
-                            .child(value),
-                    )
-            }))
     }
 }

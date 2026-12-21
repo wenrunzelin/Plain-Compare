@@ -64,6 +64,9 @@ pub struct LoadReport {
 #[derive(Clone)]
 pub struct LangPack {
     tag: String,
+    /// 语言的母语自称（下拉列表显示用）：内置取 `native_name`，外部语言取
+    /// 文件头 `# language-name:`，都没有就退回 tag 本身。
+    name: String,
     entries: HashMap<String, String>,
 }
 
@@ -85,6 +88,11 @@ impl LangPack {
 
     pub fn tag(&self) -> &str {
         &self.tag
+    }
+
+    /// 语言的母语自称（内置「简体中文 / English」，外部取文件头 `language-name`）。
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn len(&self) -> usize {
@@ -136,6 +144,56 @@ pub fn native_name(tag: &str) -> Option<&'static str> {
 /// 内置包的全部语言代码，顺序即选项里的展示顺序。
 pub const BUILTIN_TAGS: &[&str] = &["zh-CN", "en-US"];
 
+/// 语言代码是否可用（内置代码与外部 `lang/<tag>.lang` 共用同一把尺）。
+///
+/// 只收 ASCII 字母数字、`-`、`_`，且必须含字母：它要能直接当文件名，
+/// 所以不允许路径分隔符、点号与空白。
+pub fn valid_tag(tag: &str) -> bool {
+    let n = tag.len();
+    n > 0
+        && n <= 35
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && tag.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// 外部 `.lang` 文件头里的元信息。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LangMeta {
+    /// `# language-tag: fr-FR`（可省略，省略时用文件名）
+    pub tag: Option<String>,
+    /// `# language-name: Français`（下拉里显示的自称）
+    pub name: Option<String>,
+}
+
+/// 读 `.lang` 开头的注释元信息：只看开头连续的注释/空行，遇到第一条 `键 = 值` 就停。
+pub fn parse_meta(text: &str) -> LangMeta {
+    let mut meta = LangMeta::default();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !trimmed.starts_with('#') {
+            break;
+        }
+        let body = trimmed.trim_start_matches('#').trim();
+        if let Some(v) = body.strip_prefix("language-tag:") {
+            let v = v.trim();
+            if !v.is_empty() {
+                meta.tag = Some(v.to_string());
+            }
+        } else if let Some(v) = body.strip_prefix("language-name:") {
+            let v = v.trim();
+            if !v.is_empty() {
+                meta.name = Some(v.to_string());
+            }
+        }
+    }
+    meta
+}
+
 /// 解析 `.lang` 文本。纯函数，不碰磁盘。
 ///
 /// 取值规则：`key = value` 里，键两侧的空白丢掉；值**只吃掉等号后的一个空格**，
@@ -184,26 +242,43 @@ pub fn builtin_source(tag: &str) -> Option<&'static str> {
     builtin_text(tag)
 }
 
-/// 导出成一份**初始语言文件**（头部带用法说明，正文就是内置原文）。
-///
-/// 为什么导出要加头：用户拿到一份 300 行的 `键 = 值`，第一反应是"哪些能改"。
-/// 头里写清三件事——改完放哪、等号左边别动、值里别带占位符。
+/// 导出**内置**语言成一份初始语言文件（`export_lang` 能力用；未知 tag 返回 `None`）。
 pub fn export_text(tag: &str) -> Option<String> {
-    let body = builtin_text(tag)?;
-    let header = format!(
-        "# Plain Compare 语言文件（初始版：{tag}）\n\
-# \n\
-# 用法：改完保存为 <程序目录>/lang/{tag}.lang，重启程序生效。\n\
-# 规则：\n\
-#   - 一行一条 `键 = 值`；**等号左边不要改**，程序按它取文案；\n\
-#   - 值里不要写 {{花括号}}、%s、\\n 这类占位符——本项目文案不带占位符，\n\
-#     它们不会被替换，会原样显示给用户；\n\
-#   - 只写你要改的那几条也行：没写的键自动用内置值补；\n\
-#   - 程序升级后，这份文件会盖住新的内置文案——升级后请重新导出一份比对。\n\
-# \n\
-# ---- 以下是当前内置文案 ----\n"
-    );
-    Some(format!("{header}{body}"))
+    if builtin_text(tag).is_none() {
+        return None;
+    }
+    let (pack, _) = load(tag, None);
+    Some(export_pack_text(&pack))
+}
+
+/// 把一份语言包导出成可编辑的 `.lang` 文本（文件头带 `language-tag` / `language-name` 与用法）。
+///
+/// 导出的是**当前生效的全部文案**（内置 + 外部覆盖合并后的结果），
+/// 所以改词句后再导入不会因为缺键退回旧文案；文件头里的 `language-tag`
+/// 兼作"导入到哪一门语言"的判据，想新建语言就改这两行。
+pub fn export_pack_text(pack: &LangPack) -> String {
+    let tag = pack.tag();
+    let name = pack.name();
+    let mut out = String::new();
+    out.push_str(&format!("# Plain Compare language file ({tag})\n"));
+    out.push_str(&format!("# language-tag: {tag}\n"));
+    out.push_str(&format!("# language-name: {name}\n"));
+    out.push_str("#\n");
+    out.push_str("# 用法：在 选项 → 常用 → 语言包 导入本文件即可；也可以保存为 <程序目录>/lang/<language-tag>.lang 后重启。\n");
+    out.push_str("# 想新建一门语言：把上面 language-tag 改成新代码（例如 fr-FR）、language-name 改成母语自称。\n");
+    out.push_str("# 规则：\n");
+    out.push_str("#   - 一行一条 `键 = 值`；**等号左边不要改**，程序按它取文案；\n");
+    out.push_str("#   - 值里不要写花括号、%s、\\n 这类转义（程序自己的 {0} 数字占位符照原样留）；\n");
+    out.push_str("#   - 只写你要改的那几条也行：没写的键自动用内置中文补；\n");
+    out.push_str("#   - 程序升级后，这份文件会盖住新的内置文案——升级后请重新导出一份比对。\n");
+    out.push_str("#\n# ---- 以下是当前文案 ----\n");
+    for (k, v) in pack.entries_sorted() {
+        out.push_str(k);
+        out.push_str(" = ");
+        out.push_str(v);
+        out.push('\n');
+    }
+    out
 }
 
 /// 不该出现在文案值里的字符。
@@ -399,9 +474,18 @@ pub fn audit_builtin() -> Option<LangAudit> {
 ///
 /// 合并顺序保证"缺键自补"天然成立：外部包只覆盖它写了的键，
 /// 没写的继续用内置值——用户自己翻译一个语言时，不必把整张表抄全。
+///
+/// 三种情况：
+/// - 内置语言（zh-CN / en-US）：用对应内置包打底，外部同名文件覆盖词句；
+/// - 外部新语言（非内置 tag，但有外部文件）：借内置中文打底（缺键补中文），
+///   `tag` 仍是请求的新代码，`name` 取文件头 `language-name`；
+/// - 既没内置也没外部文件：退回默认语言并如实报告 `fell_back`。
 pub fn load(requested: &str, external: Option<&str>) -> (LangPack, LoadReport) {
     let has_builtin = builtin_text(requested).is_some();
+    let has_external = external.is_some();
     let resolved = if has_builtin {
+        requested.to_string()
+    } else if has_external && valid_tag(requested) {
         requested.to_string()
     } else {
         FALLBACK_TAG.to_string()
@@ -410,14 +494,17 @@ pub fn load(requested: &str, external: Option<&str>) -> (LangPack, LoadReport) {
     let mut issues = Vec::new();
     let mut entries = HashMap::new();
 
-    if let Some(base) = builtin_text(&resolved) {
+    let base_tag = if has_builtin { resolved.as_str() } else { FALLBACK_TAG };
+    if let Some(base) = builtin_text(base_tag) {
         let (m, mut iss) = parse(base);
         entries.extend(m);
         issues.append(&mut iss);
     }
 
     let external_used = external.is_some();
+    let mut meta = LangMeta::default();
     if let Some(text) = external {
+        meta = parse_meta(text);
         let (m, mut iss) = parse(text);
         // extend 覆盖同名键：外部优先。
         entries.extend(m);
@@ -425,10 +512,20 @@ pub fn load(requested: &str, external: Option<&str>) -> (LangPack, LoadReport) {
         issues.append(&mut iss);
     }
 
+    let name = if has_builtin {
+        native_name(&resolved)
+            .unwrap_or(resolved.as_str())
+            .to_string()
+    } else {
+        meta.name
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| resolved.clone())
+    };
+
     let report = LoadReport {
         requested: requested.to_string(),
         resolved: resolved.clone(),
-        fell_back: !has_builtin,
+        fell_back: resolved != requested,
         external_used,
         entries: entries.len(),
         issues,
@@ -437,6 +534,7 @@ pub fn load(requested: &str, external: Option<&str>) -> (LangPack, LoadReport) {
     (
         LangPack {
             tag: resolved,
+            name,
             entries,
         },
         report,
@@ -490,7 +588,6 @@ pub mod keys {
     pub const CMD_FIND_TEXT: &str = "cmd.find_text";
     /// 文本页工具栏上那颗：打开**当前会话**的设置（不是全局选项窗）。
     pub const CMD_EDIT_SESSION: &str = "cmd.edit_session";
-    pub const CMD_OPEN_SELF_TEST: &str = "cmd.open_self_test";
     pub const CMD_BACK_HOME: &str = "cmd.back_home";
     /// 视图菜单里那个"换一套视图"的项：主页时叫「会话页」，会话页时叫「主页」。
     ///
@@ -691,31 +788,16 @@ pub mod keys {
     pub const PAGE_FOLDER: &str = "page.folder";
     pub const PAGE_TEXT: &str = "page.text";
     pub const PAGE_KEYS: &str = "page.keys";
-    /// 右键菜单（资源管理器集成）页。
-    pub const PAGE_SHELL: &str = "page.shell";
-    pub const PAGE_SHELL_TITLE: &str = "page.shell.title";
-    pub const PAGE_SHELL_NOTE: &str = "page.shell.note";
-    pub const OPT_SHELL_STATE_ON: &str = "opt.shell.state_on";
-    pub const OPT_SHELL_STATE_OFF: &str = "opt.shell.state_off";
-    /// 第一项菜单文字（写进注册表的，会跟着界面语言变）。
-    pub const OPT_SHELL_LEFT_TEXT: &str = "opt.shell.left_text";
-    /// 第二项菜单文字的前半段（`与"`）——中间夹左侧名字，后半段见下面两条。
-    ///
-    /// 为什么拆成前后两段而不是一条带 `{name}` 的模板：文案里**不许出现大括号**
-    /// （护栏 `no_placeholder_braces_in_any_value`，防的是把 `{0}` 这类占位符当文案写进界面）。
-    /// 拆两段既能保住这条护栏，又能让中英文各自的语序都对。
-    pub const OPT_SHELL_WITH_PREFIX: &str = "opt.shell.with_prefix";
-    /// 左侧是**文件**时的后半段（`"精确比较`）——文件比的是内容，是精确比较。
-    pub const OPT_SHELL_WITH_SUFFIX_FILE: &str = "opt.shell.with_suffix_file";
-    /// 左侧是**文件夹**时的后半段（`"比较`）——文件夹比较没有"精确"一说。
-    pub const OPT_SHELL_WITH_SUFFIX_DIR: &str = "opt.shell.with_suffix_dir";
-    /// 当前记住的左侧是哪条路径（空 = 还没设过）。
-    pub const OPT_SHELL_LEFT_STATE: &str = "opt.shell.left_state";
-    pub const OPT_SHELL_REGISTER: &str = "opt.shell.register";
-    pub const OPT_SHELL_UNREGISTER: &str = "opt.shell.unregister";
-    pub const OPT_SHELL_DONE_ON: &str = "opt.shell.done_on";
-    pub const OPT_SHELL_DONE_OFF: &str = "opt.shell.done_off";
-    pub const OPT_SHELL_FAILED: &str = "opt.shell.failed";
+    /// 右键菜单文案（由应用按当前语言写给 shell 扩展 DLL 读）。
+    /// 前缀与后缀拆开：左侧名字夹在中间；文案里不允许大括号占位符（G-11）。
+    pub const SHELL_MENU_SET_LEFT: &str = "shell.menu.set_left";
+    pub const SHELL_MENU_WITH_PREFIX: &str = "shell.menu.with_prefix";
+    pub const SHELL_MENU_WITH_FILE_TEXT: &str = "shell.menu.with_file_text";
+    pub const SHELL_MENU_WITH_FILE_EXACT: &str = "shell.menu.with_file_exact";
+    pub const SHELL_MENU_WITH_DIR: &str = "shell.menu.with_dir";
+    pub const SHELL_MENU_COMPARE_FILES_TEXT: &str = "shell.menu.compare_files_text";
+    pub const SHELL_MENU_COMPARE_FILES_EXACT: &str = "shell.menu.compare_files_exact";
+    pub const SHELL_MENU_COMPARE_FOLDERS: &str = "shell.menu.compare_folders";
     /// 比较页底部「日志」面板的标题。
     pub const LOG_PANEL_TITLE: &str = "log.panel.title";
     pub const LOG_PANEL_EMPTY: &str = "log.panel.empty";
@@ -743,6 +825,31 @@ pub mod keys {
     pub const LOG_IGNORE_WS_ON: &str = "log.ignore_ws.on";
     pub const LOG_IGNORE_WS_OFF: &str = "log.ignore_ws.off";
     pub const PAGE_MANAGE: &str = "page.manage";
+    // ---- 配置管理页（导入 / 导出 / 恢复全部默认）----
+    pub const OPT_MANAGE_IMPORT: &str = "opt.manage.import";
+    pub const OPT_NOTE_MANAGE_IMPORT: &str = "opt.note.manage_import";
+    pub const OPT_MANAGE_IMPORT_BTN: &str = "opt.manage.import_btn";
+    pub const OPT_MANAGE_EXPORT: &str = "opt.manage.export";
+    pub const OPT_NOTE_MANAGE_EXPORT: &str = "opt.note.manage_export";
+    pub const OPT_MANAGE_EXPORT_BTN: &str = "opt.manage.export_btn";
+    pub const OPT_MANAGE_RESET_ALL: &str = "opt.manage.reset_all";
+    pub const OPT_NOTE_MANAGE_RESET_ALL: &str = "opt.note.manage_reset_all";
+    pub const OPT_MANAGE_RESET_BTN: &str = "opt.manage.reset_btn";
+    pub const OPT_MANAGE_IMPORT_OK: &str = "opt.manage.import_ok";
+    pub const OPT_MANAGE_IMPORT_FAILED: &str = "opt.manage.import_failed";
+    pub const OPT_MANAGE_EXPORT_OK: &str = "opt.manage.export_ok";
+    pub const OPT_MANAGE_EXPORT_FAILED: &str = "opt.manage.export_failed";
+    // ---- 常用页 · 语言包（与 ui.language 下拉放一起）----
+    pub const OPT_LANG_PACK_LABEL: &str = "opt.lang_pack.label";
+    pub const OPT_LANG_PACK_NOTE: &str = "opt.lang_pack.note";
+    pub const OPT_LANG_PACK_EXPORT_BTN: &str = "opt.lang_pack.export_btn";
+    pub const OPT_LANG_PACK_IMPORT_BTN: &str = "opt.lang_pack.import_btn";
+    pub const OPT_LANG_PACK_EXPORT_OK: &str = "opt.lang_pack.export_ok";
+    pub const OPT_LANG_PACK_EXPORT_FAILED: &str = "opt.lang_pack.export_failed";
+    pub const OPT_LANG_PACK_IMPORT_OK: &str = "opt.lang_pack.import_ok";
+    pub const OPT_LANG_PACK_IMPORT_OK_CURRENT: &str = "opt.lang_pack.import_ok_current";
+    pub const OPT_LANG_PACK_IMPORT_FAILED: &str = "opt.lang_pack.import_failed";
+    pub const OPT_LANG_PACK_MISSING_TAG: &str = "opt.lang_pack.missing_tag";
     pub const PAGE_ABOUT: &str = "page.about";
 
     pub const OPT_KEYS_TABLE: &str = "opt.keys.table";
@@ -896,6 +1003,28 @@ pub mod keys {
     /// 关于。
     pub const ABOUT_TITLE: &str = "about.title";
     pub const ABOUT_BODY: &str = "about.body";
+    /// 关于页整页自绘（2026-12-21）：定案去掉「官方网站」，下载地址指向 GitHub Releases，
+    /// 作者邮箱不公开。
+    pub const ABOUT_TAGLINE: &str = "about.tagline";
+    pub const ABOUT_VERSION: &str = "about.version";
+    pub const ABOUT_BUILD: &str = "about.build";
+    pub const ABOUT_META: &str = "about.meta";
+    pub const ABOUT_HELP: &str = "about.help";
+    pub const ABOUT_TECH: &str = "about.tech";
+    pub const ABOUT_LICENSE: &str = "about.license";
+    pub const ABOUT_THIRD_PARTY: &str = "about.third_party";
+    pub const ABOUT_HOMEPAGE: &str = "about.homepage";
+    pub const ABOUT_DOWNLOAD: &str = "about.download";
+    pub const ABOUT_SUPPORT_TITLE: &str = "about.support_title";
+    pub const ABOUT_SUPPORT_NOTE: &str = "about.support_note";
+    pub const ABOUT_WECHAT: &str = "about.wechat";
+    pub const ABOUT_ALIPAY: &str = "about.alipay";
+    pub const ABOUT_QQ_TITLE: &str = "about.qq_title";
+    pub const ABOUT_QQ_COPY: &str = "about.qq_copy";
+    pub const ABOUT_QQ_COPIED: &str = "about.qq_copied";
+    pub const ABOUT_FILE_MISSING: &str = "about.file_missing";
+    pub const ABOUT_OPEN_FAILED: &str = "about.open_failed";
+    pub const ABOUT_LICENSE_NOTE: &str = "about.license_note";
 
     pub const ICONS_TITLE: &str = "icons.title";
     pub const DROP_HINT: &str = "drop.hint";
@@ -1598,6 +1727,44 @@ mod tests {
         // 没写的键继续用内置值——用户翻译自己的语言不必抄全表。
         assert_ne!(pack.t(keys::CMD_TOGGLE_THEME), keys::CMD_TOGGLE_THEME);
         assert!(rep.external_used);
+    }
+
+    #[test]
+    fn external_language_keeps_its_own_tag_and_name() {
+        // 非内置语言 + 外部文件：tag 是请求的新代码，缺的键借内置中文，name 取文件头。
+        let text = "# language-tag: fr-FR\n# language-name: Français\nroot.empty = Vide\n";
+        let (pack, rep) = load("fr-FR", Some(text));
+        assert_eq!(pack.tag(), "fr-FR", "新语言保留自己的代码，不退回 zh-CN");
+        assert_eq!(pack.name(), "Français");
+        assert_eq!(pack.t(keys::ROOT_EMPTY), "Vide");
+        assert_ne!(pack.t(keys::CMD_TOGGLE_THEME), keys::CMD_TOGGLE_THEME, "缺键补内置");
+        assert!(rep.external_used && !rep.fell_back);
+        // 同样内容但没外部文件 → 仍按未知语言退回默认。
+        let (_, rep) = load("fr-FR", None);
+        assert!(rep.fell_back);
+    }
+
+    #[test]
+    fn export_round_trips_tag_name_and_entries() {
+        let text = export_text("zh-CN").expect("内置包可导出");
+        let meta = parse_meta(&text);
+        assert_eq!(meta.tag.as_deref(), Some("zh-CN"));
+        assert_eq!(meta.name.as_deref(), Some("简体中文"));
+        let (map, issues) = parse(&text);
+        assert!(issues.is_empty(), "导出文本必须可解析: {issues:?}");
+        let (pack, _) = load("zh-CN", None);
+        assert_eq!(map.len(), pack.len(), "导出包含全部当前文案");
+        // 外部语言导出保留自己的 tag/name。
+        let ext = "# language-tag: fr-FR\n# language-name: Français\nroot.empty = Vide\n";
+        let (p, _) = load("fr-FR", Some(ext));
+        let out = export_pack_text(&p);
+        let m = parse_meta(&out);
+        assert_eq!(m.tag.as_deref(), Some("fr-FR"));
+        assert_eq!(m.name.as_deref(), Some("Français"));
+        assert!(out.contains("root.empty = Vide"));
+        // bad tag 不能当文件名用。
+        assert!(valid_tag("zh-CN") && valid_tag("fr-FR") && valid_tag("pt_BR"));
+        assert!(!valid_tag("") && !valid_tag("../evil") && !valid_tag("a b") && !valid_tag("---"));
     }
 
     #[test]

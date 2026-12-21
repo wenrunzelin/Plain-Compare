@@ -181,7 +181,6 @@ impl Shell {
         }
         // 进页面就等于离开主页：`viewing_home` 不清掉，新建完还是停在主页上。
         self.session.set_viewing_home(false);
-        self.page = crate::Page::Home;
         // 新会话成为活动页：登记它的心跳任务（间隔取会话规则；0 = 不登记）。
         self.heartbeat_sync(cx);
         cx.notify();
@@ -487,8 +486,7 @@ impl Shell {
     /// **判定只写这一处**：渲染与 dump 都必须给出同一个答案，否则验收脚本说"进来了"
     /// 而屏幕上还是主页，那种分歧最难查。
     pub(crate) fn showing_compare(&self) -> bool {
-        self.page == crate::Page::Home
-            && !self.session.viewing_home()
+        !self.session.viewing_home()
             && !self.session.at_home()
             // 栈里有会话但**没有页面数据**（S18 恢复出来的会话目前就是这样）：
             // 画不出比较页，就老实回主页。少了这一条，dump 说"在比较页"、

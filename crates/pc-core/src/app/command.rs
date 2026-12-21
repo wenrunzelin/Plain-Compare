@@ -191,12 +191,6 @@ pub enum CommandId {
     // ---- 工具 ----
     /// 打开选项面板。
     OpenOptions,
-    /// 打开地基自检页（M1 的验证现场）。
-    ///
-    /// 它**不是**给用户的功能，是给验收脚本与开发自检的入口：
-    /// S9（任务取消）与 S11（提示/图标/拖放）的脚本点的是那一页上的控件。
-    /// 页面默认隐藏，但入口必须留——否则那些判据从此没法重跑。
-    OpenSelfTest,
     /// 注册系统右键菜单（写注册表）。属外部集成，M6。
     RegisterShellMenu,
     /// 注销系统右键菜单。
@@ -428,7 +422,7 @@ impl CommandId {
     }
 
     /// 全部命令，按声明顺序。菜单与 dump 都遍历它。
-    pub const ALL: [CommandId; 75] = [
+    pub const ALL: [CommandId; 74] = [
         Self::NewFolderCompare,
         Self::NewTextCompare,
         Self::OpenSession,
@@ -482,7 +476,6 @@ impl CommandId {
         Self::FilterRightNewerOrOnly,
         Self::SwapSides,
         Self::OpenOptions,
-        Self::OpenSelfTest,
         Self::RegisterShellMenu,
         Self::UnregisterShellMenu,
         Self::OpenFolderDefaults,
@@ -579,7 +572,6 @@ impl CommandId {
             Self::CollapseThis => "collapse_this",
             Self::SwapSides => "swap_sides",
             Self::OpenOptions => "open_options",
-            Self::OpenSelfTest => "open_self_test",
             Self::RegisterShellMenu => "register_shell_menu",
             Self::UnregisterShellMenu => "unregister_shell_menu",
             Self::OpenFolderDefaults => "open_folder_defaults",
@@ -675,7 +667,6 @@ impl CommandId {
             Self::CollapseThis => "ctx.collapse_this",
             Self::SwapSides => "cmd.swap_sides",
             Self::OpenOptions => "cmd.open_options",
-            Self::OpenSelfTest => "cmd.open_self_test",
             Self::RegisterShellMenu => "cmd.register_shell_menu",
             Self::UnregisterShellMenu => "cmd.unregister_shell_menu",
             Self::OpenFolderDefaults => "cmd.open_folder_defaults",
@@ -736,10 +727,10 @@ impl CommandId {
             Self::CopyToRight => "ctrl-shift-right",
             Self::CopyToLeft => "ctrl-shift-left",
             // 没有快捷键的那些——**每一条都写清楚为什么**：
-            // - 自检页、关于：不是用户每天要做的事，占了键位就是让真命令少一个顺手键；
+            // - 关于：不是用户每天要做的事，占了键位就是让真命令少一个顺手键；
             // - 返回主页：主页是基座，回来靠关会话（Ctrl+W），不需要单独的键；
-            // - 提示框：诊断用，入口在自检页的命令列表里。
-            Self::BackHome | Self::OpenSelfTest | Self::About | Self::ShowPrompt => "",
+            // - 提示框：诊断命令，不给菜单也不占键位（`--diag-dispatch show_prompt` 可触发）。
+            Self::BackHome | Self::About | Self::ShowPrompt => "",
             // 另存为 / 关闭所有会话：**故意不给键位**（前者新建一条记录、后者关掉所有标签，
             // 都不该顺手一个键就做掉）。
             Self::SaveAsSession | Self::CloseAllSessions => "",
@@ -861,7 +852,6 @@ impl CommandId {
             | Self::ToggleSessionTree
             | Self::ToggleLogPanel
             | Self::OpenOptions
-            | Self::OpenSelfTest
             | Self::About
             // 过滤器三连与交换：视图层已经能执行（`Shell::set_filter` / `swap_sides`），
             // 它们缺的只是"入口"，而入口就是工具栏与地址栏。
@@ -1045,15 +1035,13 @@ impl CommandId {
             // 两个默认设置）：菜单里挂着点了没反应的项，等于让用户失望一次。
             // 它们该去的地方是选项窗对应页，那里有说明、也有将来真正干活的那个按钮。
             Self::ToggleLanguage | Self::OpenOptions => Some(k::MENU_TOOL),
-            // 地基自检只给主页：它是排障与判据的入口，比较页的工具栏已经够满。
-            Self::OpenSelfTest => Some(k::MENU_TOOL),
             Self::RegisterShellMenu
             | Self::UnregisterShellMenu
             | Self::OpenFolderDefaults
             | Self::OpenTextDefaults => None,
             Self::ToggleTheme => None,
             Self::About | Self::HelpDocs | Self::CheckUpdate => Some(k::MENU_HELP),
-            // 诊断命令不进用户菜单：它的入口在自检页的命令列表里。
+            // 诊断命令不进用户菜单，也不占键位（`--diag-dispatch show_prompt` 可触发）。
             Self::ShowPrompt => None,
             // 算法选择只在**文件列表右键菜单**里（04-§5.2.1 头三项），不进主菜单与工具栏。
             Self::SelectNewer | Self::SelectUnique | Self::SelectAll => None,
@@ -1148,7 +1136,6 @@ impl CommandId {
                 | Self::ToggleLanguage
                 | Self::ToggleToolbar
                 | Self::ToggleLogPanel
-                | Self::OpenSelfTest
                 | Self::RegisterShellMenu
                 | Self::CheckUpdate
                 | Self::ShowPrompt
@@ -1195,8 +1182,6 @@ impl CommandId {
             // 视图组里的「主页」撞成两条同名项。回主页已有 [`Self::BackHome`]
             // 这一条（工具栏同一颗按钮），树开关就留在真能看见树的那个页面。
             Self::ToggleSessionTree => matches!(page, MenuPage::Home),
-            // 地基自检只在主页出现（见 `menu()` 里那一段的理由）。
-            Self::OpenSelfTest => matches!(page, MenuPage::Home),
             // 文本页专属（与 `TextSave` 同档）：只在文本比较页出现。
             Self::TextGoto
             | Self::FindText
@@ -1672,7 +1657,7 @@ mod tests {
             .map(|c| c.key())
             .collect();
         menu_only.sort_unstable();
-        // show_prompt 也在里面：它是诊断命令，入口在自检页的命令列表。
+        // show_prompt 也在里面：它是诊断命令，不给菜单也不占键位（`--diag-dispatch` 可调）。
         // save_as_session / close_all_sessions 是**故意不给键**的：前者新建一条记录、
         // 后者关掉所有标签，都不该顺手一个键就做掉。
         // toggle_log_panel 同理：日志面板是个偶尔看一眼的东西，占一个键不划算；
@@ -1704,7 +1689,6 @@ mod tests {
                 "filter_same",
                 "filter_unique",
                 "find_text",
-                "open_self_test",
                 // 强制覆盖两条：只在主菜单「操作」里，不给键位（旧栈也没有）。
                 "overwrite_to_left",
                 "overwrite_to_right",

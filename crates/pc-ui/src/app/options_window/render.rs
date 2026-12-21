@@ -47,9 +47,11 @@ impl Render for OptionsWindow {
         }
 
         let want_tag = self.seen_effective.ui.language.clone();
-        if self.i18n.tag() != want_tag {
-            let (pack, _) = pc_core::lang::load(&want_tag, None);
-            self.i18n = I18n::new(pack);
+        if self.i18n_want != want_tag {
+            // 与主窗口/装配层同一条加载路径：外部语言包与内置语言覆盖都要生效，
+            // 否则选了外部新语言时这里会一直退回内置包并每帧重载。
+            self.i18n = I18n::new(pc_platform::lang_files::load_pack(&want_tag));
+            self.i18n_want = want_tag;
         }
 
         // 字体列表只在首次渲染时枚举一次：枚举系统字体不算便宜，
@@ -95,6 +97,7 @@ impl Render for OptionsWindow {
         for (i, p) in PAGES.iter().enumerate() {
             let selected = i == self.page;
             let label = self.i18n.t(p.label_key).to_string();
+            let pkey = p.key;
             let pick = cx.listener(
                 move |this: &mut OptionsWindow,
                       _ev: &MouseDownEvent,
@@ -104,6 +107,10 @@ impl Render for OptionsWindow {
                     this.clear_theme_transient();
                     this.open_select = None;
                     this.notice = None;
+                    // 进「常用」时重扫一次程序目录 lang/*.lang：用户可能手工放了语言文件进来。
+                    if pkey == option_view::PAGE_COMMON {
+                        this.refresh_external_langs();
+                    }
                     cx.notify();
                 },
             );
@@ -146,6 +153,12 @@ impl Render for OptionsWindow {
                 .pr(px(0.0))
                 .min_h(px(0.0))
                 .child(self.theme_page(cx, theme, metrics, small));
+        } else if page_key == option_view::PAGE_MANAGE {
+            // 配置管理页整页自绘（导入 / 导出 / 恢复全部默认三行，没有配置键）。
+            body = body.child(self.manage_page(cx, theme, metrics, small));
+        } else if page_key == option_view::PAGE_ABOUT {
+            // 关于页整页自绘（名称/版本/简介/文档/支持项目/QQ 群，只读、无配置键）。
+            body = body.child(self.about_page(cx, theme, metrics, small));
         } else {
             for v in option_view::views_of(page_key) {
                 let label = self.i18n.t(v.label_key).to_string();
@@ -161,7 +174,7 @@ impl Render for OptionsWindow {
                     Widget::Lines => self.lines_row(label, theme, small),
                     Widget::Folder => self.folder_row(cx, v.key, label, theme, metrics, small),
                     Widget::KeyTable => self.key_table(cx, theme, metrics, small),
-                    // 按钮组 M6 才接（导入导出要文件对话框），先按待实现显示。
+                    // 配置管理页整页自绘，走上面的分支；这里只为枚举穷尽。
                     Widget::Buttons => self.pending_block(page_key, theme, metrics, small),
                     // 主题页整页自绘（见上面的 `PAGE_THEME` 分支），逐行渲染走不到这里。
                     Widget::ThemePicker => div().into_any(),
@@ -200,10 +213,10 @@ impl Render for OptionsWindow {
                         .into_any()
                 };
                 body = body.child(row);
-            }
-            // 右键菜单页没有配置值，整页就是一个动作区（注册 / 注销）。
-            if page_key == option_view::PAGE_SHELL {
-                body = body.child(self.shell_menu_block(cx, theme, metrics, small));
+                // 语言包导入/导出紧跟「界面语言」下拉：同一件事的延伸，同组管理。
+                if page_key == option_view::PAGE_COMMON && v.key == "ui.language" {
+                    body = body.child(self.language_pack_block(cx, theme, metrics, small));
+                }
             }
         }
 
@@ -244,15 +257,10 @@ impl Render for OptionsWindow {
                 this.reset_all(cx);
             },
         );
-        // 关于页只读、配置管理页不是"选项"——这两页不给恢复按钮。
-        // 关于页只读；配置管理页不是"选项"；右键菜单页没有可恢复的值——
-        // 它整页是一个动作（注册/注销），"恢复默认"在那里没有意义。
+        // 关于页只读、配置管理页不是"选项"、颜色主题页没有可恢复的值。
         let can_reset_page = !matches!(
             page.key,
-            option_view::PAGE_ABOUT
-                | option_view::PAGE_MANAGE
-                | option_view::PAGE_SHELL
-                | option_view::PAGE_THEME
+            option_view::PAGE_ABOUT | option_view::PAGE_MANAGE | option_view::PAGE_THEME
         );
 
         // 标题与页说明**留在滚动区外**：它们是"这一页是什么"的招牌，
@@ -394,7 +402,7 @@ impl Render for OptionsWindow {
             .child(content_area);
         let notice = self
             .notice
-            .map(|k| self.i18n.t(k).to_string())
+            .map(|k| self.i18n.f(k, &self.notice_args))
             .unwrap_or_else(|| self.i18n.t(keys::OPT_HINT).to_string());
 
         let apply = cx.listener(

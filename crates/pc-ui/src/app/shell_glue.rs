@@ -136,7 +136,6 @@ pub(crate) fn dispatch_command(cx: &mut App, view: &Entity<Shell>, id: CommandId
         CommandId::ToggleTheme => cx.dispatch_action(&ToggleTheme),
         CommandId::ToggleLanguage => cx.dispatch_action(&ToggleLanguage),
         CommandId::ShowPrompt => cx.dispatch_action(&ShowPrompt),
-        CommandId::OpenSelfTest => cx.dispatch_action(&OpenSelfTest),
         CommandId::BackHome => cx.dispatch_action(&BackHome),
         CommandId::OpenOptions => cx.dispatch_action(&OpenOptions),
         CommandId::QuitApp => cx.dispatch_action(&QuitApp),
@@ -261,12 +260,9 @@ pub(crate) fn write_dump(view: &Entity<Shell>, cx: &mut App, path: &Path, persis
     // 会话页结构：树在不在、多宽、几层、标签几个。
     doc.insert("home".to_string(), view.read(cx).dump_home());
 
-    // 当前是哪一页。判据靠它，不靠截图：
-    // 「启动落在主页」「工具 → 地基自检能进去」都得能断言。
-    doc.insert(
-        "page".to_string(),
-        serde_json::json!(view.read(cx).page.key()),
-    );
+    // 当前是哪一页。判据靠它，不靠截图：非会话页只有主页（自检页已移除），
+    // 会话页由 scope / compare 段判断；`page` 字段保留给判据做恒等断言。
+    doc.insert("page".to_string(), serde_json::json!("home"));
     // 这个实例会不会写 state.json。分离出去的新实例必须是 false（单写者）。
     doc.insert("persist".to_string(), serde_json::json!(persist));
 

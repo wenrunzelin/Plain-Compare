@@ -37,6 +37,9 @@ pub enum ValueKind {
     Choice(&'static [&'static str]),
     /// 主题名：合法值 = 当前语言的内置主题显示名或已登记的自定义主题名（动态，无静态表）。
     Theme,
+    /// 界面语言代码：内置语言 + 程序目录 `lang/*.lang` 里的外部语言（动态，无静态表）。
+    /// 合法值 = `lang::valid_tag` 认可的代码；某个代码没有语言包时加载阶段回退默认并记日志。
+    Language,
     /// 不参与编辑：结构复杂（表），或由程序维护（版本号）。
     ///
     /// 不是"忘了做"——每一项都要在字段描述里写明理由。
@@ -284,9 +287,10 @@ pub const SPECS: &[OptionSpec] = &[
         owner: OWNER_SHELL,
     },
     // ---- 语言 ----
+    // 可选值 = 内置语言 + 外部 `lang/*.lang`，由界面动态列举，所以不走静态 Choice。
     OptionSpec {
         key: "ui.language",
-        kind: ValueKind::Choice(LANG_VALUES),
+        kind: ValueKind::Language,
         owner: OWNER_SHELL,
     },
     // ---- 比较 ----
@@ -633,6 +637,14 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
                 return Err(format!("not a theme name: {v}"));
             }
         }
+        ValueKind::Language => {
+            if !crate::lang::valid_tag(v) {
+                return Err(format!("bad language tag: {v}"));
+            }
+            settings.ui.language = v.to_string();
+            // 内置主题显示名跟着语言走：把已存的主题名/主题表键/base 译成新语言写法。
+            let _ = settings.canonicalize_theme_names();
+        }
         ValueKind::Bool => {
             let b = match v.to_ascii_lowercase().as_str() {
                 "true" | "1" | "yes" | "on" => true,
@@ -701,7 +713,7 @@ fn render_value(kind: ValueKind, v: &str) -> String {
         // 枚举里存数字的那几个（`diff.level`）必须写成裸数字，
         // 写成 `"2"` 会让下一轮解析报 `invalid type: string, expected u8`。
         ValueKind::Choice(_) if v.chars().all(|c| c.is_ascii_digit()) => v.to_string(),
-        ValueKind::Choice(_) | ValueKind::Theme => format!("\"{v}\""),
+        ValueKind::Choice(_) | ValueKind::Theme | ValueKind::Language => format!("\"{v}\""),
         // 字号写 `18.0` 而不是 `18`：读的人一眼知道它是小数。
         ValueKind::Number { .. } => format!("{:.1}", v.parse::<f64>().unwrap_or(0.0)),
         ValueKind::Int { .. } | ValueKind::Bool => v.to_string(),
@@ -1351,5 +1363,20 @@ mod tests {
         assert_eq!(s.ui.font_content_family, "Consolas");
         assert_eq!(s.ui.font_ui_size, 16.0);
         assert_eq!(s.ui.font_content_size, 13.0);
+    }
+
+    #[test]
+    fn language_accepts_external_tags_and_writes_quoted_value() {
+        let mut s = Settings::default();
+        apply(&mut s, "ui.language", "fr-FR").expect("外部语言代码是合法值");
+        assert_eq!(s.ui.language, "fr-FR");
+        // 带空格/斜杠的不是合法语言代码：拒绝且不改现值。
+        assert!(apply(&mut s, "ui.language", "bad tag").is_err());
+        assert!(apply(&mut s, "ui.language", "../evil").is_err());
+        assert_eq!(s.ui.language, "fr-FR");
+        // 写回 TOML 用引号字符串，再解析回同值。
+        let text = to_toml(&s, &crate::config::default_template());
+        assert!(text.contains("language = \"fr-FR\""), "{text}");
+        assert_eq!(parse(&text).unwrap().settings.ui.language, "fr-FR");
     }
 }

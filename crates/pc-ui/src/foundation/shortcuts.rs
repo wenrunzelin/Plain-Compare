@@ -8,7 +8,7 @@
 //!   `session/home/shortcuts.rs`。它们实现 [`PageShortcutReceiver<Id, Row>`]，但
 //!   **不预先挂在这里**：哪一页成为活动页，哪一页的代码才把自己的二站句柄交上来
 //!   （`enter_page(page, receiver)`），**同一时刻槽里最多一页**，换页即替换、旧页自动摘掉；
-//!   非页面的界面（地基自检）调 `leave_page()` 摘空；
+//!   没有页级水槽的活动界面临时调 `leave_page()` 摘空；
 //! - 分发**只按活动页身份**：第一站没中 → 交给槽里那一个水槽；**不按快捷键在各页
 //!   之间查表、不广播、也不假设不同页的键位互不相同**。就算主页将来也登记
 //!   `Ctrl+C`，文件夹页也登记 `Ctrl+C`，谁活动谁接管，不会打架；
@@ -91,7 +91,7 @@ impl<Id: Copy + 'static, Page: Copy + Eq + 'static, Row> AppShortcutManager<Id, 
         self.active = Some(ActivePageChannel { page, receiver });
     }
 
-    /// 没有页级水槽的活动界面（如地基自检页）：把当前活动页登记摘掉。
+    /// 没有页级水槽的活动界面：把当前活动页登记摘掉。
     pub(crate) fn leave_page(&mut self) {
         self.active = None;
     }

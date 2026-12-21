@@ -86,7 +86,6 @@ pub(crate) fn activate_session(shell: &mut Shell, id: SessionId, cx: &mut Contex
     }
     // 激活会话 = 离开主页。不清这个标志的话，点标签后还停在主页上。
     shell.session.set_viewing_home(false);
-    shell.page = crate::Page::Home;
     // 后台时被改了规则/路径的会话：切过来才按新规则重算它自己（不碰别的会话）。
     let pending = if let Some(doc) = shell.active_doc_mut() {
         let ctrl_pending = doc.take_pending_rescan();

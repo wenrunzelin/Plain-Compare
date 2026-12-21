@@ -73,6 +73,8 @@ const OFN_PATH_MUST_EXIST: u32 = 0x0000_0800;
 const OFN_FILE_MUST_EXIST: u32 = 0x0000_1000;
 const OFN_NO_CHANGE_DIR: u32 = 0x0000_0008;
 const OFN_EXPLORER: u32 = 0x0008_0000;
+const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
+const OFN_HIDEREADONLY: u32 = 0x0000_0004;
 
 // 路径缓冲给到 1024：MAX_PATH 是 260，但长路径用户确实有，
 // 缓冲小了会被**截断成另一条合法路径**——那种错最难看出来。
@@ -123,6 +125,7 @@ impl Drop for StaGuard {
 #[link(name = "comdlg32")]
 unsafe extern "system" {
     fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
+    fn GetSaveFileNameW(ofn: *mut OpenFileNameW) -> i32;
 }
 
 /// 把一个以 0 结尾的宽字符串读成 `String`。
@@ -198,6 +201,63 @@ pub fn pick_file(owner: isize) -> Option<String> {
     // SAFETY: ofn 的字段布局与 `OPENFILENAMEW` 一致，l_struct_size 由 size_of 给出；
     // lpstr_file 指向本次调用期间一直有效的缓冲，n_max_file 是它的容量。
     let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None; // 取消，或对话框出错（两者对调用方一样：什么都没选）
+    }
+    let path = wide_to_string(&buf);
+    (!path.is_empty()).then_some(path)
+}
+
+/// 选一个保存位置（可以是尚不存在的文件）。取消返回 `None`。
+///
+/// `default_name` 是预填的文件名；没写扩展名时由系统补 `default_ext`。覆盖已有文件前
+/// 系统会自己弹确认框（`OFN_OVERWRITEPROMPT`），这里不再做第二套判断。
+pub fn pick_save_file(owner: isize, default_name: &str, default_ext: &str) -> Option<String> {
+    let _sta = StaGuard::enter();
+    let mut buf = [0u16; PATH_BUF];
+    let name: Vec<u16> = default_name
+        .encode_utf16()
+        .take(PATH_BUF - 1)
+        .collect();
+    buf[..name.len()].copy_from_slice(&name);
+    // `lpstr_def_ext` 在本次调用期间必须有效（系统只读它，不保留指针）。
+    let ext: Vec<u16> = default_ext
+        .trim_start_matches('.')
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: owner,
+        h_instance: 0,
+        lpstr_filter: ptr::null(),
+        lpstr_custom_filter: ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 0,
+        lpstr_file: buf.as_mut_ptr(),
+        n_max_file: buf.len() as u32,
+        lpstr_file_title: ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: ptr::null(),
+        lpstr_title: ptr::null(),
+        flags: OFN_OVERWRITEPROMPT
+            | OFN_PATH_MUST_EXIST
+            | OFN_NO_CHANGE_DIR
+            | OFN_EXPLORER
+            | OFN_HIDEREADONLY,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: ext.as_ptr(),
+        l_cust_data: 0,
+        lpfn_hook: ptr::null(),
+        lp_template_name: ptr::null(),
+        pv_reserved: ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+    // SAFETY: 与 `pick_file` 同一结构布局；lpstr_file 指向本次调用期间有效的可写缓冲，
+    // lpstr_def_ext 指向本次调用期间有效的 NUL 结尾宽字符串。
+    let ok = unsafe { GetSaveFileNameW(&mut ofn) };
     if ok == 0 {
         return None; // 取消，或对话框出错（两者对调用方一样：什么都没选）
     }

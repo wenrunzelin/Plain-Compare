@@ -22,8 +22,8 @@ use crate::*;
 // D. 借住（M1 的空态验证页内容）
 //    **已搬到 `empty_page.rs`**（2026-10-27）：任务演示、提示演示、图标条、
 //    dump 素材、列宽，14 个方法整块移出。本 impl 块里不再有 D。
-//    剩下的三处调用（dispatch → open_prompt_demo、render → task_row /
-//    column_width）就是 M2 全部要改的地方。
+//    剩下的两处调用（dispatch → open_prompt_demo、render → column_width）
+//    就是 M2 全部要改的地方。
 //
 // 判据：新东西属于 A/B/C 之外的，先问"它是不是某个页面的内容"——
 // 是的话就别加在这里，加进去以后只能靠时候到才搬得动。
@@ -124,10 +124,6 @@ use crate::*;
 ///
 /// 只报**能验证的事实**（版本号来自 Cargo，阶段来自这一档做到哪），
 /// 不写"功能强大"这类话——那种句子对用户没有任何用。
-/// 切到地基自检页。
-///
-/// 只改 `page`，不动会话栈：自检页不是会话，它没有"关闭"这件事，
-/// 也就没有进出栈的语义（会话才有）。
 /// 回主界面。
 ///
 /// **不清会话栈**：主页是基座，会话还在栈里（旧栈也是这样——主页与标签并存，
@@ -160,7 +156,6 @@ impl Shell {
         config: ConfigService,
         lang: LangPack,
         commands: CommandTable,
-        page: Page,
         fs: Arc<dyn FileSystem>,
     ) -> Self {
         // 种一条默认列宽：让 `state.json` 从第一次运行就**自己说明自己**——
@@ -250,7 +245,6 @@ impl Shell {
             window_title: String::new(),
             edit_window: None,
             edit_kind: None,
-            page,
             task: TaskStatus::Idle,
             task_token: None,
             state,

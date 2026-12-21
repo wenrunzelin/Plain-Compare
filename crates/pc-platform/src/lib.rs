@@ -18,10 +18,12 @@ pub mod session;
 mod text;
 
 // 旧根路径重导出（保持 `pc_platform::模块` 公开路径不变；`foundation` 为基座域）。
+pub use app::lang_files;
 pub use app::shell_menu;
 pub use foundation::{
     clipboard, clock, config_io, console, crash, diag, disk, dpi, explorer, fs_write, log,
-    log_sink, mem, modal, monitors, op_fs, picker, recycle, repaint, spawn, std_fs, window_rect,
+    log_sink, mem, modal, monitors, open, op_fs, picker, recycle, repaint, spawn, std_fs,
+    window_rect,
 };
 /// 路径模块（通用原语 + 本产品目录策略合并导出，保持 `pc_platform::paths::*` 路径不变）。
 pub mod paths {

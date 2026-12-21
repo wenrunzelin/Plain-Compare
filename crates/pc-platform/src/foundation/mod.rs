@@ -17,6 +17,7 @@ pub mod log_sink;
 pub mod mem;
 pub mod modal;
 pub mod monitors;
+pub mod open;
 pub mod op_fs;
 pub mod paths;
 pub mod picker;

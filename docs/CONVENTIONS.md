@@ -808,12 +808,53 @@ visited；深色主题保留亮语义色、行内底取该主题 h1-tint 并按�
 | 层 | 入口 | 范围 | core 接口 |
 |---|---|---|---|
 | 页 | 每页标题右边「恢复本页默认值」 | 这一页的键（快捷键页 = 清键位覆盖） | `reset_keys` / `reset_keymap` |
-| 全部 | 底栏「恢复所有选项默认值」（在「撤销改动」左边） | 所有值**连键位一起** | `reset_all_options` |
+| 全部 | 底栏「恢复所有选项默认值」、配置管理页「恢复全部默认」 | 所有值**连键位、主题表一起** | `reset_all_options` |
 
 三条口径：① 走 `set` 而不是直接改结构体——一页里也有跨字段规则；
 ② 恢复完要把草稿、多行框缓存一起清掉，否则界面只变一半；
 ③ 落盘仍要按「应用」——恢复默认也是"改配置"，不该点一下就悄悄写盘。
 `reset_to_defaults`（保留键位）是历史接口，别拿它当"全部恢复"。
+
+### 配置管理页（导入 / 导出 / 恢复全部默认）
+
+- 选项窗「配置管理」整页自绘（`options_window/manage_page.rs`）：三行动作不是配置项，不挂 `VIEWS`；结果走底栏
+  `notice`（存语言键）+ `notice_args`（`{0}` 参数，`i18n.f` 渲染）。
+- 导入/导出都弹系统文件对话框（`pc_platform::picker::pick_file` / `pick_save_file`，后台线程弹，`picker_busy` 防连点）；
+  只改**当前工作副本**，点「应用」才生效写盘。
+- 导出 JSON = `flatten()` 全部单值键 + `keymap`（键位覆盖）+ `themes`（名称→`{base, colors}`）两张表；
+  导入**严进**：主题名/基底/角色键/色值、命令名/键位任一不合法整份失败、一项不改；JSON 里没出现的表保留原值。
+  跨语言导入后 `canonicalize_theme_names` 把内置主题名统一到当前语言。
+
+### 语言包（常用页 · 跟界面语言下拉同组）
+
+- `ui.language` 是动态值 `ValueKind::Language`：合法值 = 内置 `zh-CN`/`en-US` + 程序目录 `lang/*.lang` 的外部语言
+  （纯校验只认 `lang::valid_tag`；没有对应文件时加载阶段回退默认并记日志）。
+- 外部 `.lang` 文件头两个字段：`# language-tag: fr-FR`（缺省用文件名）与 `# language-name: Français`（下拉显示名）；
+  内置语言同名文件是**覆盖词句**，非内置 tag 是**新增语言**（缺键借内置中文兜底，`LoadReport.fell_back=false`）。
+  外部新语言下内置主题名不随语言包翻译——**主题名归「颜色主题」页管理，不属语言包职责**，其余文案照常翻译。
+- 选项窗「常用」的 `ui.language` 行下方紧跟「语言包」块（`options_window/lang_pack.rs`）：**导出语言模板**
+  （当前生效文案 + 文件头，另存为默认 `<tag>.lang`）与**导入语言文件**（校验后写 `exe_dir/lang/<tag>.lang`、
+  刷新下拉并选中；点「应用」切换；覆盖当前正在用的语言则提示重启生效）。
+- 加载外部覆盖/外部语言统一走 `pc_platform::lang_files::load_pack`（外壳切语言、选项窗文案自愈、启动加载同源）；
+  文件枚举/安装在 `pc_platform::lang_files`（`exe_dir/lang/` 是唯一外部语言目录）。
+
+### 关于页（名称/版本/构建日期、帮助/技术手册/许可/第三方 PDF、项目主页/下载地址、支持项目、QQ 群）
+
+- 选项窗「关于」整页自绘（`options_window/about_page.rs`）：只读、无配置键、无「恢复本页默认值」；
+  第一版**去掉「官方网站」**（暂无官网），下载地址指向 GitHub Releases；作者邮箱不公开（在群里找）。
+- 随包材料固定放 **exe 同级的 `resources/about/`**（安装后 `{app}\resources\about\`）：
+  `PlainCompare-Help-0.1.0-zh-CN.pdf`、`PlainCompare-TechManual-0.1.0-zh-CN.pdf`、
+  `PlainCompare-License-0.1.0.pdf`、
+  `PlainCompare-ThirdPartyLicenses-0.1.0.pdf`、`donate-wechat.png`、`donate-alipay.png`（600×600 白底）。
+  按钮顺序固定一排：帮助文档、技术手册、许可文件、第三方组件许可、项目主页、下载地址。
+  路径统一走 `pc_platform::paths::about_dir()`；缺文件时底栏报 `about.file_missing`（不崩溃），二维码缺图画占位块。
+- 打开外链/本地文件统一走 `pc_platform::open`：`open_path`（先查 `is_file` 再 `ShellExecuteW`）、
+  `open_url`（只接受 `http://`/`https://`）；程序不联网、不内置下载、不做版本比较。复制群号用 `pc_platform::clipboard::write_text`。
+- 版本/构建日期/短 commit 由 **`crates/pc-ui/build.rs` 编译期注入** 为
+  `PLAINCOMPARE_BUILD_DATE`（编译时 UTC+8 日历日）与 `PLAINCOMPARE_COMMIT`（`git rev-parse --short HEAD`，取不到回退 `unknown`）；
+  关于页用 `env!` 读取，拼成一行 `版本 {0} · 构建日期 {1} · commit {2}`（`about.meta`）。
+- 安装器 `[Files]` 增 `resources\about\*` → `{app}\resources\about`；`[UninstallDelete]` 删 `resources\about` 与空的 `resources`。
+  开发运行（`target/debug|release`）要把 `resources/about` 复制到 exe 旁才命中。
 
 ### 快捷键可改，冲突要当场看得见
 
@@ -1268,19 +1309,19 @@ cannot update pc_ui::Shell while it is already being updated
 - 判据会随实现演进失效：界面改了，"点某处"的脚本就点错地方，失效时往往看起来像功能坏了。
   一次性的界面回归脚本归档在仓库外，但每轮收口都要重跑一遍。
 - **判据需要的入口，界面改版时不能悄悄拆掉。** M1 的验证页（图标条、任务条、提示、命令列表）
-  是 S9 与 S11 的验收现场，M2 把它从启动页降级成「工具 → 地基自检」页——
-  **降低可见性可以，拆控件不行**。要拆必须同轮改脚本并重跑，否则下次收口会撞"判据失效"。
-- **验收脚本要用参数进门，不要点坐标。** 自检页留了 `--page selftest`，
-  就是给脚本一条不受布局变化影响的路。
+  曾是 S9 与 S11 的验收现场；M2 降级成「工具 → 地基自检」页，**2026-12-20 已整体移除**
+  （S9/S11 属仓库外的一次性旧脚本，现行 `tools/criteria/` 无一引用它）。将来若要拆判据用到的界面，
+  必须同轮改脚本并重跑，否则下次收口会撞"判据失效"。
+- **验收脚本要用参数进门，不要点坐标。** 早期靠 `--page selftest` 进自检页，现在该页连同
+  `--page` 参数一起删了；进门一律走参数门（`--diag-open-pair` 等），不依赖界面布局。
 - **能力也要留参数门。** 拖放在自动化里合成不出来（`WM_DROPFILES` 要跨进程写内存），
   于是比较页留了 `--diag-open-pair <左> <右>`：等价于"拖进来两个路径"，
   能在 dump 里断言 `compare.loaded` 与三条校验。
   ⚠ 这类诊断入口必须在**视图构造期**就起作用，不能丢进 `cx.defer`——
   dump 在一次事件循环之后才快照。
 - **`--diag-dispatch` 只在 GUI 模式生效**，dump 模式下 `dispatch_action` 不落地
-  （实测：GUI 里 `--diag-dispatch open_self_test` 与 `--page selftest` 画面逐像素一致，
-  dump 模式里 `page` 仍是 `home`）。所以"命令有没有跑通"这类判据要么用 GUI 截图等价，
-  要么只断言参数路径。
+  （dump 模式里 `page` 恒为 `home`，命令走的是 `dispatch` 同步径）。所以"命令有没有跑通"
+  这类判据要么用 GUI 截图等价，要么只断言参数路径。
 
 - **当前仓库自带的可执行验收**：`cargo test --workspace` 全量单测；
   `tools/criteria/` 下是当前有效的黑盒门禁脚本（G1 文件夹页 / G2 共用件 / J08 三操作框互斥 /
@@ -1291,27 +1332,79 @@ cannot update pc_ui::Shell while it is already being updated
   按仓库相对路径找 `target/debug/plaincompare.exe`（J12 用 release 版），用法见
   `tools/criteria/README.md`。开发期的历史试验脚本不随公开仓分发。
 
-## 系统右键菜单
+## 系统右键菜单（2026-12-21，按系统分策略）
 
-四条口径，改这块之前先看：
+改这块之前先看：
 
-1. **文案归语言包，平台层不拼句子。** `pc-platform` 只认一个 `ShellMenuText`
-   （左项文案 + 前缀 + 文件后缀 + 文件夹后缀）；菜单文字由界面按当前语言取好传进来
-   （G-6：平台层不许出现中文）。
-2. **注册表里存的是"那一刻算好的字符串"，不是活模板。** 「与 X 精确比较」的标题带左侧名字，
-   所以每次改左侧都要重写这一项（`shell_menu::set_left` 里做）；换语言后也要重新点一次「注册」。
-   不在这个时机重写，标题就会一直停在上一个名字上。
-3. **状态记在 `HKCU\Software\PlainCompare`（`ExePath` / `LeftPath`），不是菜单项里。**
-   查"注册了没有"要按"指向的是不是这个 exe"判——程序挪了位置，键还在但已失效。
-   注销要把状态那棵也删掉，否则重装后会冒出一个指着旧路径的第二项。
+1. **菜单本体是独立 crate `shell-ext/`**（不并入主 workspace，release 必须 `panic = "unwind"`），
+   产出 `plaincompare_shellext.dll`。一个 DLL 装两套 COM 实现，由 `DllGetClassObject` 按
+   CLSID 分派（`shell-ext/src/dll.rs`）；注册层按当前系统只挂其中一套，菜单不会重复。
+   CLSID 在 `pc-platform/src/app/shell_menu.rs` 与 `shell-ext/src/common.rs` 两处必须一致。
+   - **Windows 10（build < 22000）**：`IShellExtInit` + `IContextMenu`，一个 CLSID
+     （`CLSID_CONTEXT_MENU`）挂在 `*`、`Directory` 与 `lnkfile` 的
+     `shellex\ContextMenuHandlers\PlainCompare`。经典菜单只加载静态 verb 与
+     `ContextMenuHandlers`；`ExplorerCommandHandler` 在 Win10 上不会被激活，所以 Win10
+     必须走这一套。`lnkfile` 挂点用于多选快捷方式：右键点在 `.lnk` 上时 Shell 只把
+     「点中的那个快捷方式的目标」交给 `*` 挂点并带 `CMF_VERBSONLY`(0x2)，
+     `QueryContextMenu` 见该标志返回 0；真实选中项由 `lnkfile` 挂点那次给出，
+     每个 `.lnk` 经 `IShellLinkW` 解析成目标（目标存在时按目标路径与 `is_dir` 作为条目）。
+   - **Windows 11（build >= 22000）**：`IExplorerCommand` ×3，三个动词各自一个 CLSID，
+     挂在 `*` 与 `Directory` 的 `shell\PlainCompare.*` 下的 `ExplorerCommandHandler`
+     （配 `MultiSelectModel=Player` 与 `Icon`），在「显示更多选项」/`Shift+F10` 的经典菜单里可见。
+   两个挂点都按每用户写在 `HKCU\Software\Classes`；**不挂** `Directory\Background`，
+   **不写**静态 `command` 项。Win11 一级菜单属范围之外（需要包身份与签名证书，本版不做）。
+   安装器调 `plaincompare.exe --register-shell --shell-strategy <win10|win11>` 写入，
+   卸载器调 `--unregister-shell` 清理；**选项窗没有右键菜单页**（便携版不提供界面注册入口）。
 
-4. **第二项挂在哪儿由左侧的类型决定**：文件只挂 `*`，文件夹只挂 `Directory` 与文件夹空白处；
-   文案也跟着分（文件「精确比较」、文件夹「比较」）。这是"类型对不上就不该出现"的唯一实现方式——
-   静态菜单项判不了类型，但**挂点本身是按类型分的**，只挂该挂的那几处就等价于按类型过滤。
-   每次改左侧都要**先删三处再按新类型重写**，否则"文件换成文件夹"会留一项挂在文件上。
+2. **怎么识别系统、怎么选策略**：`shell_menu.rs` 用 `RtlGetVersion` 读真实 build
+   （`GetVersionExW` 受 manifest 影响会说谎），纯函数 `strategy_for_build` 以 22000 为界；
+   `GetNativeSystemInfo` 报原生架构（x64 程序跑在 ARM64 上会得到 `arm64`）。安装器 `[Code]`
+   用 `GetWindowsVersionEx` 判定并显式传 `--shell-strategy`，程序不带该参数时按当前系统自动识别。
+   `--shell-status` 输出 `registered` / `strategy` / `build` / `arch` 便于验收。
+   按架构各出一个安装包：`ISCC.exe /DArch=x64 plaincompare.iss` 产出
+   `dist/PlainCompare-Setup-<版本>-Windows-x64.exe`（只含 `shell-ext/target/release/` 的 DLL），
+   `/DArch=arm64` 产出 `...-Windows-arm64.exe`（只含 `shell-ext/target/aarch64-pc-windows-gnullvm/release/`
+   的原生 ARM64 DLL；Explorer 是原生进程，不能加载异架构的 shell 扩展 DLL）。Win10/Win11
+   共用同一架构包，安装器内部按系统版本选菜单策略。两种产物由 `tools/build_shell_ext.py` 生成；
+   ARM64 目标走 LLVM-MinGW 的 `aarch64-w64-mingw32-clang`（本机 VS BuildTools 没有 ARM64 的 VC 库）。
 
-两段式（设为左侧 → 与左侧比较）是**定稿**：静态注册表项做不到"按选中个数显隐"
-（`MultiSelectModel` 只影响多选时怎么调用），要做到得用 shell 扩展 DLL，旧栈实测会崩资源管理器。
+3. **显隐与标题由 DLL 看选中项现算**，三条命令的判定口径两套实现共用 `model.rs`：
+   - Compare：恰好两个同类型（两文件 / 两文件夹）；两文件都在配置的文本扩展名表内 → 「比较选中的两个文本文件」，
+     否则「精确比较选中的两个文件」；两文件夹 → 「比较选中的两个文件夹」；
+   - SetLeft：恰好一个（文件或文件夹）→ 「设为 Plain Compare 比较左侧」；
+   - WithLeft：恰好一个、与记住的左侧同类型、非同一路径 → 「与"左侧名"比较/精确比较」。
+   超过 2 个或类型混选 → 该项不插入菜单（Win10）/ `ECS_HIDDEN`（Win11）。
+   Win10 侧 `Initialize` 从 `IDataObject` 的 `CF_HDROP` 一次读整份选择，`QueryContextMenu`
+   平铺可见命令并带 `hbmpItem` 前导图标（`IconPath` 的 16×16 位图，DLL 生命周期只加载一次），
+   `InvokeCommand` 按菜单项 ID 偏移（`idcmdfirst` 起）分派；Win11 侧三个动词分别被问
+   `GetState` / `GetTitle` / `Invoke`，从 `IShellItemArray` 读选择。DLL 只读
+   `HKCU\Software\PlainCompare\Shell`（`ExePath/IconPath/TextExts/LeftPath/LeftKind`
+   与 `Labels\*`），不读磁盘、不扫目录；注册表读不到文案时用内置英文兜底。
+   所有 COM 入口都过 `catch_unwind`，panic 不进 Explorer。
+
+4. **菜单文案与左侧状态都是活数据**：应用在启动、配置落盘（换语言/改 `text.exts`）时写 `Shell\Labels` 与
+   `TextExts`；`--pair-left` 只写 `LeftPath` + `LeftKind`（按磁盘现状判 dir/file），不重写菜单标题。
+   左侧路径失效由 `--pair-with` 启动时清理并提示。`--shell-status` 也输出 `left` / `left_kind`。
+   这些全部按每用户写，免管理员。UAC 关闭（或 Explorer 以管理员启动）时，提权进程忽略
+   HKCU 注册的 COM 类，菜单一项也不出：这是 Windows 对所有每用户 shell 扩展的规则。
+   注册流程在进程已有 HKLM 写权限时补一份机器级 CLSID（当前策略的那几个，指向同一个 DLL，
+   挂点仍在 HKCU），权限不足就静默跳过，绝不请求提权、不弹 UAC；注销时一并清理。
+
+5. **注册先删净再写**：注册/注销都会清掉四处 `shell` 下的 `PlainCompare.*` 动词键（含
+   `Directory\Background`、`lnkfile`）、三个 ContextMenuHandlers 挂点（`*`、`Directory`、
+   `lnkfile`）、`ALL_CLSIDS` 全集（当前两套 + E02/E03）及其机器级副本，并清掉旧
+   `Software\PlainCompare\ExePath/LeftPath`；升级或策略切换不留两份菜单。两段式
+   “设为左侧 → 与 X 比较”保留（兼容旧习惯），选两个直接比较是同一 DLL 里的第三条命令。
+
+6. **安装器（Inno Setup）**：`installer/plaincompare.iss`，按架构出两个包（`ISCC.exe /DArch=x64|arm64`，
+   文件名 `PlainCompare-Setup-<版本>-Windows-x64.exe` / `-Windows-arm64.exe`；x64 包 `ArchitecturesAllowed=x64compatible`，
+   arm64 包 `ArchitecturesAllowed=arm64`，各只含本架构的右键菜单 DLL）。默认按用户装到
+   `%LOCALAPPDATA%\Programs\PlainCompare`（`PrivilegesRequired=lowest`，不弹 UAC）；
+   任务「加入资源管理器右键菜单」与「创建桌面快捷方式」都默认勾选；结束时按系统版本跑 `--register-shell --shell-strategy`；
+   升级直接覆盖安装、不用先卸载，`PrepareToInstall` 把旧 DLL 改名 `.old` 让位、装完再删
+   （改名失败弹中文提示，让用户关资源管理器窗口或重启资源管理器）；卸载走 `--unregister-shell`
+   + 清理注册表/DLL/快捷方式，不删用户配置与会话数据。发布包在 `dist/`（不入库）。
+   **不加代码签名证书/发布者身份**。
 
 ## 请系统画菜单（`pc_platform::explorer`，2026-11-09）
 
@@ -1591,7 +1684,7 @@ cannot update pc_ui::Shell while it is already being updated
 1. **`diff.auto_refresh_sec` 五档：关闭 / 600 / 300 / 120 / 60，倒序排列。**
    `0` = 关闭 —— 关闭不是"每 0 秒刷一次"，是**不装定时器**（`arm_auto_refresh` 直接返回）。
    选项下拉的顺序由 `AUTO_REFRESH_DISPLAY` 一处决定，别在界面里另排一份。
-2. **只有当前激活的比较页在跑。** 主页 / 自检页没有可刷的东西；一次只有一个定时器
+2. **只有当前激活的比较页在跑。** 主页没有可刷的东西；一次只有一个定时器
    （不像旧栈每个页面各挂一个 `TAutoRefreshTimer`）。
 3. **到点走 `refresh_now`** —— 与 F5、工具栏「刷新」**同一个入口**：
    重扫、现场贴回（展开 / 选中 / 光标 / 滚动）、回执日志、档位，全都一样。

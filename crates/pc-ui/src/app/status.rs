@@ -32,9 +32,8 @@ impl Shell {
         // 原来左格写的是"未选择"，而主页根本没有"选择"这回事——那句话是从文件列表
         // 那一档提前搬过来的，放在主页上等于没回答"我在哪"。
         let active = self.active_doc();
-        // **看的是"现在画的是哪一页"，不是 `page`**：`page` 只有 Home / SelfTest，
-        // 比较页的 `page` 也是 Home（主页与会话页靠 `showing_compare()` 分家）。
-        // 写成 `page == Home` 会让会话页也显示"程序名 + 版本 + 主页就绪"。
+        // **看的是"现在画的是哪一页"（`showing_compare()`），不靠一个页面枚举**：
+        // 主页与会话页靠 `showing_compare()` 分家。
         let on_home = !self.showing_compare();
         // 右格（只有比较页有）：`左侧磁盘可用空间 D: 399 GB`。
         //

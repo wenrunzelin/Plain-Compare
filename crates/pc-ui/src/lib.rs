@@ -26,7 +26,7 @@ use std::sync::Arc;
 // ---- 四域目录（2026-12-16 迁移；旧根路径先经下方重导出保留，调用点分批改）----
 /// 基座域：任何软件都可能需要的通用能力（主题/语言/通用控件/提示基座/快捷键第一站机制）。
 mod foundation;
-/// 应用域：本比较软件的产品规格与主壳装配（命令表/配置/选项窗/菜单/外壳流程/自检/快照）。
+/// 应用域：本比较软件的产品规格与主壳装配（命令表/配置/选项窗/菜单/外壳流程/快照）。
 mod app;
 /// 会话管理：主页/标签栏/会话树/会话编辑窗/会话打开与保存收尾。
 mod session;
@@ -39,8 +39,8 @@ mod text;
 pub use app::option_view;
 #[allow(unused_imports)]
 pub(crate) use app::{
-    address, async_dump, commands, config_host, empty_page, heartbeat, menu_bar, options_window, page,
-    page_view, paint, progress, self_test, shell_boot, shell_cmd, shell_dump, shell_glue, shell_ops,
+    address, async_dump, commands, config_host, empty_page, heartbeat, menu_bar, options_window,
+    page_view, paint, progress, shell_boot, shell_cmd, shell_dump, shell_glue, shell_ops,
     shell_prompt, shell_render, status,
 };
 #[allow(unused_imports)]
@@ -94,7 +94,7 @@ const SRC_MOUSE: LogSource = LogSource::new("shell", "mouse");
 
 use commands::{
     About, BackHome, CloseAllSessions, CloseSession, EditSession, FilterAll, FilterDifferences,
-    FilterSame, NewFolderCompare, NewTextCompare, OpenOptions, OpenSelfTest, QuitApp,
+    FilterSame, NewFolderCompare, NewTextCompare, OpenOptions, QuitApp,
     SaveAsSession, SaveSession, ScopeRegistry, ShowPrompt, SwapSides, ToggleLanguage,
     ToggleLogPanel, ToggleSessionTree, ToggleTheme, ToggleToolbar,
 };
@@ -104,8 +104,6 @@ pub use option_view::Widget;
 pub use options_window::{edit_key, number_key, EditAction};
 pub use i18n::I18n;
 pub use input::{text_field, TextField};
-// 页面枚举要能被装配层用到（`--page` 参数解析在 pc-app）。
-pub use page::Page;
 pub use metrics::{Density, Metrics};
 pub use theme::Theme;
 pub(crate) use theme::ViewStyle;
@@ -279,12 +277,6 @@ pub struct Shell {
     ///
     /// 0 = 还没拿到（`attach_window` 之前）。调用方按"拿不到就不做模态"处理。
     main_hwnd: isize,
-    /// 非会话页：主界面 / 自检页。
-    ///
-    /// 会话页（文件夹比较、文本比较）**不在这里**——它们跟随会话栈存在，
-    /// 由 `ModuleKind` 决定。两套"当前是哪个页面"会打架，所以只留一套：
-    /// 会话在栈里时看栈顶，栈空时看这里。
-    page: Page,
     /// 会话控制器（SM-06）：唯一协调者，内持会话库/会话宿主/主页视图/主页快捷键第二站。
     session: crate::session::controller::SessionController,
     /// 上次设过的窗口标题。**只在真的变了才去动系统窗口**——

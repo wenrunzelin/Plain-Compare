@@ -101,7 +101,7 @@ for crate in ("pc-core", "pc-platform", "pc-ui"):
         s = open(os.path.join(ROOT, rel), encoding="utf-8", errors="replace").read()
         for i, raw in enumerate(s.split("\n"), 1):
             code = raw.split("//")[0]
-            if re.search(r"crate::app\b|\bapp::(?:command|config|option_spec|state|paths|shell_menu|progress|commands|shell_|option_view|menu_bar|page|address|page_view|status|heartbeat|config_host|empty_page|self_test|async_dump|paint|run)\b", code):
+            if re.search(r"crate::app\b|\bapp::(?:command|config|option_spec|state|paths|shell_menu|progress|commands|shell_|option_view|menu_bar|page|address|page_view|status|heartbeat|config_host|empty_page|async_dump|paint|run)\b", code):
                 bad.append(f"{rel}:{i}")
             if re.search(r"\b(CommandRow|ShortcutBinding)\b", code) and "Vec<ShortcutBinding" not in code and "ShortcutBinding<" not in code and "ShortcutBinding {" not in code and "pub struct ShortcutBinding" not in code:
                 bad.append(f"{rel}:{i}:product-type")
@@ -128,7 +128,6 @@ need = [
     "crates/pc-ui/src/app/options_window/mod.rs",
     "crates/pc-ui/src/app/options_window/render.rs",
     "crates/pc-ui/src/app/options_window/widgets.rs",
-    "crates/pc-ui/src/app/page.rs",
     "crates/pc-ui/src/app/address.rs",
     "crates/pc-ui/src/app/page_view.rs",
     "crates/pc-ui/src/app/progress.rs",
@@ -136,7 +135,6 @@ need = [
     "crates/pc-ui/src/app/status.rs",
     "crates/pc-ui/src/app/config_host.rs",
     "crates/pc-ui/src/app/empty_page.rs",
-    "crates/pc-ui/src/app/self_test.rs",
     "crates/pc-ui/src/app/async_dump.rs",
     "crates/pc-ui/src/app/paint.rs",
     "crates/pc-ui/src/app/shell_boot.rs",

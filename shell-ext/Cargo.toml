@@ -1,0 +1,42 @@
+[package]
+name = "plaincompare-shellext"
+description = "Windows Explorer context-menu handler for Plain Compare (IExplorerCommand)."
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+name = "plaincompare_shellext"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windows-core = "0.61"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+# 绝不能改成 abort：Explorer 进程内异常必须被 catch_unwind 拦住。
+panic = "unwind"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.dev]
+panic = "unwind"

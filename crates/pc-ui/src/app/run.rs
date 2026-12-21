@@ -33,11 +33,6 @@ pub struct StartupOptions {
     /// 「keymap -> action -> 命令执行」这一段通路（跳过键盘输入层）。
     /// 可重复：按给定的顺序逐条跑（判据常要先造现场再触发命令）。
     pub diag_dispatch: Vec<CommandId>,
-    /// 启动落在哪一页。`None` = 主页。
-    ///
-    /// 存在的理由不是"好玩"：自检页默认隐藏后，**验收脚本得有一条不靠点坐标的路**
-    /// 进去（`--page selftest`）。坐标会随界面改动失效，参数不会。
-    pub start_page: Option<Page>,
     /// 诊断：启动后自动跑一次压力任务（次数）。验证"能报进度、能取消、界面不卡"。
     pub diag_task: Option<u64>,
     /// 诊断：跑任务后多少毫秒自动取消。验证取消时延。
@@ -175,6 +170,8 @@ pub struct StartupOptions {
     /// （目录对 = 文件夹比较，两个可当文本的文件 = 文本比较），
     /// 判断不了就压根不进来 → 落在主页。判类型要读文件内容，那是装配层的事。
     pub start_compare: Option<(ModuleKind, String, String)>,
+    /// 两个非文本文件：先按文件夹会话开合成行，再自动打开精确比较窗（`(左, 右)`）。
+    pub start_exact_pair: Option<(String, String)>,
     /// 诊断：直接把第 n 个标签分离出去（等价于"把它拖到标签栏外松手"）。
     ///
     /// 为什么要这条参数：拖拽手势在自动化里不稳（一次成一次不成），
@@ -274,7 +271,6 @@ pub fn run(opts: StartupOptions) -> RunOutcome {
         lang,
         dump_state_to,
         diag_dispatch,
-        start_page,
         diag_task,
         diag_cancel_after_ms,
         diag_log_flood,
@@ -315,6 +311,7 @@ pub fn run(opts: StartupOptions) -> RunOutcome {
         diag_log_lines,
         diag_big_rows,
         start_compare,
+        start_exact_pair,
         diag_detach,
         diag_tab_menu,
         diag_filter_flyout,
@@ -417,7 +414,6 @@ pub fn run(opts: StartupOptions) -> RunOutcome {
                 config.clone(),
                 lang,
                 table,
-                start_page.unwrap_or(Page::DEFAULT),
                 fs.clone(),
             );
             // 页面数据按会话号对齐：栈已经在上面的循环里建好，这里只是挂上内容。
@@ -448,7 +444,13 @@ pub fn run(opts: StartupOptions) -> RunOutcome {
             // （`--diag-dispatch` 在 dump 模式下失效就是这个原因）。
             // 命令行/右键菜单进来的比较优先：它带着明确的两侧，不该再问一遍。
             match start_compare.clone() {
-                Some((kind, left, right)) => shell.open_or_activate(kind, left, right, cx),
+                Some((kind, left, right)) => {
+                    shell.open_or_activate(kind, left, right, cx);
+                    // 两个非文本文件：文件夹页开好（合成行）后直接摆出精确比较窗。
+                    if let Some((a, b)) = start_exact_pair.clone() {
+                        shell.open_exact_window_diag(a, b, None, None, cx);
+                    }
+                }
                 None => {
                     // 文本空壳优先：它自带两条路径，与"文件夹会话"是两条不同的渲染分支。
                     // 文本诊断要在**开会话之前**知道编辑落在哪一栏：`sel.target_side`
@@ -724,7 +726,6 @@ pub fn run(opts: StartupOptions) -> RunOutcome {
         bind_command!(CommandId::ToggleTheme, ToggleTheme);
         bind_command!(CommandId::ToggleLanguage, ToggleLanguage);
         bind_command!(CommandId::ShowPrompt, ShowPrompt);
-        bind_command!(CommandId::OpenSelfTest, OpenSelfTest);
         bind_command!(CommandId::BackHome, BackHome);
         bind_command!(CommandId::OpenOptions, OpenOptions);
         bind_command!(CommandId::QuitApp, QuitApp);

@@ -26,6 +26,9 @@ use crate::i18n::I18n;
 use crate::option_view::{self, ChoiceLabel, Widget, PAGES};
 use crate::{Metrics, Shell, TextField, Theme};
 
+mod about_page;
+mod lang_pack;
+mod manage_page;
 mod render;
 mod theme_page;
 mod widgets;
@@ -185,6 +188,9 @@ pub struct OptionsWindow {
     page: usize,
     /// 底部一行结果（语言键）。
     notice: Option<&'static str>,
+    /// `notice` 的语气参数（`{0}` `{1}`）：只有带数字/路径的提示会用到；
+    /// 普通提示留空即可，`i18n.f` 对没有占位符的模板原样返回。
+    notice_args: Vec<String>,
     /// 哪个下拉展开着。
     open_select: Option<&'static str>,
     /// 正在编辑哪个文本项（`None` = 没在编辑）。
@@ -206,7 +212,13 @@ pub struct OptionsWindow {
     /// 手打拼错一个字，系统会静默回退到默认字体——界面上"看起来没变"，
     /// 他会以为是程序的问题。
     font_list: Option<Vec<String>>,
+    /// 外部语言（程序目录 `lang/*.lang`）：语言下拉的可选项与显示名。
+    /// 打开选项窗与导入语言文件后各扫一次（目录 IO，不每帧扫）。
+    external_langs: Vec<pc_platform::lang_files::ExternalLang>,
     i18n: I18n,
+    /// 上次按哪个语言代码重载过文案包：外部语言文件缺失时加载会回退默认 tag，
+    /// 只比 `tag()` 会每帧重载；记住"请求过谁"就不会循环。
+    i18n_want: String,
     /// 主窗口：点「应用」把新配置交回去。
     ///
     /// 用 weak：主窗口先关掉时这里不该把它撑住。
@@ -219,10 +231,6 @@ pub struct OptionsWindow {
     ext_field: Entity<TextField>,
     /// 上一次灌进 `ext_field` 的内容（避免每帧覆盖用户正在打的字）。
     ext_synced: String,
-    /// 右键菜单注册状态。`None` = 还没查过（第一次进那一页时查一次，注册/注销后置空重查）。
-    ///
-    /// 不每帧查注册表：那是 IO，而这一页大部分时间没人看。
-    shell_registered: std::cell::Cell<Option<bool>>,
     /// 快捷键页正在"等用户按新键"的那条命令（`None` = 没在抓）。
     ///
     /// 抓键期间**所有按键都归它**：别让 Ctrl+W 之类一边抓键一边把会话关了。
@@ -336,6 +344,7 @@ impl OptionsWindow {
         // 4 行：够看清"一行一个"的形态，又不会把下面的行挤出窗口
         // （6 行时底部按钮被顶出可视区，实测）。内容本身可滚动。
         ext_field.update(cx, |f, _| f.multiline_flag(4));
+        let i18n_want = lang.tag().to_string();
         Self {
             config,
             live,
@@ -343,17 +352,19 @@ impl OptionsWindow {
             baseline,
             page: 0,
             notice: None,
+            notice_args: Vec::new(),
             open_select: None,
             editing: None,
             edit_buf: String::new(),
             font_list: None,
+            external_langs: pc_platform::lang_files::list_external(),
             font_state: std::collections::HashMap::new(),
             i18n: I18n::new(lang),
+            i18n_want,
             shell,
             ext_field,
             ext_synced: String::new(),
             key_capture: None,
-            shell_registered: std::cell::Cell::new(None),
             body_scroll: ScrollHandle::new(),
             body_drag: crate::scroll::DragState::shared(),
             // -1 而不是 0：第一帧 `max_offset` 就是 0，用 0 起头会"看起来没变"。
@@ -457,6 +468,12 @@ impl OptionsWindow {
         self.config.get(key).unwrap_or_default()
     }
 
+    /// 带参数的底栏提示（`{0}` 由渲染层用 `i18n.f` 填）。
+    fn set_notice_with(&mut self, key: &'static str, args: Vec<String>) {
+        self.notice = Some(key);
+        self.notice_args = args;
+    }
+
     /// 改一个值：走配置模块的 `set`（它会校验），失败就提示并保持原值。
     fn set_value(&mut self, key: &str, value: &str) {
         match self.config.set(key, value) {
@@ -513,6 +530,19 @@ impl OptionsWindow {
                 format!("{:.1}", nv.clamp(min as f64, max as f64))
             }
             ValueKind::Bool => (cur != "true").to_string(),
+            ValueKind::Language => {
+                // 语言列表是动态的（内置 + 外部），步进只在内置与外部之间循环。
+                let choices = self.language_choices();
+                let n = choices.len() as i32;
+                if n == 0 {
+                    return;
+                }
+                let idx = choices
+                    .iter()
+                    .position(|v| v.eq_ignore_ascii_case(&cur))
+                    .unwrap_or(0) as i32;
+                choices[((idx + delta).rem_euclid(n)) as usize].clone()
+            }
             ValueKind::Text { .. } | ValueKind::Hidden | ValueKind::Theme => return,
         };
         self.set_value(key, &next);

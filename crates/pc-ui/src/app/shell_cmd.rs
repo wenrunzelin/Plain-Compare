@@ -78,7 +78,6 @@ impl Shell {
             CommandId::ToggleLanguage => self.toggle_language(),
             CommandId::ShowPrompt => self.open_prompt_demo(cx),
             CommandId::OpenOptions => self.open_options_window(cx),
-            CommandId::OpenSelfTest => self.open_self_test(),
             CommandId::BackHome => self.back_home(),
             CommandId::QuitApp => cx.quit(),
             // 「关于」直接落到选项窗的「关于」页（搭档 2026-11-05 定）。
@@ -152,12 +151,9 @@ impl Shell {
             CommandId::TextCopyToLeft => {
                 self.copy_line_to(false, cx);
             }
-            // 「注册右键菜单」是一条**导航**：打开选项窗的「右键菜单」页。
-            // 真正的写入在那一页的按钮上——不能让一条菜单项直接改注册表，
-            // 用户还没看见"当前注册没注册"就被改了。
-            CommandId::RegisterShellMenu => {
-                self.open_options_window_at(Some(crate::option_view::PAGE_SHELL), cx)
-            }
+            // 右键菜单只在安装时由安装器注册，便携版不提供界面入口；
+            // 这条命令已不进菜单（保留枚举只为编号稳定）。
+            CommandId::RegisterShellMenu => {}
             // 保存：存**所有脏的侧**（工具栏那颗 / Ctrl+S / 诊断入口都走这里）。
             // 地址栏每侧那颗按钮只存这一侧，见 `save_text_side`。
             //
@@ -274,11 +270,6 @@ impl Shell {
         );
     }
 
-    pub(crate) fn open_self_test(&mut self) {
-        self.page = Page::SelfTest;
-        self.session.set_viewing_home(true);
-    }
-
     pub(crate) fn run_select(&mut self, mode: pc_core::SelectMode, cx: &mut Context<Self>) {
         let (n, _added, left) = {
             let Some(doc) = self.active_doc_mut() else {
@@ -325,7 +316,6 @@ impl Shell {
     }
 
     pub(crate) fn back_home(&mut self) {
-        self.page = Page::Home;
         self.session.set_viewing_home(true);
     }
 
@@ -358,8 +348,8 @@ impl Shell {
 
     /// 切到指定语言。菜单二级项与快捷键都走这里——**只留一条改语言的路**。
     pub(crate) fn set_language(&mut self, tag: &str) {
-        let (pack, _) = pc_core::lang::load(tag, None);
-        self.i18n = I18n::new(pack);
+        // 走平台层同一条加载路径：外部语言包与内置覆盖也生效（与启动/选项窗一致）。
+        self.i18n = I18n::new(pc_platform::lang_files::load_pack(tag));
     }
 
     /// 打开选项窗口。

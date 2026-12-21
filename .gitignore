@@ -1,5 +1,7 @@
 # 构建产物
 /target
+/dist
+shell-ext/target
 
 # 旧栈遗留的构建目录。新栈产物在 target/ 下，这里不再写入。
 /output

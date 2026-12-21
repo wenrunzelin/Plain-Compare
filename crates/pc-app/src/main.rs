@@ -41,7 +41,6 @@ const HELP: &str = "\
                         tools 列表由同一张能力表生成，与 --cli 一一对应
 
 界面模式（默认）:
-  --page <home|selftest> 启动落在哪一页（默认 home；selftest = 地基自检页）
   --dump-state <文件>   异步快照：开真窗口走真实异步路径，等后台静止后把视图状态写成 JSON 退出
   --dump-state-sync <文件>  同步快照（旧口径，dump_mode 同步旁路；对照/排障用）
   --diag-paint <帧数>   配合 --dump-state：写快照前强制画这么多帧
@@ -63,10 +62,12 @@ const HELP: &str = "\
   --diag-task <次数>     启动后自动跑一次压力任务（验证进度、取消、界面不卡）
   --diag-cancel-after <毫秒> 配合 --diag-task，跑这么多毫秒后自动取消
   --diag-panic          故意触发一次 panic，用于验证崩溃记录（仅调试版）
+  --compare-pair <左> <右> 由系统右键菜单调用：直接比较选中的两个文件/文件夹
   --pair-left <路径>     由系统右键菜单调用：把这个路径记为「比较左侧」，不开窗口
   --pair-with <路径>     由系统右键菜单调用：与记住的左侧一起打开比较页
-  --register-shell      注册系统右键菜单（与「系统右键菜单」页那两个按钮同一套）
-  --unregister-shell    注销系统右键菜单
+  --register-shell      注册系统右键菜单（安装器调用；需 exe 同目录有 plaincompare_shellext.dll）
+  --shell-strategy <值> 配合 --register-shell：win10 / win11 / auto（默认按系统自动识别）
+  --unregister-shell    注销系统右键菜单（卸载器调用）
   --version, -V         打印版本
   --help, -h            打印本帮助";
 
@@ -239,7 +240,6 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     let mut diag_task: Option<u64> = None;
     let mut diag_cancel_after_ms: Option<u64> = None;
     let mut diag_log_flood: Option<u64> = None;
-    let mut start_page: Option<pc_ui::Page> = None;
     // 可重复：每给一次开一条会话（多条标签才测得了拖拽）。
     let mut diag_open_pair: Vec<(String, String)> = Vec::new();
     // 文本空壳会话：只把路径挂上去，页面能画、内容没有。
@@ -422,13 +422,14 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     // 右键「设为比较左侧」：只记路径，处理完直接退出（不开窗口）。
     // 解析阶段只收着，因为要用当前语言包里的文案模板重写「与 X 比较」那一项。
     let mut pair_left: Option<String> = None;
-    // 注册 / 注销系统右键菜单：界面里那两个按钮走同一条路。
+    // 注册 / 注销系统右键菜单：安装器/卸载器经命令行调用；便携版没有界面入口。
     // 留命令行入口是为了绿色版批量部署（以及让判据不必点坐标）。
     let mut pair_with_error: Option<String> = None;
     let mut shell_status = false;
     let mut shell_forget = false;
     let mut shell_register = false;
-
+    // 安装器检测系统后显式传 `win10` / `win11`；不带则按当前系统自动识别。
+    let mut shell_strategy: Option<String> = None;
     let mut shell_unregister = false;
 
     let mut it = std::env::args().skip(1);
@@ -464,14 +465,6 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
             // 程序化分发一次命令。用途：验证「keymap 匹配出来的 action 能被执行到」
             // 这一段——键盘输入层在自动化环境里无法合成（见 S8 记录），
             // 但 action 之后的所有环节都能被它覆盖。
-            // 启动落在哪一页。自检页默认隐藏之后，**验收脚本需要一条不靠点坐标的路**
-            // 进去：坐标会随界面改动失效，参数不会。
-            "--page" => {
-                let v = it.next().ok_or("--page 需要一个页面名（home / selftest）")?;
-                start_page = Some(pc_ui::Page::from_key(&v).ok_or_else(|| {
-                    format!("未知页面：{}（可用：home / selftest）", v)
-                })?);
-            }
             "--diag-dispatch" => {
                 let v = it.next().ok_or("--diag-dispatch 需要一个命令名")?;
                 match CommandId::from_key(&v) {
@@ -614,6 +607,14 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
             }
             // 资源管理器右键「与 xxx 精确比较」：右侧是这次右键的对象，
             // 左侧取注册表里记住的那条。展开成两个位置参数，后面的四态判定照旧走。
+            // 资源管理器右键「直接比较选中的两个」：展开成两个位置参数，
+            // 与 `--pair-with` 汇合到同一套启动路由（文本优先，否则精确比较）。
+            "--compare-pair" => {
+                let left = it.next().ok_or("--compare-pair 需要左路径")?;
+                let right = it.next().ok_or("--compare-pair 需要右路径")?;
+                positional.push(left);
+                positional.push(right);
+            }
             "--pair-with" => {
                 let right = it.next().ok_or("--pair-with 需要一个路径")?;
                 match pc_platform::shell_menu::left_path() {
@@ -646,6 +647,10 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
             // 忘掉记住的左侧（与 `--pair-left` 对称，判据用完要能还原现场）。
             "--forget-left" => shell_forget = true,
             "--register-shell" => shell_register = true,
+            "--shell-strategy" => {
+                let v = it.next().ok_or("--shell-strategy 需要 win10|win11|auto")?;
+                shell_strategy = Some(v);
+            }
             "--unregister-shell" => shell_unregister = true,
             // 会话分离：新实例从这里接手一条会话。
             "--open-session" => {
@@ -1719,6 +1724,16 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     }
     let lang = load_lang(&exe_dir, &settings.ui.language, &log);
 
+    // 已装右键菜单的用户：启动时把当前语言文案与可文本比较扩展名表同步给 DLL
+    // （DLL 只读注册表）。便携版未注册，这里什么都不写。
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = pc_platform::shell_menu::sync_metadata(
+            &exe,
+            &shell_texts(&lang),
+            &text_exts_value(&settings),
+        );
+    }
+
     // 会话日志归档：每次启动清一次。
     //
     // 不复刻旧栈的 last-purge.txt 每日标记：读一遍目录 + 删几个文件是毫秒级，
@@ -1758,9 +1773,16 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     if shell_status {
         let exe = std::env::current_exe().map_err(|e| format!("取不到程序路径：{e}"))?;
         println!("registered={}", pc_platform::shell_menu::is_registered(&exe));
+        println!("strategy={}", pc_platform::shell_menu::detect_strategy().name());
+        println!("build={}", pc_platform::shell_menu::windows_build());
+        println!("arch={}", pc_platform::shell_menu::host_arch());
         println!(
             "left={}",
             pc_platform::shell_menu::left_path().unwrap_or_default()
+        );
+        println!(
+            "left_kind={}",
+            pc_platform::shell_menu::left_kind().unwrap_or_default()
         );
         return Ok(());
     }
@@ -1770,11 +1792,17 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
         return Ok(());
     }
 
-    // 注册 / 注销系统右键菜单：界面上的两个按钮走同一套函数，这里只是命令行入口。
+    // 注册 / 注销系统右键菜单：安装器/卸载器调用；便携版没有界面入口。
     if shell_register || shell_unregister {
         let exe = std::env::current_exe().map_err(|e| format!("取不到程序路径：{e}"))?;
         if shell_register {
-            pc_platform::shell_menu::register(&exe, &shell_texts(&lang))
+            let strategy = match shell_strategy.as_deref() {
+                Some(s) => pc_platform::shell_menu::MenuStrategy::parse(s)
+                    .ok_or_else(|| format!("未知右键菜单策略：{s}"))?,
+                None => pc_platform::shell_menu::detect_strategy(),
+            };
+            let exts = text_exts_value(&settings);
+            pc_platform::shell_menu::register(&exe, &shell_texts(&lang), &exts, strategy)
                 .map_err(|e| format!("注册失败：{e}"))?;
         } else {
             pc_platform::shell_menu::unregister().map_err(|e| format!("注销失败：{e}"))?;
@@ -1782,13 +1810,10 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
         return Ok(());
     }
 
-    // 右键「设为比较左侧」到这里才处理：要把「与 X 比较」那一项的标题按当前语言
-    // 重新写进注册表（注册表里存的是那一刻算好的字符串，不是活的模板）。
-    // 处理完**直接退出**：A-14 要求这一步全程无窗口闪烁——选个左侧弹一整个应用出来，
-    // 等于把用户的上下文打断。
+    // 右键「设为比较左侧」到这里才处理：只记路径与类型（菜单标题由 DLL 现读）。
+    // 处理完**直接退出**：这一步全程无窗口闪烁。
     if let Some(path) = pair_left {
-        let exe = std::env::current_exe().map_err(|e| format!("取不到程序路径：{e}"))?;
-        pc_platform::shell_menu::set_left(&exe, &path, &shell_texts(&lang))
+        pc_platform::shell_menu::set_left(&path)
             .map_err(|e| format!("记不了比较左侧：{e}"))?;
         let _ = log.append(&DiagEvent::new(
             Level::Info,
@@ -1862,13 +1887,26 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     // 定稿 §9.6 写得很清楚：两个文件按文件夹比较页开，地址栏是两条完整路径、
     // 表格一行、右键还能直接进精确比较。文本比较以后是**显式入口**（右键「文本比较」），
     // 不在"给了两条路径"时替用户猜。
+    // 两个文件：都在可文本比较范围（扩展名认，或嗅探像文本）→ 文本比较页；
+    // 其余（含二进制/混合）→ 文件夹比较页的合成行 + 自动打开精确比较窗。
+    let mut start_exact_pair: Option<(String, String)> = None;
     let start_compare = match positional.as_slice() {
         [a, b] => {
             let dir_a = std::path::Path::new(a).is_dir();
             let dir_b = std::path::Path::new(b).is_dir();
             match (dir_a, dir_b) {
-                (true, true) | (false, false) => {
-                    Some((ModuleKind::Folder, a.clone(), b.clone()))
+                (true, true) => Some((ModuleKind::Folder, a.clone(), b.clone())),
+                (false, false) => {
+                    let same = a.eq_ignore_ascii_case(b);
+                    let both_text = !same
+                        && text_file_comparable(a, &settings.text.exts)
+                        && text_file_comparable(b, &settings.text.exts);
+                    if both_text {
+                        Some((ModuleKind::Text, a.clone(), b.clone()))
+                    } else {
+                        start_exact_pair = Some((a.clone(), b.clone()));
+                        Some((ModuleKind::Folder, a.clone(), b.clone()))
+                    }
                 }
                 // 一目录一文件：说不清比什么，回主页，不猜。
                 _ => None,
@@ -1906,12 +1944,25 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     // 模板取**当前文件**而不是内置模板：用户手加的注释和自定义项都保住。
     // 文件读不了才退回内置模板——那种情况下能写出一个正确的配置比保注释重要。
     let save_path = config_path.clone();
+    let sync_exe = std::env::current_exe().ok();
+    let sync_dir = exe_dir.clone();
+    let sync_log_dir = log_dir.clone();
     let save_config: std::sync::Arc<dyn Fn(&Settings) -> Result<(), String> + Send + Sync> =
         std::sync::Arc::new(move |s: &Settings| {
             let template = std::fs::read_to_string(&save_path)
                 .unwrap_or_else(|_| pc_core::config::default_template());
             let text = pc_core::option_spec::to_toml(s, &template);
-            pc_platform::atomic_write(&save_path, &text).map_err(|e| e.to_string())
+            pc_platform::atomic_write(&save_path, &text).map_err(|e| e.to_string())?;
+            // 配置落盘后把语言文案与文本类型表同步给右键菜单 DLL（未注册时无操作）。
+            if let Some(exe) = &sync_exe {
+                let l = load_lang(&sync_dir, &s.ui.language, &AppLog::new(sync_log_dir.clone()));
+                let _ = pc_platform::shell_menu::sync_metadata(
+                    exe,
+                    &shell_texts(&l),
+                    &text_exts_value(s),
+                );
+            }
+            Ok(())
         });
 
     // 重载语言包：改语言必须整包换掉，只改 tag 会留一半旧文案。
@@ -1938,7 +1989,6 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
         diag_line_op,
         diag_copy_sel,
         diag_save_confirm,
-        start_page,
         diag_task,
         diag_cancel_after_ms,
         diag_log_flood,
@@ -1986,6 +2036,7 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
         diag_copy_mode,
         diag_edit,
         start_compare,
+        start_exact_pair,
         // **启动不恢复会话栈**（用户明确要求）：
         // - 双击 exe → 进主页，只看会话管理；
         // - 右键菜单/命令行 → 只开指定的那一条；
@@ -2119,17 +2170,36 @@ fn save_state(path: &Path, doc: &StateDoc, log: &AppLog) {
     }
 }
 
-/// 系统右键菜单要用的四条文案（跟着当前语言走）。
+/// 系统右键菜单要用的八条文案（跟着当前语言走）。
 ///
-/// 收成一处：`--register-shell` 与 `--pair-left` 两条路都要它，各写一遍必对不齐。
+/// 收成一处：注册、启动同步、换语言同步都从这里取。
 fn shell_texts(lang: &LangPack) -> pc_platform::shell_menu::ShellMenuText {
     use pc_core::lang::keys;
     pc_platform::shell_menu::ShellMenuText {
-        left: lang.t(keys::OPT_SHELL_LEFT_TEXT).to_string(),
-        with_prefix: lang.t(keys::OPT_SHELL_WITH_PREFIX).to_string(),
-        with_file_suffix: lang.t(keys::OPT_SHELL_WITH_SUFFIX_FILE).to_string(),
-        with_dir_suffix: lang.t(keys::OPT_SHELL_WITH_SUFFIX_DIR).to_string(),
+        set_left: lang.t(keys::SHELL_MENU_SET_LEFT).to_string(),
+        with_prefix: lang.t(keys::SHELL_MENU_WITH_PREFIX).to_string(),
+        with_file_text_suffix: lang.t(keys::SHELL_MENU_WITH_FILE_TEXT).to_string(),
+        with_file_exact_suffix: lang.t(keys::SHELL_MENU_WITH_FILE_EXACT).to_string(),
+        with_dir_suffix: lang.t(keys::SHELL_MENU_WITH_DIR).to_string(),
+        compare_files_text: lang.t(keys::SHELL_MENU_COMPARE_FILES_TEXT).to_string(),
+        compare_files_exact: lang.t(keys::SHELL_MENU_COMPARE_FILES_EXACT).to_string(),
+        compare_folders: lang.t(keys::SHELL_MENU_COMPARE_FOLDERS).to_string(),
     }
+}
+
+/// 文本类型表（规范形、分号分隔）：DLL 用它决定菜单标题写「文本比较」还是「精确比较」。
+fn text_exts_value(s: &Settings) -> String {
+    pc_core::text_rules::parse_exts(&s.text.exts).join(";")
+}
+
+/// 这个路径能不能进文本比较页：只认配置里的可文本比较扩展名（与 DLL 标题同一口径；
+/// 不做内容嗅探，保证“标题说文本比较、点开就是文本比较”）。
+fn text_file_comparable(path: &str, exts: &str) -> bool {
+    let name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    pc_core::text_rules::is_text_ext_allowed(name, exts)
 }
 
 /// 加载语言包：内置打底，exe 旁 `lang/<tag>.lang` 覆盖。

@@ -27,7 +27,6 @@ actions!(
         ToggleTheme,
         ToggleLanguage,
         ShowPrompt,
-        OpenSelfTest,
         BackHome,
         OpenOptions,
         QuitApp,
@@ -470,9 +469,6 @@ impl CommandTable {
                 }
                 CommandId::ShowPrompt => {
                     out.push(KeyBinding::new(&row.binding, ShowPrompt, scope_opt))
-                }
-                CommandId::OpenSelfTest => {
-                    out.push(KeyBinding::new(&row.binding, OpenSelfTest, scope_opt))
                 }
                 CommandId::BackHome => {
                     out.push(KeyBinding::new(&row.binding, BackHome, scope_opt))

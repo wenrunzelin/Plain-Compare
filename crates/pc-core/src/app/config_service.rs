@@ -263,14 +263,42 @@ impl ConfigService {
         option_spec::to_toml(&self.effective, template)
     }
 
-    /// 导出成 JSON：`{ "键": "值", ... }`，与 `flatten()` 的键完全一致。
+    /// 导出成 JSON：顶层单值键与 `flatten()` 完全一致（`{ "键": "值", ... }`），
+    /// 另外带上两张表结构：`keymap`（键位覆盖）与 `themes`（自定义主题/内置覆盖）。
+    ///
+    /// 为什么表也要导出：它们不在 `flatten()` 里，漏掉的话"导出再导入"会丢键位与自定义
+    /// 主题；更糟的是当前主题若指向自定义主题，`ui.theme` 在新机器上找不到登记会把整份导入判非法。
     pub fn export_json(&self) -> String {
-        let map: serde_json::Map<String, serde_json::Value> = self
+        let mut map: serde_json::Map<String, serde_json::Value> = self
             .effective
             .flatten()
             .into_iter()
             .map(|(k, v)| (k.to_string(), serde_json::Value::String(v)))
             .collect();
+        map.insert(
+            "keymap".to_string(),
+            serde_json::to_value(&self.effective.keymap).unwrap_or_default(),
+        );
+        let themes: serde_json::Map<String, serde_json::Value> = self
+            .effective
+            .themes
+            .iter()
+            .map(|(name, entry)| {
+                let colors: serde_json::Map<String, serde_json::Value> = entry
+                    .colors
+                    .iter()
+                    .map(|(role, hex)| (role.clone(), serde_json::Value::String(hex.clone())))
+                    .collect();
+                let mut obj = serde_json::Map::new();
+                obj.insert(
+                    "base".to_string(),
+                    serde_json::Value::String(entry.base.clone()),
+                );
+                obj.insert("colors".to_string(), serde_json::Value::Object(colors));
+                (name.clone(), serde_json::Value::Object(obj))
+            })
+            .collect();
+        map.insert("themes".to_string(), serde_json::Value::Object(themes));
         serde_json::to_string_pretty(&serde_json::Value::Object(map))
             .unwrap_or_else(|_| "{}".to_string())
     }
@@ -279,11 +307,30 @@ impl ConfigService {
     ///
     /// 导出的是**完整快照**（含 `format` 这类不可编辑项），
     /// 导入只应用**可编辑项**——否则"导出再导入"会永远失败在 `format` 上。
+    /// `keymap` / `themes` 两张表若出现则整表替换；没出现的表保持原样。
+    /// 所有校验都在副本上完成，任何一项失败都不改动现值。
     pub fn import_json(&mut self, text: &str) -> Result<usize, String> {
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("json: {e}"))?;
         let obj = v
             .as_object()
             .ok_or_else(|| "json: top-level value must be an object".to_string())?;
+
+        let mut probe = self.effective.clone();
+        let mut imported = 0usize;
+
+        // 两张表先落进副本：`ui.theme` 的主题名校验要看副本里的主题表，
+        // 顺序反了会把"带着自定义主题的导出"当成非法主题名。
+        if let Some(raw) = obj.get("themes") {
+            let themes = import_themes_json(raw, &probe.ui.language)?;
+            imported += themes.len();
+            probe.themes = themes;
+        }
+        if let Some(raw) = obj.get("keymap") {
+            let keymap = import_keymap_json(raw)?;
+            imported += keymap.len();
+            probe.keymap = keymap;
+        }
+
         let pairs: Vec<(String, String)> = obj
             .iter()
             .filter(|(k, _)| {
@@ -299,10 +346,19 @@ impl ConfigService {
                 (k.clone(), s)
             })
             .collect();
-        if pairs.is_empty() {
+        if pairs.is_empty() && !obj.contains_key("themes") && !obj.contains_key("keymap") {
             return Err("json: no editable keys".to_string());
         }
-        self.set_many(&pairs)
+        for (k, val) in &pairs {
+            // 错在哪里要带上键名：导入一次性几十项，只说"有一项不合法"等于没说。
+            option_spec::apply(&mut probe, k, val).map_err(|e| format!("{k}: {e}"))?;
+        }
+        imported += pairs.len();
+        // 跨语言导入时把内置主题名/base 统一到当前语言（与启动 clamp 同一口径）。
+        let _ = probe.canonicalize_theme_names();
+
+        self.effective = probe;
+        Ok(imported)
     }
 
     /// 补记一条启动记事。
@@ -340,6 +396,112 @@ impl ConfigService {
             "parse_error": self.parse_error,
         })
     }
+}
+
+/// 导入 JSON 里的 `themes` 表：形状不对、名字/基底/角色键/色值不合法都报错。
+///
+/// 校验口径与 `config.toml` 的启动 clamp 同源（`option_spec` 的四个帮手），
+/// 区别是这里**严进**：坏项直接让整份导入失败，不静默丢掉。
+fn import_themes_json(
+    v: &serde_json::Value,
+    lang: &str,
+) -> Result<BTreeMap<String, ThemeEntry>, String> {
+    use crate::foundation::theme::Role;
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "themes: must be an object".to_string())?;
+    let mut out: BTreeMap<String, ThemeEntry> = BTreeMap::new();
+    for (name, raw) in obj {
+        let builtin_idx = option_spec::builtin_theme_index_of(name, lang);
+        if builtin_idx.is_none() && !option_spec::valid_theme_name(name) {
+            return Err(format!("themes: bad theme name: {name}"));
+        }
+        let entry = raw
+            .as_object()
+            .ok_or_else(|| format!("themes.{name}: must be an object"))?;
+        for field in entry.keys() {
+            if field != "base" && field != "colors" {
+                return Err(format!("themes.{name}: unknown field: {field}"));
+            }
+        }
+        let base_raw = match entry.get("base") {
+            None => "",
+            Some(serde_json::Value::String(s)) => s.trim(),
+            Some(_) => return Err(format!("themes.{name}.base: must be a string")),
+        };
+        let base = if builtin_idx.is_some() {
+            // 内置主题的条目只是覆盖，基底强制为空（与 clamp 同口径）。
+            String::new()
+        } else if base_raw.is_empty() {
+            return Err(format!("themes.{name}: custom theme needs base"));
+        } else if base_raw == name {
+            return Err(format!("themes.{name}.base: cannot point to itself"));
+        } else if let Some(bidx) = option_spec::builtin_theme_index_of(base_raw, lang) {
+            option_spec::builtin_theme_name(bidx, lang)
+        } else if option_spec::valid_theme_name(base_raw) {
+            base_raw.to_string()
+        } else {
+            return Err(format!("themes.{name}.base: bad theme name: {base_raw}"));
+        };
+        let mut colors: BTreeMap<String, String> = BTreeMap::new();
+        if let Some(c) = entry.get("colors") {
+            let co = c
+                .as_object()
+                .ok_or_else(|| format!("themes.{name}.colors: must be an object"))?;
+            for (role, hv) in co {
+                if !Role::ALL.iter().any(|r| r.key() == role) {
+                    return Err(format!("themes.{name}: unknown role: {role}"));
+                }
+                let hs = hv
+                    .as_str()
+                    .ok_or_else(|| format!("themes.{name}.{role}: must be a string"))?;
+                let hex = option_spec::normalize_hex_color(hs)
+                    .ok_or_else(|| format!("themes.{name}.{role}: bad color: {hs}"))?;
+                colors.insert(role.clone(), hex);
+            }
+        }
+        if base.is_empty() && colors.is_empty() {
+            continue; // 空覆盖 = 没改，不留空表
+        }
+        out.insert(name.clone(), ThemeEntry { base, colors });
+    }
+    // 自定义主题的基底必须指向内置主题或本表里的另一条自定义主题。
+    for (name, entry) in &out {
+        if entry.base.is_empty() {
+            continue;
+        }
+        let is_builtin = option_spec::builtin_theme_index_of(&entry.base, lang).is_some();
+        if !is_builtin && !out.contains_key(&entry.base) {
+            return Err(format!(
+                "themes.{name}.base: unknown theme: {}",
+                entry.base
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// 导入 JSON 里的 `keymap` 表：命令名得认识、键位得合法；空串表示不要这条覆盖。
+fn import_keymap_json(v: &serde_json::Value) -> Result<BTreeMap<String, String>, String> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "keymap: must be an object".to_string())?;
+    let mut out = BTreeMap::new();
+    for (cmd, raw) in obj {
+        if crate::CommandId::from_key(cmd).is_none() {
+            return Err(format!("keymap: unknown command: {cmd}"));
+        }
+        let binding = raw
+            .as_str()
+            .ok_or_else(|| format!("keymap.{cmd}: must be a string"))?;
+        if binding.trim().is_empty() {
+            continue;
+        }
+        let normalized = crate::command::validate_binding(binding)
+            .map_err(|e| format!("keymap.{cmd}: {}", e.detail()))?;
+        out.insert(cmd.clone(), normalized);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -411,6 +573,63 @@ mod tests {
         assert_eq!(n, editable, "可编辑项应当全部导入");
         assert_eq!(fresh.get("ui.theme").as_deref(), Some("深色"));
         assert_eq!(fresh.get("log.keep_days").as_deref(), Some("30"));
+    }
+
+    #[test]
+    fn export_import_carries_keymap_and_themes() {
+        use crate::config::ThemeEntry;
+        let mut c = ConfigService::boot(None);
+        c.set_keymap("toggle_theme", "ctrl-shift-k").unwrap();
+        c.edit_themes(|themes, ui_theme| {
+            themes.insert(
+                "我的主题".into(),
+                ThemeEntry {
+                    base: "浅色".into(),
+                    colors: BTreeMap::from([("surface".to_string(), "#010203".to_string())]),
+                },
+            );
+            *ui_theme = "我的主题".into();
+        });
+        let json = c.export_json();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(v["keymap"].is_object(), "导出要带 keymap 表");
+        assert_eq!(v["themes"]["我的主题"]["base"], "浅色");
+        assert_eq!(v["themes"]["我的主题"]["colors"]["surface"], "#010203");
+
+        // 导进一份全新配置：当前主题指向自定义主题也能解析，键位与主题表都回来了。
+        let mut fresh = ConfigService::boot(None);
+        let n = fresh.import_json(&json).expect("带表结构的导出必须能导回去");
+        assert!(n > 0);
+        assert_eq!(fresh.get("ui.theme").as_deref(), Some("我的主题"));
+        assert_eq!(
+            fresh.effective().keymap.get("toggle_theme").map(|s| s.as_str()),
+            Some("ctrl-shift-k")
+        );
+        assert_eq!(
+            fresh.effective().themes["我的主题"].colors["surface"],
+            "#010203"
+        );
+    }
+
+    #[test]
+    fn bad_table_import_changes_nothing() {
+        let mut c = ConfigService::boot(None);
+        c.set("ui.theme", "深色").unwrap();
+        let before = c.effective().clone();
+        // 基底指向不存在的主题：整份失败，连同一文件里合法的键也不落地。
+        let bad_theme = r#"{"log.keep_days":"30","themes":{"我的":{"base":"不存在的基底","colors":{}}}}"#;
+        assert!(c.import_json(bad_theme).is_err());
+        assert_eq!(c.effective(), &before);
+        // 未知角色键 / 坏色值 / 未知命令同理。
+        assert!(c
+            .import_json(r##"{"themes":{"我的":{"base":"浅色","colors":{"nope":"#010203"}}}}"##)
+            .is_err());
+        assert!(c
+            .import_json(r##"{"themes":{"我的":{"base":"浅色","colors":{"surface":"#zzzzzz"}}}}"##)
+            .is_err());
+        assert!(c.import_json(r#"{"keymap":{"no_such_command":"ctrl-k"}}"#).is_err());
+        assert!(c.import_json(r#"{"keymap":{"toggle_theme":"ctrl-"}}"#).is_err());
+        assert_eq!(c.effective(), &before, "失败时一项都不许变");
     }
 
     #[test]

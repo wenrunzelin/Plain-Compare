@@ -16,7 +16,13 @@ impl OptionsWindow {
         small: f32,
     ) -> AnyElement {
         let value = self.value(key);
-        let shown = choice_text(&self.i18n, key, &value);
+        // 语言的可选值是动态的（内置 + 程序目录 lang/*.lang），显示名也不都在语言包里；
+        // 其余下拉仍走静态选项表 + 语言包键表。
+        let shown = if key == "ui.language" {
+            self.language_label(&value)
+        } else {
+            choice_text(&self.i18n, key, &value)
+        };
         let is_open = self.open_select == Some(key);
 
         let toggle = cx.listener(
@@ -75,15 +81,27 @@ impl OptionsWindow {
         if is_open {
             // 就地展开一列：比浮层简单，也不会盖住别的行（M1 够用）。
             let mut list = div().flex().flex_col().gap(px(2.0)).pl(px(small * 1.5));
-            for v in option_view::choices_of(key).iter().copied() {
-                let label = choice_text(&self.i18n, key, v);
-                let selected = value.eq_ignore_ascii_case(v);
+            let choices: Vec<String> = if key == "ui.language" {
+                self.language_choices()
+            } else {
+                option_view::choices_of(key)
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            };
+            for v in choices {
+                let label = if key == "ui.language" {
+                    self.language_label(&v)
+                } else {
+                    choice_text(&self.i18n, key, &v)
+                };
+                let selected = value.eq_ignore_ascii_case(&v);
                 let pick = cx.listener(
                     move |this: &mut OptionsWindow,
                           _ev: &MouseDownEvent,
                           _w: &mut Window,
                           cx: &mut Context<OptionsWindow>| {
-                        this.set_value(key, v);
+                        this.set_value(key, &v);
                         this.open_select = None;
                         cx.notify();
                     },
@@ -627,157 +645,6 @@ impl OptionsWindow {
             )
             .child(right)
             .into_any()
-    }
-
-    pub(super) fn shell_menu_block(
-        &self,
-        cx: &mut Context<Self>,
-        theme: Theme,
-        metrics: Metrics,
-        small: f32,
-    ) -> AnyElement {
-        let gap = metrics.gap.value();
-        let exe = std::env::current_exe().ok();
-        let registered = match self.shell_registered.get() {
-            Some(v) => v,
-            None => {
-                let v = exe
-                    .as_deref()
-                    .map(pc_platform::shell_menu::is_registered)
-                    .unwrap_or(false);
-                self.shell_registered.set(Some(v));
-                v
-            }
-        };
-
-        // 菜单文字按当前语言取好，带进 listener：注册表里存的是那一刻的文案，
-        // 换语言后要再点一次「注册」才会更新（这是注册表本身的特性，不是漏了）。
-        // 第二项是**前后两段**（中间夹左侧名字）——注册表里存的是拼好的整串，
-        // 所以每次改左侧都必须重写一次（见 `shell_menu::set_left`）。
-        // 第二项拆成**前缀 + 两种后缀**：中间夹左侧名字，文件用「精确比较」、
-        // 文件夹用「比较」（文件夹比较没有"精确"一说）。挂点也按类型选，见 `with_slots`。
-        let texts = pc_platform::shell_menu::ShellMenuText {
-            left: self.i18n.t(keys::OPT_SHELL_LEFT_TEXT).to_string(),
-            with_prefix: self.i18n.t(keys::OPT_SHELL_WITH_PREFIX).to_string(),
-            with_file_suffix: self.i18n.t(keys::OPT_SHELL_WITH_SUFFIX_FILE).to_string(),
-            with_dir_suffix: self.i18n.t(keys::OPT_SHELL_WITH_SUFFIX_DIR).to_string(),
-        };
-        let do_register = cx.listener(
-            move |this: &mut OptionsWindow,
-                  _ev: &MouseDownEvent,
-                  _w: &mut Window,
-                  cx: &mut Context<OptionsWindow>| {
-                let ok = match std::env::current_exe() {
-                    Ok(path) => pc_platform::shell_menu::register(&path, &texts).is_ok(),
-                    Err(_) => false,
-                };
-                this.shell_registered.set(None);
-                this.notice = Some(if ok {
-                    keys::OPT_SHELL_DONE_ON
-                } else {
-                    keys::OPT_SHELL_FAILED
-                });
-                cx.notify();
-            },
-        );
-        let do_unregister = cx.listener(
-            move |this: &mut OptionsWindow,
-                  _ev: &MouseDownEvent,
-                  _w: &mut Window,
-                  cx: &mut Context<OptionsWindow>| {
-                let ok = pc_platform::shell_menu::unregister().is_ok();
-                this.shell_registered.set(None);
-                this.notice = Some(if ok {
-                    keys::OPT_SHELL_DONE_OFF
-                } else {
-                    keys::OPT_SHELL_FAILED
-                });
-                cx.notify();
-            },
-        );
-
-        let button = |label: String, accent: bool| {
-            div()
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .bg(rgb(theme.color(Role::SurfaceAlt)))
-                .border_1()
-                .border_color(rgb(theme.color(Role::Border)))
-                .text_size(px(small))
-                .text_color(rgb(theme.color(if accent {
-                    Role::Accent
-                } else {
-                    Role::TextPrimary
-                })))
-                .child(label)
-        };
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(gap / 2.0))
-            .w_full()
-            .child(
-                div()
-                    .text_size(px(small))
-                    .text_color(rgb(theme.color(if registered {
-                        Role::Accent
-                    } else {
-                        Role::TextSecondary
-                    })))
-                    .child(
-                        self.i18n
-                            .t(if registered {
-                                keys::OPT_SHELL_STATE_ON
-                            } else {
-                                keys::OPT_SHELL_STATE_OFF
-                            })
-                            .to_string(),
-                    ),
-            )
-            // 「当前记住的左侧」：没有它，用户看不出第二项到底跟谁比。
-            // 路径单独渲染（不塞进句子）：文案里不放变量是既定口径。
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(gap / 2.0))
-                    .w_full()
-                    .text_size(px(small))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(rgb(theme.color(Role::TextSecondary)))
-                            .child(self.i18n.t(keys::OPT_SHELL_LEFT_STATE).to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_color(rgb(theme.color(Role::TextPrimary)))
-                            .child(
-                                pc_platform::shell_menu::left_path().unwrap_or_else(|| "-".into()),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(gap))
-                    .child(
-                        button(self.i18n.t(keys::OPT_SHELL_REGISTER).to_string(), true)
-                            .on_mouse_down(MouseButton::Left, do_register),
-                    )
-                    .child(
-                        button(self.i18n.t(keys::OPT_SHELL_UNREGISTER).to_string(), false)
-                            .on_mouse_down(MouseButton::Left, do_unregister),
-                    ),
-            )
-            .into_any_element()
     }
 
     /// 目录项：只读一行路径 + 「浏览…」。
