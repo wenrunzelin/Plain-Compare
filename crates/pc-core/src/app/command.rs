@@ -203,7 +203,7 @@ pub enum CommandId {
     // ---- 帮助 ----
     /// 关于本程序。
     About,
-    /// 打开使用说明。
+    /// 打开帮助文档（随包 PDF）。
     HelpDocs,
     /// 检查更新。
     CheckUpdate,
@@ -728,16 +728,16 @@ impl CommandId {
             Self::CopyToLeft => "ctrl-shift-left",
             // 没有快捷键的那些——**每一条都写清楚为什么**：
             // - 关于：不是用户每天要做的事，占了键位就是让真命令少一个顺手键；
+            // - 帮助文档：菜单与选项窗「关于」页都有入口，不占键位；
             // - 返回主页：主页是基座，回来靠关会话（Ctrl+W），不需要单独的键；
             // - 提示框：诊断命令，不给菜单也不占键位（`--diag-dispatch show_prompt` 可触发）。
-            Self::BackHome | Self::About | Self::ShowPrompt => "",
+            Self::BackHome | Self::About | Self::HelpDocs | Self::ShowPrompt => "",
             // 另存为 / 关闭所有会话：**故意不给键位**（前者新建一条记录、后者关掉所有标签，
             // 都不该顺手一个键就做掉）。
             Self::SaveAsSession | Self::CloseAllSessions => "",
             // `Planned` 一律没有键位。还没接的键位先记在这儿，接线时连同 action 一起加：
-            //   open_session ctrl-o（二级菜单容器，本身不执行）/ help_docs f1 /
-            //   toggle_log_panel（规划未定）
-            Self::OpenSession | Self::ToggleLogPanel | Self::HelpDocs => "",
+            //   open_session ctrl-o（二级菜单容器，本身不执行）/ toggle_log_panel（规划未定）
+            Self::OpenSession | Self::ToggleLogPanel => "",
             // 注册右键菜单是"很久才做一次"的设置，菜单入口足够，不占键位。
             Self::RegisterShellMenu => "",
             // 对齐类四条（P7b）：与文件管理器一致的键，用户不用学。
@@ -853,6 +853,7 @@ impl CommandId {
             | Self::ToggleLogPanel
             | Self::OpenOptions
             | Self::About
+            | Self::HelpDocs
             // 过滤器三连与交换：视图层已经能执行（`Shell::set_filter` / `swap_sides`），
             // 它们缺的只是"入口"，而入口就是工具栏与地址栏。
             | Self::FilterAll
@@ -917,10 +918,9 @@ impl CommandId {
             | Self::ShowPrompt => CommandState::Ready,
             // 「打开会话…」是**二级菜单的容器**，自己不执行动作（点它只会展开列表）。
             // 所以它不进 Ready——免得菜单以为它"能点"。
-            // 「打开会话…」是二级菜单容器（点它只展开列表，自己不执行动作），
-            // 「帮助」按搭档安排留到 M6——这两条仍是"没做"。
+            // 「打开会话…」是二级菜单容器（点它只展开列表，自己不执行动作）。
             // 右键菜单注册：界面入口在选项窗那一页，菜单这条撤了；功能属 M6（写注册表）。
-            Self::OpenSession | Self::HelpDocs | Self::RegisterShellMenu => CommandState::Planned,
+            Self::OpenSession | Self::RegisterShellMenu => CommandState::Planned,
             // 文件夹比较的操作 / 编辑 / 搜索 / 重命名 / 默认设置 / 更新：
             // **菜单与工具栏里先占位**，点一下告诉用户"还没做"（见 `CommandState` 的说明）。
             // 文件操作要先过 M5 那条闸门，不是"接个回调"就能开的。
@@ -1689,6 +1689,8 @@ mod tests {
                 "filter_same",
                 "filter_unique",
                 "find_text",
+                // 帮助文档：主菜单与关于页都有入口，不占键位。
+                "help_docs",
                 // 强制覆盖两条：只在主菜单「操作」里，不给键位（旧栈也没有）。
                 "overwrite_to_left",
                 "overwrite_to_right",
@@ -2015,7 +2017,9 @@ mod tests {
         // 两件事别合并：`Planned` 的命令在"现场"这一层是可用范围内——
         // 它照常可点、点了说清"还没做"；置灰会被当成坏了。
         let none = CommandContext::none();
-        assert_eq!(CommandId::HelpDocs.state(), CommandState::Planned);
+        assert_eq!(CommandId::HelpDocs.state(), CommandState::Ready);
+        assert_eq!(CommandId::CheckUpdate.state(), CommandState::Planned);
+        assert!(CommandId::CheckUpdate.available_in(none));
         assert!(CommandId::HelpDocs.available_in(none));
         // 与选中无关的命令也不受现场影响。
         assert!(CommandId::RefreshTree.available_in(none));

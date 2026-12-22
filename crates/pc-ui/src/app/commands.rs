@@ -510,8 +510,7 @@ impl CommandTable {
                 // 走不到这里。列出来只为让 match 穷尽——**加命令时不用回来改这里**。
                 CommandId::OpenSession
                 | CommandId::ToggleLogPanel
-                | CommandId::RegisterShellMenu
-                | CommandId::HelpDocs => {}
+                | CommandId::RegisterShellMenu => {}
                 // 过滤器三连是**工具栏专用的**，故意不占键位（见 `default_binding`）。
                 // 它们有 action 只为 `--diag-dispatch` 能调。
                 CommandId::FilterAll | CommandId::FilterDifferences | CommandId::FilterSame => {}

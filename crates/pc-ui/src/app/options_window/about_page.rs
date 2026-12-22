@@ -12,7 +12,7 @@ use super::*;
 
 const HOMEPAGE_URL: &str = "https://github.com/wenrunzelin/Plain-Compare";
 const DOWNLOAD_URL: &str = "https://github.com/wenrunzelin/Plain-Compare/releases";
-const HELP_PDF: &str = "PlainCompare-Help-0.1.0-zh-CN.pdf";
+// `HELP_PDF` 由 `options_window` 模块统一提供（主菜单「帮助 → 帮助文档」也用）。
 const TECH_PDF: &str = "PlainCompare-TechManual-0.1.0-zh-CN.pdf";
 const LICENSE_PDF: &str = "PlainCompare-License-0.1.0.pdf";
 const THIRD_PARTY_PDF: &str = "PlainCompare-ThirdPartyLicenses-0.1.0.pdf";

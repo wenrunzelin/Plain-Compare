@@ -86,6 +86,9 @@ impl Shell {
             CommandId::About => {
                 self.open_options_window_at(Some(crate::option_view::PAGE_ABOUT), cx)
             }
+            // 「帮助 → 帮助文档」直接打开随包 PDF；与关于页同名文件同一入口，
+            // 缺失或系统打不开时用提示说明，不静默失败。
+            CommandId::HelpDocs => self.open_help_docs(cx),
             CommandId::ToggleSessionTree => self.toggle_session_tree(cx),
             CommandId::ExpandAll => self.expand_all(cx),
             CommandId::CollapseAll => self.collapse_all(cx),
@@ -107,7 +110,7 @@ impl Shell {
             }
             // 「视图 → 工具栏」：按会话记住（P6）。
             CommandId::ToggleToolbar => self.toggle_toolbar(cx),
-            // 「打开会话」与「帮助」仍是 Planned，上面入口已经拦掉，走不到这里。
+            // 「打开会话」仍是 Planned，上面入口已经拦掉，走不到这里。
             // 新建比较 = **先弹会话编辑窗**，确定后才开会话页。
             // 直接在主页开会话页等于"新建 = 立刻得到一张打不开的页面"（旧栈是编辑窗在前）。
             CommandId::NewFolderCompare => self.open_session_editor(ModuleKind::Folder, cx),
@@ -226,7 +229,6 @@ impl Shell {
             // 上面开头已经拦过 Planned 并 return 了，这几条走不到。
             // 列出来只为让 match 穷尽——**加命令时不用回来改这里**。
             CommandId::OpenSession
-            | CommandId::HelpDocs
             | CommandId::UnregisterShellMenu
             | CommandId::OpenFolderDefaults
             | CommandId::OpenTextDefaults
@@ -243,6 +245,29 @@ impl Shell {
             | CommandId::FilterRightNewer
             | CommandId::FilterLeftNewerOrOnly
             | CommandId::FilterRightNewerOrOnly => {}
+        }
+    }
+
+    /// 主菜单「帮助 → 帮助文档」：打开 `resources/about/` 下的帮助 PDF。
+    ///
+    /// 与选项窗「关于」页的帮助文档按钮共用同一文件名；缺失或系统打不开时不静默，
+    /// 用提示说明原因，并把文件路径放进附注。
+    fn open_help_docs(&mut self, cx: &mut Context<Self>) {
+        let path = pc_platform::paths::about_dir().join(crate::app::options_window::HELP_PDF);
+        if let Err(err) = pc_platform::open::open_path(&path) {
+            let note = if path.is_file() {
+                format!("{}\n{err}", path.display())
+            } else {
+                path.display().to_string()
+            };
+            self.show_prompt(
+                PromptRequest::message(
+                    keys::PROMPT_HELP_DOCS_FAILED_TITLE,
+                    keys::PROMPT_HELP_DOCS_FAILED_BODY,
+                )
+                .with_note(note),
+                cx,
+            );
         }
     }
 

@@ -226,4 +226,4 @@ MIT，见 [LICENSE](LICENSE)。
 
 ---
 
-作者：wenrunzelin ｜ 邮箱：<582836313@qq.com>
+作者：wenrunzelin ｜ QQ 交流群：724835925

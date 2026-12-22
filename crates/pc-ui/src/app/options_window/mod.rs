@@ -33,6 +33,10 @@ mod render;
 mod theme_page;
 mod widgets;
 
+/// 随包帮助文档文件名（`resources/about/` 下）；选项窗「关于」页按钮与主菜单
+/// 「帮助 → 帮助文档」共用同一份，改名只改这里。
+pub(crate) const HELP_PDF: &str = "PlainCompare-Help-0.1.0-zh-CN.pdf";
+
 /// 一处字体下拉自己的滚动状态（滚动位置 + 拖动 + 首帧补画标记）。
 ///
 /// 三样必须**按 key 分开**持有：共用会导致"滚一个另一个跟着滚"、

@@ -847,9 +847,12 @@ visited；深色主题保留亮语义色、行内底取该主题 h1-tint 并按�
 - 随包材料固定放 **exe 同级的 `resources/about/`**（安装后 `{app}\resources\about\`）：
   `PlainCompare-Help-0.1.0-zh-CN.pdf`、`PlainCompare-TechManual-0.1.0-zh-CN.pdf`、
   `PlainCompare-License-0.1.0.pdf`、
-  `PlainCompare-ThirdPartyLicenses-0.1.0.pdf`、`donate-wechat.png`、`donate-alipay.png`（600×600 白底）。
+  `PlainCompare-ThirdPartyLicenses-0.1.0.pdf`、`donate-wechat.png`、`donate-alipay.png`（600×600 白底，
+  **每笔 10 元定额收款码**；关于页说明写明「仅接受每笔 10 元定额小额捐赠」）。
   按钮顺序固定一排：帮助文档、技术手册、许可文件、第三方组件许可、项目主页、下载地址。
-  路径统一走 `pc_platform::paths::about_dir()`；缺文件时底栏报 `about.file_missing`（不崩溃），二维码缺图画占位块。
+  主菜单「帮助 → 帮助文档」（`CommandId::HelpDocs`，Ready）与关于页「帮助文档」按钮打开**同一份** PDF
+  （文件名共用 `options_window::HELP_PDF`）；缺失或系统打不开时用提示（`prompt.help_docs_failed.*`，路径进附注），不静默。
+  路径统一走 `pc_platform::paths::about_dir()`；关于页缺文件时底栏报 `about.file_missing`（不崩溃），二维码缺图画占位块。
 - 打开外链/本地文件统一走 `pc_platform::open`：`open_path`（先查 `is_file` 再 `ShellExecuteW`）、
   `open_url`（只接受 `http://`/`https://`）；程序不联网、不内置下载、不做版本比较。复制群号用 `pc_platform::clipboard::write_text`。
 - 版本/构建日期/短 commit 由 **`crates/pc-ui/build.rs` 编译期注入** 为

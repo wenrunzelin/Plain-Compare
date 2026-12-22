@@ -162,6 +162,7 @@ pub(crate) fn dispatch_command(cx: &mut App, view: &Entity<Shell>, id: CommandId
         // 「查找」同理：它的实现是 `toggle_find`（开/关都是它），不需要窗口。
         // 漏在这里的表现是"工具栏点了没反应、`--diag-dispatch` 一声不响"。
         CommandId::FindText
+        | CommandId::HelpDocs
         | CommandId::CloseSession
         | CommandId::TextSave
         | CommandId::TextCopyToRight
@@ -177,7 +178,7 @@ pub(crate) fn dispatch_command(cx: &mut App, view: &Entity<Shell>, id: CommandId
         }
         // `Planned` 没有 action（也不占键位），这条分发永远走不到。
         // 列出来只为穷尽——**加命令时不用回来改这里**。
-        CommandId::OpenSession | CommandId::RegisterShellMenu | CommandId::HelpDocs => {}
+        CommandId::OpenSession | CommandId::RegisterShellMenu => {}
         _ => {}
     }
 }

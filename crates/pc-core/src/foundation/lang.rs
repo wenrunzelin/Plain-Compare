@@ -1353,6 +1353,9 @@ pub mod keys {
     /// 资源管理器两项：路径没了 / 系统没成。日志与提示各一条，标题即结论。
     pub const LOG_EXPLORER_FAILED: &str = "log.explorer.failed";
     pub const PROMPT_EXPLORER_FAILED_TITLE: &str = "prompt.explorer.failed.title";
+    /// 主菜单「帮助 → 帮助文档」：随包 PDF 找不到或系统打不开时提示（路径进附注）。
+    pub const PROMPT_HELP_DOCS_FAILED_TITLE: &str = "prompt.help_docs_failed.title";
+    pub const PROMPT_HELP_DOCS_FAILED_BODY: &str = "prompt.help_docs_failed.body";
     pub const LOG_SUSPECT_NEW: &str = "log.suspect.new";
     /// 后台校验跑完（"相同"已经逐字节验过）。
     pub const LOG_VERIFY_DONE: &str = "log.verify.done";
