@@ -91,7 +91,7 @@ def main() -> None:
     lines: list[str] = []
     lines.append("# Plain Compare 第三方组件许可清单")
     lines.append("")
-    lines.append("**版本 0.1.0　构建日期 2026-12-21**")
+    lines.append("**版本 0.1.1　构建日期 2026-12-23**")
     lines.append("")
     lines.append("本清单由 Cargo 依赖图自动生成，列出 Windows x64 构建实际用到的开源组件（主程序 + 系统右键菜单扩展）及其许可证表达式（原文照录，`OR` 表示可任选其一）。")
     lines.append("")

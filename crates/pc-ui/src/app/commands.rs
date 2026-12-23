@@ -847,6 +847,37 @@ mod tests {
     }
 
     #[test]
+    fn check_update_is_not_attached_to_any_menu_until_implemented() {
+        // 检查更新还是 Planned：菜单里先不出现，等真正实现后再挂回「帮助」组。
+        use pc_core::command::{CommandId, CommandState, MenuPage};
+        use pc_core::lang::keys as k;
+        let t = CommandTable::build(&BTreeMap::new());
+        assert_eq!(CommandId::CheckUpdate.state(), CommandState::Planned);
+        for page in [MenuPage::Home, MenuPage::FolderCompare, MenuPage::TextCompare] {
+            let ids: Vec<CommandId> = t
+                .menu_groups(page)
+                .into_iter()
+                .flat_map(|(_, items)| items)
+                .map(|r| r.id)
+                .collect();
+            assert!(
+                !ids.contains(&CommandId::CheckUpdate),
+                "{page:?} 菜单不该出现检查更新"
+            );
+        }
+        // 文件夹页「帮助」组保留已实现的帮助手册与关于。
+        let help: Vec<CommandId> = t
+            .menu_groups(MenuPage::FolderCompare)
+            .into_iter()
+            .find(|(g, _)| *g == k::MENU_HELP)
+            .map(|(_, items)| items.into_iter().map(|r| r.id).collect())
+            .unwrap_or_default();
+        assert_eq!(help.len(), 2, "帮助组只该有已实现的两项：{help:?}");
+        assert!(help.contains(&CommandId::HelpDocs));
+        assert!(help.contains(&CommandId::About));
+    }
+
+    #[test]
     fn key_bindings_skip_unparsable_bindings() {
         // 模拟"core 校验漏了一种、gpui 解不开"的情形：不能 panic，只是少一条绑定。
         let mut km = BTreeMap::new();

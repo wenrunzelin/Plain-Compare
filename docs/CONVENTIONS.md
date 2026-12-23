@@ -1,6 +1,6 @@
 # 工程约定
 
-> 最近校准：2026-12-20（对照当前 PlainCompare 源码；随仓库公开）。
+> 最近校准：2026-12-23（对照当前 PlainCompare 源码；随仓库公开）。
 
 这份文档是代码里那些 `（见 CONVENTIONS.md · xxx）` 的落点。
 每条约定都对应一次真实的代价——多数是"不这么定会出什么事"，而不是风格偏好。
@@ -201,10 +201,15 @@ GPUI 不提供控件，行为全是自己调的——**正因为调教一次很�
 已经沉淀的（复用方式看各组件源码与单测）：
 
 - `input::TextField`：IME 全链路、**点哪落哪**、**单行横向滚动**、**按键归属**
-  （`field_owns_key` 自己掐冒泡）、多行滚动条；
+  （`field_owns_key` 自己掐冒泡）、`Ctrl+A` 选区（可按 `select_all_end` 自定义终点）、
+  文本剪贴板、多行滚动条；行内改名时右键走**文本菜单**：有选区才出现复制/剪切/删除；
+  粘贴常显（剪贴板无文本时置灰不可用）；全选常显；「全选-含扩展名」仅文件名出现、
+  文件夹名不出现；动作复用 TextField 方法并回焦；
 - `ctx_menu`：右键菜单（锚点、挡板、条目显隐）；
 - `Shell::dismiss_overlays`：浮层收口（一份清单，见下一条）；
 - `Shell::text_input_focused`：打字时页面键盘**整类让位**；加输入框只改这一个函数；
+  根捕获阶段先问 `input::field_claims_key`：焦点在真实文本框（改名框 / 地址栏 / 查找框）
+  时 `Ctrl+C/X/V`、`Ctrl+A` 与光标/删除键让给框（名称文本优先于条目文件操作）。
 - `Shell::reject_refocus` + `refocus_after_reject`：**编辑被驳回 → 弹提示 → 焦点还回框**
   （存 `FocusHandle`，不存"哪一格"）。
 
@@ -228,6 +233,8 @@ GPUI 不提供控件，行为全是自己调的——**正因为调教一次很�
    判断标准是"有没有意义"，不是"照抄文档"。
 3. **换页后按当前页的组判展开态。** 上一页开着的组可能在下一页不存在
    （或组位置变了），不判就会出现"菜单栏没有一组高亮、却挂着一块浮层"。
+4. **未实现的命令不挂进菜单。** 「检查更新」（`CheckUpdate`，`Planned`）先不挂任何菜单，
+   等真正接上实现后再挂回「帮助」组；`check_update_is_not_attached_to_any_menu_until_implemented` 守着。
 
 判据：`--dump-state` 的 `menu_page` + `menu[].group/items` 覆盖模型那一半，
 再加一条像素判据（比较页菜单栏明显比主页宽）覆盖"画出来"那一半。
@@ -458,9 +465,15 @@ CommandContext    此刻能不能按   选中集 + 本侧     动态，随用户
 | 展开集 | 不动 | 补严格祖先，把结果摊给用户看 |
 | 谁用 | 对齐类：剪切 / 复制 / 粘贴 / 删除 / 重命名 | 同步类：复制到 X 侧 |
 
-**对齐类为什么必须接受目录**：那是把文件管理器的活儿搬进软件（省得用户再开一个
-资源管理器），文件管理器里目录本来就能整个剪切、复制、删除、改名。所以对齐类不许
-再筛一遍"只留文件"——筛了就成"能整目录复制、不能剪切一个文件夹"。
+**对齐类选中文件夹的现行口径（2026-12-23 搭档定）**：目录行仍可选中，表示"操作它下面
+**符合当前视图过滤器**的文件"；删除 / 剪切 / 复制 / 同步复制统一走
+`folder/ops/visible_targets::resolve`，只产出文件条目。**折叠只是展开态，不算过滤**：
+文件夹下被折叠/未展平的匹配文件同样纳入，按完整树快照（`doc.tree.root()`）+ `ViewFilter`
+遍历，不拿展平的 `doc.rows` 当候选；被过滤器隐藏的相同文件不算。不再把选中目录整棵递归
+交给执行层。删除或剪切成功后，候选目录链按深到浅用 `remove_dir` 清理（非空自然失败，
+不会误删仍含隐藏文件的目录）；解析后没有文件时提示「没有文件被选中」，不执行空操作。
+预演/确认/执行消费同一份文件清单 + 空目录候选（`DeleteArgs` / `PasteArgs` / `AlignJob`
+的 `prune_dirs`）。
 
 **判据一句话**：这段代码里有"目录算不算"吗？有 → 业务层各留一份；没有 → 地基只准一份。
 别让地基认识 `SelectMode`，也别让业务选择去调 `select_all_side`。
@@ -845,12 +858,12 @@ visited；深色主题保留亮语义色、行内底取该主题 h1-tint 并按�
 - 选项窗「关于」整页自绘（`options_window/about_page.rs`）：只读、无配置键、无「恢复本页默认值」；
   第一版**去掉「官方网站」**（暂无官网），下载地址指向 GitHub Releases；作者邮箱不公开（在群里找）。
 - 随包材料固定放 **exe 同级的 `resources/about/`**（安装后 `{app}\resources\about\`）：
-  `PlainCompare-Help-0.1.0-zh-CN.pdf`、`PlainCompare-TechManual-0.1.0-zh-CN.pdf`、
-  `PlainCompare-License-0.1.0.pdf`、
-  `PlainCompare-ThirdPartyLicenses-0.1.0.pdf`、`donate-wechat.png`、`donate-alipay.png`（600×600 白底，
+  `PlainCompare-Help-0.1.1-zh-CN.pdf`、`PlainCompare-TechManual-0.1.1-zh-CN.pdf`、
+  `PlainCompare-License-0.1.1.pdf`、
+  `PlainCompare-ThirdPartyLicenses-0.1.1.pdf`、`donate-wechat.png`、`donate-alipay.png`（600×600 白底，
   **每笔 10 元定额收款码**；关于页说明写明「仅接受每笔 10 元定额小额捐赠」）。
-  按钮顺序固定一排：帮助文档、技术手册、许可文件、第三方组件许可、项目主页、下载地址。
-  主菜单「帮助 → 帮助文档」（`CommandId::HelpDocs`，Ready）与关于页「帮助文档」按钮打开**同一份** PDF
+  按钮顺序固定一排：帮助手册、技术手册、许可文件、第三方组件许可、项目主页、下载地址。
+  主菜单「帮助 → 帮助手册」（`CommandId::HelpDocs`，Ready）与关于页「帮助手册」按钮打开**同一份** PDF
   （文件名共用 `options_window::HELP_PDF`）；缺失或系统打不开时用提示（`prompt.help_docs_failed.*`，路径进附注），不静默。
   路径统一走 `pc_platform::paths::about_dir()`；关于页缺文件时底栏报 `about.file_missing`（不崩溃），二维码缺图画占位块。
 - 打开外链/本地文件统一走 `pc_platform::open`：`open_path`（先查 `is_file` 再 `ShellExecuteW`）、
@@ -860,6 +873,7 @@ visited；深色主题保留亮语义色、行内底取该主题 h1-tint 并按�
   关于页用 `env!` 读取，拼成一行 `版本 {0} · 构建日期 {1} · commit {2}`（`about.meta`）。
 - 安装器 `[Files]` 增 `resources\about\*` → `{app}\resources\about`；`[UninstallDelete]` 删 `resources\about` 与空的 `resources`。
   开发运行（`target/debug|release`）要把 `resources/about` 复制到 exe 旁才命中。
+- **下次推送待办（2026-12-23 搭档定）**：许可文件与第三方组件许可 PDF 改为**不随版本变化**——文件名去掉版本号、正文去掉版本号与构建日期（其余内容固定，无需每版重排重转）；帮助手册与技术手册仍随版本更新。
 
 ### 快捷键可改，冲突要当场看得见
 
@@ -1055,6 +1069,10 @@ MCP 的 `tools/list` 由能力表生成，不手写——手写的两份会慢�
   它把表格、工具栏、状态栏全盖住——而提示要问的往往正是"你确定是这几行吗"，
   把行盖住了，用户只能凭记忆回答。
 - 一个提示只有一个窗口：新的进来先把旧的收掉（用户又说了一次话，旧问题已过时）。
+- 所有模态框（提示、复制、粘贴/删除确认、精确比较）统一键盘分派：`Esc` = 取消/关窗，
+  `Enter` = 主按钮（确认或关窗；运行中不误触发）；按钮带字母快捷键（`foundation::dialog_keys`）：
+  无输入框直接按字母，按钮文字写成 `C取消` / `Y是`；有输入框（`PromptKind::Input`）要
+  `Alt+字母`，按钮文字下方加下划线区别。鼠标与键盘走同一动作方法。
 - 窗口自己处理 `Esc`（取消）与回车（主按钮）；主窗只留一条兜底
   （系统级模态没建起来时才用得上）。
 - 结果统一走 `PromptRequest::resolve`，界面不各自判断按钮语义。

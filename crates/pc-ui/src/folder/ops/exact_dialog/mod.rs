@@ -310,6 +310,42 @@ impl ExactDialogWindow {
         self.txn.dismiss();
         window.remove_window();
     }
+
+    /// 按钮字母快捷键 / 回车 / Esc 的统一入口（与鼠标按钮走同一条动作）。
+    ///
+    /// 无输入框：直接按 C 取消（计算中）、X 关闭；回车 = 关闭，Esc = 取消/关闭。
+    pub(crate) fn handle_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::foundation::dialog_keys::{self, K_CANCEL, K_CLOSE};
+        let running = self.txn.running().is_some();
+        match ev.keystroke.key.as_str() {
+            "escape" => {
+                if running {
+                    self.cancel_running(cx);
+                } else {
+                    self.close(window, cx);
+                }
+                cx.stop_propagation();
+            }
+            "enter" => {
+                self.close(window, cx);
+                cx.stop_propagation();
+            }
+            _ => {
+                if running && dialog_keys::matches(ev, K_CANCEL, false) {
+                    self.cancel_running(cx);
+                    cx.stop_propagation();
+                } else if dialog_keys::matches(ev, K_CLOSE, false) {
+                    self.close(window, cx);
+                    cx.stop_propagation();
+                }
+            }
+        }
+    }
 }
 
 /// 算**一条**方式，返回这一行的结论。

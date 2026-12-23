@@ -670,6 +670,9 @@ pub mod keys {
     pub const CTX_SELECT_NEWER: &str = "ctx.select_newer";
     pub const CTX_SELECT_UNIQUE: &str = "ctx.select_unique";
     pub const CTX_SELECT_ALL: &str = "ctx.select_all";
+    /// 文件名行内编辑的文本右键菜单：全选（主名）/ 全选-含扩展名（仅文件出现）。
+    pub const CTX_TEXT_SELECT_ALL: &str = "ctx.text.select_all";
+    pub const CTX_TEXT_SELECT_ALL_EXT: &str = "ctx.text.select_all_ext";
     pub const CTX_COPY_UNIQUE_RIGHT: &str = "ctx.copy_unique_right";
     pub const CTX_COPY_UNIQUE_LEFT: &str = "ctx.copy_unique_left";
     pub const CTX_COPY_NEWER_RIGHT: &str = "ctx.copy_newer_right";
@@ -873,6 +876,9 @@ pub mod keys {
     pub const PROMPT_COPY_NOTHING_BODY: &str = "prompt.copy.nothing.body";
     pub const PROMPT_COPY_NO_SELECTION_TITLE: &str = "prompt.copy.no_selection.title";
     pub const PROMPT_COPY_NO_SELECTION_BODY: &str = "prompt.copy.no_selection.body";
+    /// 对齐类（删除 / 剪切 / 复制）按当前视图解析后没有可操作文件时的提示。
+    pub const PROMPT_ALIGN_NO_FILES_TITLE: &str = "prompt.align.no_files.title";
+    pub const PROMPT_ALIGN_NO_FILES_BODY: &str = "prompt.align.no_files.body";
     pub const PROMPT_COPY_BLOCKED_TITLE: &str = "prompt.copy.blocked.title";
     pub const PROMPT_COPY_BLOCKED_BODY: &str = "prompt.copy.blocked.body";
     pub const PROMPT_COPY_PRERELEASE_TITLE: &str = "prompt.copy.prerelease.title";
@@ -1329,6 +1335,8 @@ pub mod keys {
     pub const DLG_PASTE_MOVED: &str = "dialog.paste.moved";
     pub const DLG_PASTE_BLOCKED_ROW: &str = "dialog.paste.blocked_row";
     pub const DLG_PASTE_SOURCES_KEPT: &str = "dialog.paste.sources_kept";
+    /// 删除 / 剪切收尾时清理掉的空文件夹数（确认清单不列它，结果摘要与日志里报）。
+    pub const DLG_ALIGN_PRUNED: &str = "dialog.align.pruned";
     /// 摘要里的短写法（不带解释，解释在事实块里）。
     pub const DLG_PASTE_MOVED_SHORT: &str = "dialog.paste.moved_short";
     pub const DLG_PASTE_BLOCKED_SHORT: &str = "dialog.paste.blocked_short";
@@ -1353,7 +1361,7 @@ pub mod keys {
     /// 资源管理器两项：路径没了 / 系统没成。日志与提示各一条，标题即结论。
     pub const LOG_EXPLORER_FAILED: &str = "log.explorer.failed";
     pub const PROMPT_EXPLORER_FAILED_TITLE: &str = "prompt.explorer.failed.title";
-    /// 主菜单「帮助 → 帮助文档」：随包 PDF 找不到或系统打不开时提示（路径进附注）。
+    /// 主菜单「帮助 → 帮助手册」：随包 PDF 找不到或系统打不开时提示（路径进附注）。
     pub const PROMPT_HELP_DOCS_FAILED_TITLE: &str = "prompt.help_docs_failed.title";
     pub const PROMPT_HELP_DOCS_FAILED_BODY: &str = "prompt.help_docs_failed.body";
     pub const LOG_SUSPECT_NEW: &str = "log.suspect.new";

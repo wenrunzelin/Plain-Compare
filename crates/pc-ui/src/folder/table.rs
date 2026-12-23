@@ -614,23 +614,43 @@ fn row_div(
             // `input::TextField` 里调教好了，这里只负责摆位置）。
             let editing = inline.filter(|e| e.is_left == left && e.rel == row.rel_path);
             inner = match editing {
-                Some(ed) => inner.child(
-                    // 「正在这一格里编辑」的视觉标记：只给一层薄底 + 细框，
-                    // **不加内边距**——加了文字就右移，用户会看到"名字突然跳了一下"。
-                    // 输入框自己是 `bare` 的（无边框、无内边距），所以这一层就是全部装饰。
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .h_full()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .rounded(px(2.0))
-                        .bg(rgb(theme.color(Role::Surface)))
-                        .border_1()
-                        .border_color(rgb(theme.color(Role::Accent)))
-                        .child(ed.field.clone()),
-                ),
+                Some(ed) => {
+                    // 正在编辑文件名时，右键开**文本编辑菜单**（复制/剪切/粘贴/删除/全选族），
+                    // 不落回单元格的文件夹行右键菜单；掐断冒泡，否则父格还会再开一次。
+                    let ctx_weak = weak.clone();
+                    inner.child(
+                        // 「正在这一格里编辑」的视觉标记：只给一层薄底 + 细框，
+                        // **不加内边距**——加了文字就右移，用户会看到"名字突然跳了一下"。
+                        // 输入框自己是 `bare` 的（无边框、无内边距），所以这一层就是全部装饰。
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .rounded(px(2.0))
+                            .bg(rgb(theme.color(Role::Surface)))
+                            .border_1()
+                            .border_color(rgb(theme.color(Role::Accent)))
+                            .child(ed.field.clone())
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                move |ev: &MouseDownEvent,
+                                      _w: &mut gpui::Window,
+                                      cx: &mut gpui::App| {
+                                    let (x, y) =
+                                        (f32::from(ev.position.x), f32::from(ev.position.y));
+                                    cx.stop_propagation();
+                                    ctx_weak
+                                        .update(cx, |this: &mut crate::Shell, cx| {
+                                            this.open_text_ctx_menu(x, y, cx);
+                                        })
+                                        .ok();
+                                },
+                            ),
+                    )
+                }
                 None => inner.child(
                     div()
                         .flex_1()

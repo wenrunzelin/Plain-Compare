@@ -25,6 +25,7 @@ use crate::folder::ops::align_txn::{
 };
 use crate::folder::ops::slot::WriteTicket;
 use crate::folder::ops::{AlignTxn, TxnPhase};
+use crate::foundation::dialog_keys::{self, K_CANCEL, K_CLOSE, K_DELETE, K_YES};
 use crate::i18n::{tf, I18n};
 use crate::{Metrics, Shell, Theme};
 
@@ -316,7 +317,7 @@ impl Render for AlignDialogWindow {
             .children(result)
             .into_any_element();
 
-        crate::progress::dialog_panel(
+        let panel = crate::progress::dialog_panel(
             &theme,
             &self.metrics,
             &self.ui_family,
@@ -324,7 +325,15 @@ impl Render for AlignDialogWindow {
             content,
             buttons,
             Some(self.focus_handle.clone()),
-        )
+        );
+        div()
+            .size_full()
+            .on_key_down(cx.listener(
+                |this: &mut Self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+                    this.handle_key(ev, window, cx);
+                },
+            ))
+            .child(panel)
     }
 }
 
@@ -743,6 +752,7 @@ impl AlignDialogWindow {
         match self.txn.phase() {
             TxnPhase::Confirm if self.txn.blocked().is_some() || self.txn.nothing() => {
                 out.push(self.button(
+                    K_CLOSE,
                     self.i18n.t(keys::DLG_COPY_CLOSE).to_string(),
                     cx,
                     |this, cx, window| this.close(window, cx),
@@ -750,25 +760,30 @@ impl AlignDialogWindow {
             }
             TxnPhase::Confirm => {
                 out.push(self.button(
+                    K_CANCEL,
                     self.i18n.t(keys::PROMPT_CANCEL).to_string(),
                     cx,
                     |this, cx, window| this.close(window, cx),
                 ));
-                let label = if self.is_paste() {
-                    self.i18n.t(keys::PROMPT_YES).to_string()
+                let (key, label) = if self.is_paste() {
+                    (K_YES, self.i18n.t(keys::PROMPT_YES).to_string())
                 } else if self.asks_permanent()
                     || self.txn.delete_mode() == Some(DeleteMode::Permanent)
                 {
-                    self.i18n.t(keys::DLG_DELETE_FORCE).to_string()
+                    (
+                        K_DELETE,
+                        self.i18n.t(keys::DLG_DELETE_FORCE).to_string(),
+                    )
                 } else {
-                    self.i18n.t(keys::DLG_DELETE_OK).to_string()
+                    (K_DELETE, self.i18n.t(keys::DLG_DELETE_OK).to_string())
                 };
-                out.push(self.button(label, cx, |this, cx, window| {
+                out.push(self.button(key, label, cx, |this, cx, window| {
                     this.confirm(cx, window)
                 }));
             }
             TxnPhase::Running => {
                 out.push(self.button(
+                    K_CANCEL,
                     self.i18n.t(keys::PROMPT_CANCEL).to_string(),
                     cx,
                     |this, cx, _window| this.cancel_running(cx),
@@ -776,6 +791,7 @@ impl AlignDialogWindow {
             }
             TxnPhase::Done => {
                 out.push(self.button(
+                    K_CLOSE,
                     self.i18n.t(keys::DLG_COPY_CLOSE).to_string(),
                     cx,
                     |this, cx, window| this.close(window, cx),
@@ -785,9 +801,67 @@ impl AlignDialogWindow {
         out
     }
 
+    /// 按钮字母快捷键 / 回车 / Esc 的统一入口（与鼠标按钮走同一条动作）。
+    fn handle_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let phase = self.txn.phase();
+        let key = ev.keystroke.key.as_str();
+        let close_only = phase == TxnPhase::Done
+            || (phase == TxnPhase::Confirm
+                && (self.txn.blocked().is_some() || self.txn.nothing()));
+        if key == "escape" {
+            if phase == TxnPhase::Running {
+                self.cancel_running(cx);
+            } else {
+                self.close(window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if key == "enter" {
+            match phase {
+                TxnPhase::Confirm if !close_only => self.confirm(cx, window),
+                TxnPhase::Confirm | TxnPhase::Done => self.close(window, cx),
+                TxnPhase::Running => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if phase == TxnPhase::Running {
+            if dialog_keys::matches(ev, K_CANCEL, false) {
+                self.cancel_running(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if close_only {
+            if dialog_keys::matches(ev, K_CLOSE, false) {
+                self.close(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        // Confirm 正常段：取消 + 主操作（粘贴是 Y，删除是 D）。
+        if dialog_keys::matches(ev, K_CANCEL, false) {
+            self.close(window, cx);
+            cx.stop_propagation();
+        } else if self.is_paste() && dialog_keys::matches(ev, K_YES, false) {
+            self.confirm(cx, window);
+            cx.stop_propagation();
+        } else if !self.is_paste() && dialog_keys::matches(ev, K_DELETE, false) {
+            self.confirm(cx, window);
+            cx.stop_propagation();
+        }
+    }
+
     /// 一个按钮（统一按钮外观见 `common::button::button_base`）。
     fn button(
         &self,
+        key: char,
         label: String,
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Context<Self>, &mut Window) + 'static,
@@ -803,7 +877,7 @@ impl AlignDialogWindow {
             },
         );
         crate::foundation::button::button_base(theme, true)
-            .child(label)
+            .child(dialog_keys::label_element(key, &label, false))
             .on_mouse_down(MouseButton::Left, handler)
             .into_any_element()
     }
@@ -828,6 +902,9 @@ pub(crate) fn paste_summary(r: &PasteReport, i18n: &I18n) -> String {
         parts.push(tf!(i18n, keys::STAT_MISSING, c.missing));
     }
     parts.push(tf!(i18n, keys::STAT_BYTES, human(r.bytes)));
+    if r.pruned > 0 {
+        parts.push(tf!(i18n, keys::DLG_ALIGN_PRUNED, r.pruned));
+    }
     if !r.sources_kept.is_empty() {
         parts.push(tf!(i18n, keys::DLG_PASTE_SOURCES_KEPT, r.sources_kept.len()));
     }
@@ -854,6 +931,9 @@ pub(crate) fn delete_summary(r: &DeleteReport, i18n: &I18n) -> String {
     }
     if r.failed > 0 {
         parts.push(tf!(i18n, keys::DLG_DELETE_FAILED, r.failed));
+    }
+    if r.pruned > 0 {
+        parts.push(tf!(i18n, keys::DLG_ALIGN_PRUNED, r.pruned));
     }
     parts.push(tf!(
         i18n,

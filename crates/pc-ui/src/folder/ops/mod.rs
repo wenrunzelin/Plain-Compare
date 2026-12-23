@@ -23,6 +23,7 @@ mod exact_txn;
 mod preview;
 mod progress;
 mod slot;
+mod visible_targets;
 mod windows;
 
 pub(crate) use align_dialog::AlignDialogWindow;

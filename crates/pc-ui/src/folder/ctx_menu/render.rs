@@ -16,9 +16,29 @@ impl Shell {
         let col = state.col;
         let small = theme.font_size(FontRole::Small);
         let gap = metrics.gap.value();
-        let card_w = small * 16.0;
         let row_h = small * 1.55;
-        let items = entries(self, state.side);
+        let items = if let Some(flags) = state.text {
+            text_entries(flags)
+        } else {
+            entries(self, state.side)
+        };
+        // 文本菜单按实际"文字 + 快捷键"宽度定卡片宽（英文/中文长句不裁）。
+        let card_w = if state.text.is_some() {
+            let widest = items
+                .iter()
+                .map(|e| {
+                    let base = self.label_text(&e.label);
+                    let mut w = text_width(&base, small);
+                    if let Some(h) = &e.hint {
+                        w += small + text_width(h, small);
+                    }
+                    w
+                })
+                .fold(0.0f32, f32::max);
+            (widest + small * 2.5).max(small * 10.0)
+        } else {
+            small * 16.0
+        };
 
         let mut card = div()
             .flex()
@@ -110,6 +130,19 @@ impl Shell {
                             },
                         ),
                     ),
+                    Act::Text(t) => base(card_w).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(
+                            move |this: &mut Shell,
+                                  _ev: &MouseDownEvent,
+                                  w: &mut Window,
+                                  cx: &mut Context<Shell>| {
+                                this.close_ctx_menu();
+                                this.text_menu_act(t, w, cx);
+                                cx.notify();
+                            },
+                        ),
+                    ),
                     Act::Reveal => base(card_w).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(
@@ -182,8 +215,7 @@ impl Shell {
                     | Act::ExactHere
                     | Act::PickExactFirst
                     | Act::PairExact
-                    | Act::CopyName => base(card_w),
-                }
+                    | Act::CopyName => base(card_w),                }
             };
             if entry.arrow || is_parent {
                 row = row.child(

@@ -3,6 +3,7 @@
 //! 第一站快捷键泛型机制、诊断输出。产品规格、主壳与异步快照编排在 `app/`。
 
 pub(crate) mod button;
+pub(crate) mod dialog_keys;
 pub(crate) mod form;
 pub(crate) mod i18n;
 pub(crate) mod input;

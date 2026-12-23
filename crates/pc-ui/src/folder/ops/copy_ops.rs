@@ -22,6 +22,7 @@ use pc_platform::StandardOpFs;
 use crate::folder::ops::copy_dialog::CopyDialogWindow;
 use crate::folder::ops::copy_txn::copy_result_is_clean;
 use crate::folder::ops::slot::WriteTicket;
+use crate::folder::ops::visible_targets::{self, VisibleTargets};
 use crate::i18n::{tf, I18n};
 use crate::selection::SelSide;
 use crate::Shell;
@@ -67,15 +68,16 @@ impl Shell {
                 ), cx);
                 return;
             };
-            let items: Vec<RowRef> = doc
-                .rows
-                .iter()
-                .filter(|r| doc.sel.side_of(r) == Some(side))
-                .map(|r| RowRef {
-                    rel: r.rel_path.clone(),
-                    is_dir: r.is_dir,
-                })
-                .collect();
+            // 与对齐类同一口径：只对当前视图可见的文件动手（选中文件夹展开为
+            // 它下面可见的文件，隐藏的相同文件不搬，空目录不单独作为一个条目写）。
+            let VisibleTargets { items, .. } =
+                visible_targets::resolve(
+                    &doc.rows,
+                    &doc.sel,
+                    side,
+                    doc.tree.root(),
+                    doc.filter,
+                );
             let (l, r) = (doc.path0.clone(), doc.path1.clone());
             if src == 0 {
                 (l, r, items)
@@ -89,8 +91,8 @@ impl Shell {
             let msg = self.i18n.t(keys::LOG_COPY_NO_SELECTION).to_string();
             self.log_folder_entry_at(&roots, msg);
             self.show_prompt(PromptRequest::message(
-                keys::PROMPT_COPY_NO_SELECTION_TITLE,
-                keys::PROMPT_COPY_NO_SELECTION_BODY,
+                keys::PROMPT_ALIGN_NO_FILES_TITLE,
+                keys::PROMPT_ALIGN_NO_FILES_BODY,
             ), cx);
             return;
         }

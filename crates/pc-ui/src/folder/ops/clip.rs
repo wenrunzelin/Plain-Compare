@@ -23,6 +23,8 @@ pub(crate) struct FolderClip {
     src_root: String,
     /// 来源侧的**名字**（0/1）：数据侧身份，与屏幕左右无关。
     src: usize,
+    /// 剪切时按可见项解析出的、成功后可能要清理的空文件夹候选（相对 `src_root`）。
+    prune_dirs: Vec<String>,
 }
 
 impl FolderClip {
@@ -54,12 +56,30 @@ impl FolderClip {
         self.src
     }
 
+    /// 剪切成功后要尝试清理的空文件夹候选（相对源根）。
+    pub(crate) fn prune_dirs(&self) -> &[String] {
+        &self.prune_dirs
+    }
+
     /// 装填：整批替换。空批按**清空**处理（不留上一批残影）。
     pub(crate) fn assign(&mut self, items: Vec<RowRef>, is_cut: bool, src_root: String, src: usize) {
+        self.assign_with_prune(items, is_cut, src_root, src, Vec::new());
+    }
+
+    /// 同 [`Self::assign`]，并记下按可见项解析出的空目录候选（仅剪切用）。
+    pub(crate) fn assign_with_prune(
+        &mut self,
+        items: Vec<RowRef>,
+        is_cut: bool,
+        src_root: String,
+        src: usize,
+        prune_dirs: Vec<String>,
+    ) {
         self.items = items;
         self.is_cut = is_cut;
         self.src_root = src_root;
         self.src = src & 1;
+        self.prune_dirs = prune_dirs;
         if self.items.is_empty() {
             self.clear();
         }
@@ -152,6 +172,10 @@ impl FolderClipSlot {
         self.clip.as_ref().map_or(0, |c| c.src())
     }
 
+    pub(crate) fn prune_dirs(&self) -> &[String] {
+        self.clip.as_ref().map_or(&[], |c| c.prune_dirs())
+    }
+
     /// 装填：没有活着的剪贴板（无文件夹页）时不动（返回是否写入成功）。
     pub(crate) fn assign(
         &mut self,
@@ -160,9 +184,21 @@ impl FolderClipSlot {
         src_root: String,
         src: usize,
     ) -> bool {
+        self.assign_with_prune(items, is_cut, src_root, src, Vec::new())
+    }
+
+    /// 同 [`Self::assign`]，并记下空目录候选（仅剪切用）。
+    pub(crate) fn assign_with_prune(
+        &mut self,
+        items: Vec<RowRef>,
+        is_cut: bool,
+        src_root: String,
+        src: usize,
+        prune_dirs: Vec<String>,
+    ) -> bool {
         match self.clip.as_mut() {
             Some(c) => {
-                c.assign(items, is_cut, src_root, src);
+                c.assign_with_prune(items, is_cut, src_root, src, prune_dirs);
                 true
             }
             None => false,

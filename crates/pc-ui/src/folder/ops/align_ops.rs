@@ -15,7 +15,7 @@ use gpui::*;
 use pc_core::align_ops::{self, DeleteReport, PasteReport};
 use pc_core::lang::keys;
 use pc_core::prompt::PromptRequest;
-use pc_core::{CancelToken, RowRef};
+use pc_core::CancelToken;
 use pc_platform::StandardOpFs;
 
 use crate::folder::ops::align_dialog::AlignDialogWindow;
@@ -25,6 +25,7 @@ use crate::folder::ops::align_txn::{
 use crate::folder::ops::intent::{self, OpsIntent, RenameSubmit, RenameTarget};
 use crate::folder::ops::preview::{self, DeletePreview, Preview};
 use crate::folder::ops::slot::WriteTicket;
+use crate::folder::ops::visible_targets::{self, VisibleTargets};
 use crate::i18n::tf;
 use crate::selection::SelSide;
 use crate::Shell;
@@ -87,28 +88,29 @@ impl Shell {
         } else {
             path1.clone()
         };
-        let items: Vec<RowRef> = doc
-            .rows
-            .iter()
-            .filter(|r| doc.sel.side_of(r) == Some(side))
-            .map(|r| RowRef {
-                rel: r.rel_path.clone(),
-                is_dir: r.is_dir,
-            })
-            .collect();
+        // 只对当前视图里可见的文件动手：选中的文件夹展开为它下面可见的文件，
+        // 隐藏的相同文件不跟着搬；同时带出剪切成功后要清理的空目录候选。
+        let VisibleTargets { items, prune_dirs } =
+            visible_targets::resolve(
+                &doc.rows,
+                &doc.sel,
+                side,
+                doc.tree.root(),
+                doc.filter,
+            );
 
         if items.is_empty() {
             let roots = self.folder_roots_label(&path0, &path1);
             let msg = self.i18n.t(keys::LOG_ALIGN_NO_SELECTION).to_string();
             self.log_folder_entry_at(&roots, msg);
             self.show_prompt(PromptRequest::message(
-                keys::PROMPT_COPY_NO_SELECTION_TITLE,
-                keys::PROMPT_COPY_NO_SELECTION_BODY,
+                keys::PROMPT_ALIGN_NO_FILES_TITLE,
+                keys::PROMPT_ALIGN_NO_FILES_BODY,
             ), cx);
             return;
         }
 
-        // 父子同时选中时子项是冗余的（父目录整棵已包含它）——不判会搬两遍。
+        // 归一保留兜底：解析后都是文件，但别让将来改动把冗余子项带进来。
         let items = align_ops::normalize_clip_items(&items);
         let n = items.len();
         let summary = tf!(
@@ -135,7 +137,8 @@ impl Shell {
             let path = crate::progress::abs_line(&root, &it.rel);
             lines.push(self.log_folder_entry(&path, &op));
         }
-        self.clip.assign(items, is_cut, root, side.name());
+        let prune_dirs = if is_cut { prune_dirs } else { Vec::new() };
+        self.clip.assign_with_prune(items, is_cut, root, side.name(), prune_dirs);
         self.log_folder_lines(lines);
         cx.notify();
     }
@@ -258,6 +261,11 @@ impl Shell {
             dest,
             dst,
             is_cut: self.clip.is_cut(),
+            prune_dirs: if self.clip.is_cut() {
+                self.clip.prune_dirs().to_vec()
+            } else {
+                Vec::new()
+            },
         };
         // 预演统一入口：UI 模式**一律后台**（文件操作全异步）；dump 模式同步保快照终态。
         let cancel = CancelToken::new();
@@ -334,22 +342,21 @@ impl Shell {
         } else {
             (doc.path1.clone(), doc.path0.clone())
         };
-        let items: Vec<RowRef> = doc
-            .rows
-            .iter()
-            .filter(|r| doc.sel.side_of(r) == Some(side))
-            .map(|r| RowRef {
-                rel: r.rel_path.clone(),
-                is_dir: r.is_dir,
-            })
-            .collect();
+        let VisibleTargets { items, prune_dirs } =
+            visible_targets::resolve(
+                &doc.rows,
+                &doc.sel,
+                side,
+                doc.tree.root(),
+                doc.filter,
+            );
         if items.is_empty() {
             let roots = self.folder_roots_label(&doc.path0, &doc.path1);
             let msg = self.i18n.t(keys::LOG_ALIGN_NO_SELECTION).to_string();
             self.log_folder_entry_at(&roots, msg);
             self.show_prompt(PromptRequest::message(
-                keys::PROMPT_COPY_NO_SELECTION_TITLE,
-                keys::PROMPT_COPY_NO_SELECTION_BODY,
+                keys::PROMPT_ALIGN_NO_FILES_TITLE,
+                keys::PROMPT_ALIGN_NO_FILES_BODY,
             ), cx);
             return;
         }
@@ -361,6 +368,7 @@ impl Shell {
             roots: (root.clone(), other),
             root,
             items,
+            prune_dirs,
             mode: delete_mode,
             asks_permanent: false,
         };
@@ -493,7 +501,8 @@ impl Shell {
             // `bare`：无边框、无内边距——文字待它原来待的地方，不右移、不撑高。
             let mut f = crate::input::TextField::new(theme, metrics, family, size, None, cx)
                 .bare(true)
-                .placeholder(placeholder);
+                .placeholder(placeholder)
+                .select_all_end(Some(Self::rename_select_all_end));
             f.set_text_with_caret(seed, caret, cx);
             // F2 开框即选中主名（资源管理器习惯）：直接打字替换主名，Ctrl+C 复制的就是主名；
             // 无扩展名的文件/目录选整名。扩展名留着不动，改完回车即替换。
@@ -516,9 +525,14 @@ impl Shell {
     /// 行内改名开框时的初始选区（字符下标 `(start, end)`）：主名部分；
     /// 没有扩展名（含目录）选整名。`stem_chars` 与插入光标用的是同一把尺。
     fn rename_initial_selection(name: &str) -> (usize, usize) {
+        (0, Self::rename_select_all_end(name))
+    }
+
+    /// 行内改名框 `Ctrl+A` 的全选终点：整个名字文本（不含扩展名）；
+    /// 无扩展名 / 目录则选全名。与 [`Self::rename_initial_selection`] 同口径。
+    fn rename_select_all_end(name: &str) -> usize {
         let n = name.chars().count();
-        let end = pc_core::align_ops::stem_chars(name).unwrap_or(n);
-        (0, end.min(n))
+        pc_core::align_ops::stem_chars(name).unwrap_or(n).min(n)
     }
 
     /// 编辑框的键：**回车 = 提交、`Esc` = 放弃**。
@@ -547,6 +561,9 @@ impl Shell {
     /// 收起编辑框，但**不提交**（`Esc` / 会话切换 / 行集重排时用）。
     pub(crate) fn cancel_rename(&mut self, cx: &mut Context<Self>) {
         let had = self.take_rename_edit().is_some();
+        if had {
+            self.close_ctx_menu();
+        }
         if let Some(doc) = self.active_doc_mut() {
             doc.view.inline_rename = None;
         }
@@ -562,6 +579,7 @@ impl Shell {
         let Some(e) = self.take_rename_edit() else {
             return;
         };
+        self.close_ctx_menu();
         if let Some(doc) = self.active_doc_mut() {
             doc.view.inline_rename = None;
         }

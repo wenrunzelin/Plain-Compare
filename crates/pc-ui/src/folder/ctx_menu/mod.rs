@@ -42,12 +42,51 @@ pub(crate) struct CtxState {
     /// **鼠标点中的那一列**。资源管理器两项按它取"哪一侧的那份文件"——
     /// 点右侧半格就是右侧那份，与"动作方向"是两件事（选中在左、右键点右很常见）。
     pub col: Side,
+    /// 正在行内编辑文件名时的**文本右键菜单**（只有复制/剪切/粘贴/删除/全选族）。
+    pub text: Option<TextMenuFlags>,
+}
+
+/// 文本右键菜单打开瞬间的状态：决定哪些条目出现、粘贴能不能点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextMenuFlags {
+    /// 编辑的是文件名（非目录）：决定是否出现「全选-含扩展名」。
+    pub is_file: bool,
+    /// 当前有非空选区：决定是否出现复制 / 剪切 / 删除。
+    pub has_selection: bool,
+    /// 系统剪贴板有可粘贴文本：粘贴始终显示，无文本时置灰不可用。
+    pub can_paste: bool,
+}
+
+/// 文本编辑右键菜单的动作（行内改名框专用；点击走 TextField 现成操作）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextAct {
+    Copy,
+    Cut,
+    Paste,
+    Delete,
+    SelectAll,
+    SelectAllExt,
+}
+
+impl TextAct {
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::Copy => "text_copy",
+            Self::Cut => "text_cut",
+            Self::Paste => "text_paste",
+            Self::Delete => "text_delete",
+            Self::SelectAll => "text_select_all",
+            Self::SelectAllExt => "text_select_all_ext",
+        }
+    }
 }
 
 /// 菜单项的动作。
 enum Act {
     /// 命令表里的命令：点它 = `dispatch`，与菜单栏、工具栏同一条路。
     Cmd(CommandId),
+    /// 行内改名框的文本菜单动作。
+    Text(TextAct),
     /// 「打开系统资源管理器」：要**行目标**，不在命令表里（它不是无参数的全局动作）。
     Reveal,
     /// 「资源管理器右键菜单」：同上，请系统自己画那份菜单。
@@ -116,12 +155,93 @@ impl Entry {
         self.sep = first;
         self
     }
+
+    fn with_hint(mut self, hint: &str) -> Self {
+        self.hint = Some(hint.to_string());
+        self
+    }
 }
 
 /// 菜单条目（M6）：Shell 取事实快照 → 纯模型构造（模型不再回头问 Shell）。
 fn entries(shell: &Shell, side: Side) -> Vec<Entry> {
     let facts = shell.menu_facts(side);
     model::entries(&facts)
+}
+
+/// 行内编辑文件名时的文本右键菜单：只有文本常用操作，不带文件夹行菜单。
+///
+/// 「全选-含扩展名」只在编辑**文件名**（非目录）时出现；文件夹名没有扩展名这一项。
+/// 快捷键列的是 TextField 自己固定处理的那几个键（与按键分流同一套行为）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TextMenuItem {
+    label: &'static str,
+    act: TextAct,
+    hint: Option<&'static str>,
+    usable: bool,
+}
+
+/// 文本菜单条目（纯构造，便于单测）：
+/// - 复制 / 剪切 / 删除只在**有文本选区**时出现；
+/// - 粘贴始终出现（剪贴板无文本时 `usable=false` 置灰）；全选始终出现；
+/// - 「全选-含扩展名」仅文件名（`is_file`）出现，文件夹不出现。
+fn text_menu_items(flags: TextMenuFlags) -> Vec<TextMenuItem> {
+    let mut v = Vec::new();
+    if flags.has_selection {
+        v.push(TextMenuItem {
+            label: keys::CMD_COPY_ITEMS,
+            act: TextAct::Copy,
+            hint: Some("Ctrl+C"),
+            usable: true,
+        });
+        v.push(TextMenuItem {
+            label: keys::CMD_CUT_ITEMS,
+            act: TextAct::Cut,
+            hint: Some("Ctrl+X"),
+            usable: true,
+        });
+    }
+    v.push(TextMenuItem {
+        label: keys::CMD_PASTE_ITEMS,
+        act: TextAct::Paste,
+        hint: Some("Ctrl+V"),
+        usable: flags.can_paste,
+    });
+    if flags.has_selection {
+        v.push(TextMenuItem {
+            label: keys::CMD_DELETE_ITEMS,
+            act: TextAct::Delete,
+            hint: Some("Delete"),
+            usable: true,
+        });
+    }
+    v.push(TextMenuItem {
+        label: keys::CTX_TEXT_SELECT_ALL,
+        act: TextAct::SelectAll,
+        hint: Some("Ctrl+A"),
+        usable: true,
+    });
+    if flags.is_file {
+        v.push(TextMenuItem {
+            label: keys::CTX_TEXT_SELECT_ALL_EXT,
+            act: TextAct::SelectAllExt,
+            hint: None,
+            usable: true,
+        });
+    }
+    v
+}
+
+fn text_entries(flags: TextMenuFlags) -> Vec<Entry> {
+    text_menu_items(flags)
+        .into_iter()
+        .map(|it| {
+            let e = Entry::new(Label::Key(it.label), Act::Text(it.act), it.usable);
+            match it.hint {
+                Some(h) => e.with_hint(h),
+                None => e,
+            }
+        })
+        .collect()
 }
 
 impl Shell {
@@ -260,7 +380,13 @@ impl Shell {
         if let Some(doc) = self.active_doc_mut() {
             doc.view.ctx_row = Some(row);
             doc.chrome.ctx_side = side;
-            doc.chrome.ctx_menu = Some(CtxState { x, y, side, col });
+            doc.chrome.ctx_menu = Some(CtxState {
+                x,
+                y,
+                side,
+                col,
+                text: None,
+            });
             // **每次开菜单都从"没有子面板"起步**：二级面板只能由用户点一级菜单展开。
             // 不清的话，上一次展开过的那个父项会被记着，下次右键一出来就自带面板
             // （而且对应的可能已经是另一个行/另一个菜单）——2026-11-09 搭档抓到。
@@ -268,6 +394,65 @@ impl Shell {
         }
         // 开着的一级菜单要收：两层浮层叠着，点哪一层都别扭。
         self.close_menu();
+        cx.notify();
+    }
+
+    /// 行内改名框上的右键：开**文本编辑菜单**，不沿用文件夹行菜单。
+    ///
+    /// 菜单项与键盘快捷键走同一套 TextField 现成动作；菜单开着期间焦点留在改名框。
+    pub(crate) fn open_text_ctx_menu(
+        &mut self,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ed) = self.rename_edit() else {
+            return;
+        };
+        let is_left = ed.is_left;
+        let is_file = !ed.is_dir;
+        let field = ed.field.clone();
+        let has_selection = field.read(cx).has_selection();
+        let can_paste = crate::input::clipboard_has_text();
+        let side = if is_left { Side::Left } else { Side::Right };
+        if let Some(doc) = self.active_doc_mut() {
+            doc.chrome.ctx_menu = Some(CtxState {
+                x,
+                y,
+                side,
+                col: side,
+                text: Some(TextMenuFlags {
+                    is_file,
+                    has_selection,
+                    can_paste,
+                }),
+            });
+            doc.chrome.ctx_sub = None;
+        }
+        self.close_menu();
+        cx.notify();
+    }
+
+    /// 点击行内改名文本菜单的一项：转给改名框（与按键同一条动作），再保持焦点。
+    pub(crate) fn text_menu_act(
+        &mut self,
+        act: TextAct,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = self.rename_edit().map(|e| e.field.clone()) else {
+            return;
+        };
+        let handle = field.read(cx).focus_handle();
+        field.update(cx, |f, cx| match act {
+            TextAct::Copy => f.menu_copy(),
+            TextAct::Cut => f.menu_cut(cx),
+            TextAct::Paste => f.menu_paste(cx),
+            TextAct::Delete => f.menu_delete(cx),
+            TextAct::SelectAll => f.menu_select_all(false, cx),
+            TextAct::SelectAllExt => f.menu_select_all(true, cx),
+        });
+        window.focus(&handle);
         cx.notify();
     }
 
@@ -288,6 +473,7 @@ impl Shell {
         let one = |e: &Entry| -> serde_json::Value {
             let (kind, target) = match e.act {
                 Act::Cmd(c) => ("cmd", c.key().to_string()),
+                Act::Text(t) => ("text", t.key().to_string()),
                 Act::Reveal => ("reveal", "reveal".to_string()),
                 Act::ShellMenu => ("shell_menu", "shell_menu".to_string()),
                 Act::CopyName => ("copy_name", "copy_name".to_string()),
@@ -312,6 +498,7 @@ impl Shell {
                 "children": e.children.iter().map(|c| {
                     let (ck, ct) = match c.act {
                         Act::Cmd(id) => ("cmd", id.key().to_string()),
+                        Act::Text(t) => ("text", t.key().to_string()),
                         Act::PickFolderLeft => ("pick_folder_left", "pick_folder_left".to_string()),
                         Act::PairFolderRight => ("pair_folder_right", "pair_folder_right".to_string()),
                         Act::TextHere => ("text_here", "text_here".to_string()),
@@ -337,8 +524,22 @@ impl Shell {
         let collect = |side: Side| -> Vec<serde_json::Value> {
             entries(self, side).iter().map(one).collect()
         };
+        let text_flags = self
+            .chrome()
+            .and_then(|c| c.ctx_menu)
+            .and_then(|s| s.text);
+        let text_open = text_flags.is_some();
         serde_json::json!({
             "open": self.chrome().is_some_and(|c| c.ctx_menu.is_some()),
+            "text": text_open,
+            "text_items": text_flags
+                .map(|f| {
+                    text_entries(f)
+                        .iter()
+                        .map(one)
+                        .collect::<Vec<serde_json::Value>>()
+                })
+                .unwrap_or_default(),
             "side": match self.ctx_side() {
                 Side::Left => "left",
                 Side::Right => "right",
@@ -751,5 +952,104 @@ mod tests {
         let tops = row_tops(&[row("a")], 20.0);
         // 第一行时 `mt` 会被夹到 0（`5 - 5`），面板外框正好落在卡片外框处。
         assert_eq!((tops[0] - PANEL_INSET).max(0.0), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod text_menu_tests {
+    use super::{text_menu_items, TextAct, TextMenuFlags};
+
+    fn flags(is_file: bool, has_selection: bool, can_paste: bool) -> TextMenuFlags {
+        TextMenuFlags {
+            is_file,
+            has_selection,
+            can_paste,
+        }
+    }
+
+    #[test]
+    fn no_selection_shows_only_paste_select_all_and_file_extra() {
+        let file_items = text_menu_items(flags(true, false, true));
+        assert_eq!(
+            file_items.iter().map(|i| i.act).collect::<Vec<_>>(),
+            vec![
+                TextAct::Paste,
+                TextAct::SelectAll,
+                TextAct::SelectAllExt
+            ],
+            "未选中文本时不出现复制/剪切/删除"
+        );
+        assert_eq!(
+            file_items.iter().map(|i| i.hint).collect::<Vec<_>>(),
+            vec![Some("Ctrl+V"), Some("Ctrl+A"), None]
+        );
+        assert!(file_items.iter().all(|i| i.usable));
+
+        let dir_items = text_menu_items(flags(false, false, true));
+        assert_eq!(
+            dir_items.iter().map(|i| i.act).collect::<Vec<_>>(),
+            vec![TextAct::Paste, TextAct::SelectAll],
+            "文件夹名不出现全选-含扩展名"
+        );
+    }
+
+    #[test]
+    fn selection_adds_copy_cut_delete_in_order() {
+        let items = text_menu_items(flags(true, true, true));
+        assert_eq!(
+            items.iter().map(|i| i.act).collect::<Vec<_>>(),
+            vec![
+                TextAct::Copy,
+                TextAct::Cut,
+                TextAct::Paste,
+                TextAct::Delete,
+                TextAct::SelectAll,
+                TextAct::SelectAllExt,
+            ]
+        );
+        assert_eq!(
+            items.iter().map(|i| i.hint).collect::<Vec<_>>(),
+            vec![
+                Some("Ctrl+C"),
+                Some("Ctrl+X"),
+                Some("Ctrl+V"),
+                Some("Delete"),
+                Some("Ctrl+A"),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn paste_always_listed_but_disabled_without_clipboard_text() {
+        let no_sel = text_menu_items(flags(true, false, false));
+        assert_eq!(
+            no_sel.iter().map(|i| i.act).collect::<Vec<_>>(),
+            vec![
+                TextAct::Paste,
+                TextAct::SelectAll,
+                TextAct::SelectAllExt
+            ]
+        );
+        let paste = no_sel.iter().find(|i| i.act == TextAct::Paste).unwrap();
+        assert!(!paste.usable, "剪贴板无文本时粘贴置灰不可点");
+        assert!(no_sel
+            .iter()
+            .filter(|i| i.act != TextAct::Paste)
+            .all(|i| i.usable));
+
+        let with_sel = text_menu_items(flags(false, true, false));
+        assert_eq!(
+            with_sel.iter().map(|i| i.act).collect::<Vec<_>>(),
+            vec![
+                TextAct::Copy,
+                TextAct::Cut,
+                TextAct::Paste,
+                TextAct::Delete,
+                TextAct::SelectAll,
+            ]
+        );
+        let paste = with_sel.iter().find(|i| i.act == TextAct::Paste).unwrap();
+        assert!(!paste.usable);
     }
 }

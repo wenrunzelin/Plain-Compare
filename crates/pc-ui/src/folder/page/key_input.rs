@@ -20,6 +20,16 @@ impl Shell {
     /// 这一层兜的是剩下的（`Ctrl+A` 这类"框里不处理、页面会处理"的键），
     /// 以及将来新加的输入框。**加输入框只改这一个函数**。
     pub(crate) fn text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.text_field_focused(window, cx) || self.text_view_focused(window, cx)
+    }
+
+    /// 焦点是不是落在**会自己处理文本编辑键的真实文本框**里
+    /// （地址栏左右两格、查找框、行内改名框）——不含文本比较视图。
+    ///
+    /// 用途：根节点**捕获阶段**的页面快捷键要先问这一句（`shell_shortcuts.rs`），
+    /// 否则 `Ctrl+C/X/V` / `Delete` 会被文件夹页快捷键抢走，导致改名框里粘贴名字
+    /// 变成粘贴文件条目（2026-12-23 搭档实报）。
+    pub(crate) fn text_field_focused(&self, window: &Window, cx: &App) -> bool {
         let addr = self.active_doc().is_some_and(|doc| {
             doc.addr_inputs
                 .iter()
@@ -30,9 +40,7 @@ impl Shell {
         let renaming = self.rename_edit().is_some_and(|e| {
             e.field.read(cx).focus_handle().is_focused(window)
         });
-        let text_focused = self.text_view_focused(window, cx);
         addr || renaming
-            || text_focused
             || self
                 .chrome()
                 .and_then(|c| c.find_box.as_ref())

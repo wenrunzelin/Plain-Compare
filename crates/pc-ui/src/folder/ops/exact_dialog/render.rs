@@ -2,6 +2,7 @@
 //! 与表格/进度行/按钮绘制。
 
 use super::*;
+use crate::foundation::dialog_keys::{self, K_CANCEL, K_CLOSE};
 
 impl Render for ExactDialogWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -36,6 +37,7 @@ impl Render for ExactDialogWindow {
 
         let buttons = vec![
             self.button(
+                K_CANCEL,
                 self.i18n.t(keys::PROMPT_CANCEL).to_string(),
                 running,
                 cx,
@@ -44,6 +46,7 @@ impl Render for ExactDialogWindow {
                 },
             ),
             self.button(
+                K_CLOSE,
                 self.i18n.t(keys::EXACT_CLOSE).to_string(),
                 true,
                 cx,
@@ -53,7 +56,7 @@ impl Render for ExactDialogWindow {
             ),
         ];
 
-        crate::progress::dialog_panel(
+        let panel = crate::progress::dialog_panel(
             &theme,
             &self.metrics,
             &self.ui_family,
@@ -61,7 +64,15 @@ impl Render for ExactDialogWindow {
             content,
             buttons,
             Some(self.focus_handle.clone()),
-        )
+        );
+        div()
+            .size_full()
+            .on_key_down(cx.listener(
+                |this: &mut Self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+                    this.handle_key(ev, window, cx);
+                },
+            ))
+            .child(panel)
     }
 }
 
@@ -355,13 +366,15 @@ impl ExactDialogWindow {
     /// `enabled` 为假只变灰、不吃点击。
     fn button(
         &self,
+        key: char,
         label: String,
         enabled: bool,
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Context<Self>, &mut Window) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
-        let base = crate::foundation::button::button_base(theme, enabled).child(label);
+        let base = crate::foundation::button::button_base(theme, enabled)
+            .child(dialog_keys::label_element(key, &label, false));
         if !enabled {
             return base.into_any_element();
         }

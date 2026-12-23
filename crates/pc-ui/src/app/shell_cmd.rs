@@ -86,7 +86,7 @@ impl Shell {
             CommandId::About => {
                 self.open_options_window_at(Some(crate::option_view::PAGE_ABOUT), cx)
             }
-            // 「帮助 → 帮助文档」直接打开随包 PDF；与关于页同名文件同一入口，
+            // 「帮助 → 帮助手册」直接打开随包 PDF；与关于页同名文件同一入口，
             // 缺失或系统打不开时用提示说明，不静默失败。
             CommandId::HelpDocs => self.open_help_docs(cx),
             CommandId::ToggleSessionTree => self.toggle_session_tree(cx),
@@ -248,9 +248,9 @@ impl Shell {
         }
     }
 
-    /// 主菜单「帮助 → 帮助文档」：打开 `resources/about/` 下的帮助 PDF。
+    /// 主菜单「帮助 → 帮助手册」：打开 `resources/about/` 下的帮助 PDF。
     ///
-    /// 与选项窗「关于」页的帮助文档按钮共用同一文件名；缺失或系统打不开时不静默，
+    /// 与选项窗「关于」页的帮助手册按钮共用同一文件名；缺失或系统打不开时不静默，
     /// 用提示说明原因，并把文件路径放进附注。
     fn open_help_docs(&mut self, cx: &mut Context<Self>) {
         let path = pc_platform::paths::about_dir().join(crate::app::options_window::HELP_PDF);

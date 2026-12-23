@@ -79,6 +79,9 @@ pub struct TextField {
     bare: bool,
     /// 多行：回车换行、按行渲染。描述与过滤条目用它。
     multiline: bool,
+    /// `Ctrl+A` 全选的终点（字符下标）。`None` = 选中整段文本；
+    /// 文件名行内编辑传"扩展名之前的主名终点"，与 F2 初始选区同口径。
+    select_all_end: Option<fn(&str) -> usize>,
     /// 最少显示几行（高度 = 行高 × 行数，内容再多也不撑高）。
     rows: usize,
     /// 多行时的滚动位置。
@@ -147,6 +150,7 @@ impl TextField {
             placeholder: String::new(),
             bare: false,
             multiline: false,
+            select_all_end: None,
             rows: 1,
             scroll: ScrollHandle::new(),
             bar_drag: crate::scroll::DragState::shared(),
@@ -200,6 +204,15 @@ impl TextField {
 
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
         self.placeholder = text.into();
+        self
+    }
+
+    /// 指定 `Ctrl+A` 全选的终点规则（字符下标）；不设 = 选到整段文本末尾。
+    ///
+    /// 文件名行内编辑用它在按 Ctrl+A 时选中整个名字文本（不含扩展名），
+    /// 与 F2 初始选区保持同一口径（2026-12-23 搭档定）。
+    pub fn select_all_end(mut self, end: Option<fn(&str) -> usize>) -> Self {
+        self.select_all_end = end;
         self
     }
 
@@ -428,6 +441,55 @@ impl TextField {
         self.splice(Some((a, b)), "");
         self.anchor = None;
         true
+    }
+
+    // ---- 文本右键菜单入口：与按键走同一套现成动作，不另写剪贴板/选区 ----
+
+    pub(crate) fn menu_copy(&mut self) {
+        let _ = self.copy_selection();
+    }
+
+    /// 当前有没有非空文本选区（右键文本菜单据此显隐复制/剪切/删除）。
+    pub(crate) fn has_selection(&self) -> bool {
+        self.sel_range().is_some()
+    }
+
+    pub(crate) fn menu_cut(&mut self, cx: &mut Context<Self>) {
+        let _ = self.cut_selection(cx);
+    }
+
+    pub(crate) fn menu_paste(&mut self, cx: &mut Context<Self>) {
+        let _ = self.paste_clipboard(cx);
+    }
+
+    /// 与 `Delete` 键同口径：有选区删选区，否则删光标后一个字符。
+    pub(crate) fn menu_delete(&mut self, cx: &mut Context<Self>) {
+        if self.delete_selection() {
+            self.marked = None;
+            cx.notify();
+            return;
+        }
+        let n = self.text.chars().count();
+        if self.caret < n {
+            let at = self.caret;
+            self.splice(Some((at, at + 1)), "");
+            self.marked = None;
+            cx.notify();
+        }
+    }
+
+    /// 全选（`with_ext = false`：按 `select_all_end`，文件名只选主名；`true`：含扩展名整段）。
+    pub(crate) fn menu_select_all(&mut self, with_ext: bool, cx: &mut Context<Self>) {
+        let n = self.text.chars().count();
+        let end = if with_ext {
+            n
+        } else {
+            self.select_all_end.map_or(n, |f| f(&self.text)).min(n)
+        };
+        self.anchor = Some(0);
+        self.caret = end;
+        self.reveal_caret();
+        cx.notify();
     }
 
     fn splice(&mut self, range: Option<(usize, usize)>, text: &str) {
@@ -719,12 +781,26 @@ impl Focusable for TextField {
 /// 三样**故意不吃**：
 /// - `enter` / `escape`：输入框的契约是"交给持有者提交 / 取消"（地址栏回车换路径、
 ///   查找框 `Esc` 收起）；吃掉等于把契约废掉；
-/// - `ctrl+a`：选区还没做（见模块头），吃掉就等于把页面的"全选本侧"抢走。
+/// - `ctrl+a`：不在本函数列，但由 `on_key_down` 自己处理并掐断冒泡（见 render.rs），
+///   根捕获阶段经 `field_claims_key` 让给输入框。
 pub(crate) fn field_owns_key(key: &str) -> bool {
     matches!(
         key,
         "left" | "right" | "up" | "down" | "home" | "end" | "backspace" | "delete"
     )
+}
+
+/// 页面级快捷键在**捕获阶段**先问这一句：焦点在文本框里时，框自己会处理的按键
+/// （光标/删除、`Ctrl+C/X/V`、`Ctrl+A`）必须让给框，不能被页面快捷键抢走。
+///
+/// 尤其 `Ctrl+C / Ctrl+V`：文件夹页的页面快捷键是复制/粘贴**条目**（内部剪贴板），
+/// 而行内改名框里同一对键是复制/粘贴**名称文本**（系统剪贴板）。
+/// `Ctrl+A` 在改名框里是"选中整个名字文本"（不含扩展名），同样没有歧义。
+/// 二者同时有效时以**名称文本优先**（搭档 2026-12-23 定：先选中条目才能编辑名称）。
+pub(crate) fn field_claims_key(key: &str, control: bool) -> bool {
+    field_owns_key(key)
+        || clip_op(key, control).is_some()
+        || (control && key.eq_ignore_ascii_case("a"))
 }
 
 /// 文本剪贴板的三个动作（`Ctrl+C` / `Ctrl+X` / `Ctrl+V`）。
@@ -749,6 +825,13 @@ fn clip_op(key: &str, control: bool) -> Option<ClipOp> {
     } else {
         None
     }
+}
+
+/// 系统剪贴板里有没有**可粘贴进单行输入框**的文本（右键菜单"粘贴"可用性用）。
+pub(crate) fn clipboard_has_text() -> bool {
+    pc_platform::clipboard::read_text()
+        .and_then(|raw| paste_text_for(&raw, false))
+        .is_some()
 }
 
 /// 按字符下标切出选区文本（中文/emoji 按字符，不按字节或 UTF-16 码元）。
@@ -834,7 +917,9 @@ impl DumpState for TextField {
 
 #[cfg(test)]
 mod tests {
-    use super::{clip_op, field_owns_key, paste_text_for, selection_text_of, ClipOp};
+    use super::{
+        clip_op, field_claims_key, field_owns_key, paste_text_for, selection_text_of, ClipOp,
+    };
 
     /// Ctrl+C / Ctrl+X / Ctrl+V 归文本控件；没按 Ctrl 的 c/x/v 是普通字符，Ctrl+A 仍归全选。
     #[test]
@@ -899,6 +984,22 @@ mod tests {
     fn plain_characters_are_not_claimed_here() {
         assert!(!field_owns_key("a"));
         assert!(!field_owns_key("f5"));
+    }
+
+    /// 焦点在改名/地址栏/查找框时，页面捕获阶段必须让给输入框的键集合：
+    /// 文本剪贴板三键、全选、光标/删除键。
+    #[test]
+    fn field_claims_clipboard_select_all_and_editing_keys() {
+        for k in ["c", "C", "x", "v"] {
+            assert!(field_claims_key(k, true), "Ctrl+{k} 归输入框");
+            assert!(!field_claims_key(k, false), "不带 Ctrl 的 {k} 是打字");
+        }
+        assert!(field_claims_key("a", true), "Ctrl+A 在编辑名称时选中名称文本，归输入框");
+        assert!(!field_claims_key("a", false));
+        assert!(field_claims_key("delete", false));
+        assert!(field_claims_key("left", false));
+        assert!(!field_claims_key("f5", false));
+        assert!(!field_claims_key("d", true), "Ctrl+D 仍归页面（无歧义文件操作）");
     }
 }
 

@@ -289,6 +289,8 @@ pub struct PasteReport {
     pub last_error: Option<crate::Msg>,
     /// 剪切的源没删掉的条目（数据一份不少，告知用户自己收尾）。
     pub sources_kept: Vec<String>,
+    /// 剪切后**因此变空**而被清理掉的文件夹数（按可见文件操作后的收尾）。
+    pub pruned: usize,
 }
 
 impl PasteReport {
@@ -616,6 +618,28 @@ pub fn execute_paste(
     cancel: &CancelToken,
     on_progress: &mut dyn FnMut(CopyProgress),
 ) -> PasteReport {
+    execute_paste_with_prune(
+        fs, src_root, dst_root, items, dest, is_cut, &[], stamp, cancel, on_progress,
+    )
+}
+
+/// 同 [`execute_paste`]，另带**剪切后要清理的空文件夹候选**（相对源根的目录 rel）。
+///
+/// 清理只调用 `remove_dir`（非空必失败），所以隐藏的相同文件还在的文件夹不会被删；
+/// 候选按深到浅排，子目录先删，父目录才有机会变空。
+#[allow(clippy::too_many_arguments)]
+pub fn execute_paste_with_prune(
+    fs: &dyn OpFs,
+    src_root: &str,
+    dst_root: &str,
+    items: &[RowRef],
+    dest: &PasteDest,
+    is_cut: bool,
+    prune_dirs: &[String],
+    stamp: &str,
+    cancel: &CancelToken,
+    on_progress: &mut dyn FnMut(CopyProgress),
+) -> PasteReport {
     let plan = plan_paste(fs, src_root, dst_root, items, dest, is_cut);
     // 预演与执行之间隔着一个确认框，那几秒里目标盘可能被占满。
     // 清单生成失败还照清单写，等于把预检废掉。
@@ -663,6 +687,9 @@ pub fn execute_paste(
             let e = &seg[0];
             let src = join_rel(src_root, &e.src_rel);
             let dst = join_rel(dst_root, &e.dst_rel);
+            // 按可见文件剪切时顶层项可以是深层文件：目标父目录可能还不存在，
+            // 同卷改名不会替我们创建它（跨卷复制由 `safe_copy_file` 建）。
+            let _ = fs.force_dir(crate::fileops::parent_dir_of(&dst));
             // 执行期护栏：预演之后目标可能冒出来了 —— 与预演同一条口径，不覆盖。
             if fs.attr(&dst).exists {
                 report.counts.blocked += 1;
@@ -836,7 +863,29 @@ pub fn execute_paste(
         }
     }
 
+    if is_cut && !report.cancelled && !prune_dirs.is_empty() {
+        report.pruned = prune_empty_dirs(fs, src_root, prune_dirs);
+    }
     report
+}
+
+/// 清理**因此变空**的文件夹：按路径深度从深到浅尝试 `remove_dir`。
+///
+/// `remove_dir` 按 `OpFs` 的契约只删空目录（非空返回 `false`），
+/// 所以隐藏的同名文件、没删掉的文件都会让它自然失败，不需要在这里重新判断。
+fn prune_empty_dirs(fs: &dyn OpFs, root: &str, dirs: &[String]) -> usize {
+    let depth = |s: &str| s.matches('/').count();
+    let mut sorted: Vec<&String> = dirs.iter().filter(|d| !d.is_empty()).collect();
+    sorted.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| a.cmp(b)));
+    sorted.dedup();
+    let mut n = 0usize;
+    for rel in sorted {
+        let path = join_rel(root, rel);
+        if fs.attr(&path).is_dir && fs.remove_dir(&path) {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// 进度记账的上下文。单独成结构而不是四个参数：调用点会变成一串没人读得懂的数字。
@@ -1036,6 +1085,8 @@ pub struct DeleteReport {
     pub guarded_list: Vec<String>,
     /// 预演时逐条的体量（确认框用它列清单）。
     pub items: Vec<DeleteItem>,
+    /// 删除后**因此变空**而被清理掉的文件夹数（按可见文件操作后的收尾）。
+    pub pruned: usize,
     /// 中止时的结论（键 + 参数）。
     pub last_error: Option<crate::Msg>,
 }
@@ -1226,6 +1277,26 @@ pub fn execute_delete(
     cancel: &CancelToken,
     on_progress: &mut dyn FnMut(CopyProgress),
 ) -> DeleteReport {
+    execute_delete_with_prune(
+        fs, roots, root, items, &[], mode, cancel, on_progress,
+    )
+}
+
+/// 同 [`execute_delete`]，另带**删除后要清理的空文件夹候选**（相对 `root` 的目录 rel）。
+///
+/// 用 `remove_dir` 只删真正空的目录，非空（含被视图过滤器隐藏的相同文件）自然失败；
+/// 按深到浅逐个尝试，不会因隐藏文件还在而误删父目录。
+#[allow(clippy::too_many_arguments)]
+pub fn execute_delete_with_prune(
+    fs: &dyn OpFs,
+    roots: (&str, &str),
+    root: &str,
+    items: &[RowRef],
+    prune_dirs: &[String],
+    mode: DeleteMode,
+    cancel: &CancelToken,
+    on_progress: &mut dyn FnMut(CopyProgress),
+) -> DeleteReport {
     let mut report = DeleteReport::empty_ok();
     if root.trim().is_empty() {
         report.ok = false;
@@ -1321,6 +1392,9 @@ pub fn execute_delete(
 
     if !report.cancelled {
         report.ok = report.failed == 0;
+        if !prune_dirs.is_empty() {
+            report.pruned = prune_empty_dirs(fs, root, prune_dirs);
+        }
     }
     report
 }

@@ -67,6 +67,18 @@ impl PromptButton {
         }
     }
 
+    /// 按钮的字母快捷键（同一提示内互不重复；大写显示）。
+    pub const fn accelerator(self) -> char {
+        match self {
+            Self::Ok => 'O',
+            Self::Cancel => 'C',
+            Self::Yes => 'Y',
+            Self::No => 'N',
+            Self::SaveReload => 'S',
+            Self::DiscardReload => 'D',
+        }
+    }
+
     /// 主按钮（回车默认触发）。每个提示**恰好一个**主按钮，
     /// 由 `buttons()` 的顺序保证（主按钮排第一）。
     pub const fn is_primary(self) -> bool {

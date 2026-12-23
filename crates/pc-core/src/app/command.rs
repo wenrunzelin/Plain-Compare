@@ -203,7 +203,7 @@ pub enum CommandId {
     // ---- 帮助 ----
     /// 关于本程序。
     About,
-    /// 打开帮助文档（随包 PDF）。
+    /// 打开帮助手册（随包 PDF）。
     HelpDocs,
     /// 检查更新。
     CheckUpdate,
@@ -728,7 +728,7 @@ impl CommandId {
             Self::CopyToLeft => "ctrl-shift-left",
             // 没有快捷键的那些——**每一条都写清楚为什么**：
             // - 关于：不是用户每天要做的事，占了键位就是让真命令少一个顺手键；
-            // - 帮助文档：菜单与选项窗「关于」页都有入口，不占键位；
+            // - 帮助手册：菜单与选项窗「关于」页都有入口，不占键位；
             // - 返回主页：主页是基座，回来靠关会话（Ctrl+W），不需要单独的键；
             // - 提示框：诊断命令，不给菜单也不占键位（`--diag-dispatch show_prompt` 可触发）。
             Self::BackHome | Self::About | Self::HelpDocs | Self::ShowPrompt => "",
@@ -921,8 +921,8 @@ impl CommandId {
             // 「打开会话…」是二级菜单容器（点它只展开列表，自己不执行动作）。
             // 右键菜单注册：界面入口在选项窗那一页，菜单这条撤了；功能属 M6（写注册表）。
             Self::OpenSession | Self::RegisterShellMenu => CommandState::Planned,
-            // 文件夹比较的操作 / 编辑 / 搜索 / 重命名 / 默认设置 / 更新：
-            // **菜单与工具栏里先占位**，点一下告诉用户"还没做"（见 `CommandState` 的说明）。
+            // 以下尚未实现（`Planned`）：其中「检查更新」暂不挂任何菜单，
+            // 等真正接上实现后再挂回「帮助」组；其余仍在选项窗或将来入口，不占主菜单。
             // 文件操作要先过 M5 那条闸门，不是"接个回调"就能开的。
             // 对齐类五条（P7b）已接线：见 `pc_ui::align_ops`。
             // 它们会写盘（粘贴 / 删除），走的是**对齐类**那条闸门与确认框，
@@ -1040,7 +1040,9 @@ impl CommandId {
             | Self::OpenFolderDefaults
             | Self::OpenTextDefaults => None,
             Self::ToggleTheme => None,
-            Self::About | Self::HelpDocs | Self::CheckUpdate => Some(k::MENU_HELP),
+            Self::About | Self::HelpDocs => Some(k::MENU_HELP),
+            // 检查更新尚未实现：先不挂进任何菜单，等真正接上实现再挂回「帮助」组。
+            Self::CheckUpdate => None,
             // 诊断命令不进用户菜单，也不占键位（`--diag-dispatch show_prompt` 可触发）。
             Self::ShowPrompt => None,
             // 算法选择只在**文件列表右键菜单**里（04-§5.2.1 头三项），不进主菜单与工具栏。
@@ -1222,7 +1224,7 @@ impl CommandId {
             | Self::TextSave
             | Self::TextUndo
             | Self::TextRedo => matches!(page, MenuPage::TextCompare),
-            // 「注销右键菜单」「默认设置」两条、「检查更新」：**只给文件夹比较页**。
+            // 「注销右键菜单」「默认设置」两条：**只给文件夹比较页**。
             //
             // ⚠ 定稿 §5.1 的主页菜单里也有这几项，但**主页不是这一档的作业面**：
             // 会话页的菜单已经收口并逐项校过，多出来的项等于把已定稿的样子改回去
@@ -1231,7 +1233,6 @@ impl CommandId {
             Self::UnregisterShellMenu
             | Self::OpenFolderDefaults
             | Self::OpenTextDefaults
-            | Self::CheckUpdate
             | Self::RenameItem => matches!(page, MenuPage::FolderCompare),
             _ => true,
         }
@@ -1689,7 +1690,7 @@ mod tests {
                 "filter_same",
                 "filter_unique",
                 "find_text",
-                // 帮助文档：主菜单与关于页都有入口，不占键位。
+                // 帮助手册：主菜单与关于页都有入口，不占键位。
                 "help_docs",
                 // 强制覆盖两条：只在主菜单「操作」里，不给键位（旧栈也没有）。
                 "overwrite_to_left",

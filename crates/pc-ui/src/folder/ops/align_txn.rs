@@ -21,6 +21,8 @@ pub(crate) struct PasteArgs {
     /// 目标侧**名字**（0/1）。
     pub dst: usize,
     pub is_cut: bool,
+    /// 剪切成功后要尝试清理的空文件夹候选（相对源根；只删真正变空的目录）。
+    pub prune_dirs: Vec<String>,
 }
 
 /// 删除这一次的参数。
@@ -30,6 +32,8 @@ pub(crate) struct DeleteArgs {
     pub roots: (String, String),
     pub root: String,
     pub items: Vec<RowRef>,
+    /// 删除成功后要尝试清理的空文件夹候选（相对 `root`）。
+    pub prune_dirs: Vec<String>,
     /// 用户配置的删除方式（`file_ops.delete_mode`）；`Recycle` 时还要看预演是否
     /// 遇到不支持回收站的位置，那才需要用户拍板。
     pub mode: DeleteMode,
@@ -51,11 +55,13 @@ pub(crate) enum AlignJob {
         items: Vec<RowRef>,
         dest: PasteDest,
         is_cut: bool,
+        prune_dirs: Vec<String>,
     },
     Delete {
         roots: (String, String),
         root: String,
         items: Vec<RowRef>,
+        prune_dirs: Vec<String>,
         mode: DeleteMode,
     },
 }
@@ -249,6 +255,7 @@ impl AlignTxn {
                 items: a.items.clone(),
                 dest: a.dest.clone(),
                 is_cut: a.is_cut,
+                prune_dirs: a.prune_dirs.clone(),
             },
             Kind::Delete(a) => {
                 // 用户配置的方式直接生效；只有「回收站优先」档遇到不支持的位置、
@@ -261,6 +268,7 @@ impl AlignTxn {
                     roots: a.roots.clone(),
                     root: a.root.clone(),
                     items: a.items.clone(),
+                    prune_dirs: a.prune_dirs.clone(),
                     mode,
                 }
             }
@@ -352,6 +360,7 @@ impl AlignTxn {
                 "failed": r.counts.failed,
                 "moved": r.counts.moved,
                 "sources_kept": r.sources_kept.len(),
+                "pruned": r.pruned,
             })),
             "delete_done": self.delete_done.as_ref().map(|r| serde_json::json!({
                 "ok": r.ok,
@@ -361,6 +370,7 @@ impl AlignTxn {
                 "purged": r.purged,
                 "forced": r.forced,
                 "guarded": r.guarded,
+                "pruned": r.pruned,
             })),
         })
     }
@@ -403,6 +413,7 @@ mod tests {
             dest: PasteDest::Mirror,
             dst: 1,
             is_cut: false,
+            prune_dirs: Vec::new(),
         })
     }
 
@@ -415,6 +426,7 @@ mod tests {
             roots: ("L".into(), "R".into()),
             root: "L".into(),
             items: vec![item("sub", true)],
+            prune_dirs: Vec::new(),
             mode,
             asks_permanent,
         })

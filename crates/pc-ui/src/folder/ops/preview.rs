@@ -355,6 +355,7 @@ mod tests {
             dest: PasteDest::Mirror,
             dst: 1,
             is_cut: false,
+            prune_dirs: Vec::new(),
         };
         let Preview::Ready(plan) = preview_paste(&fs, &paste_args, &cancel) else {
             panic!("未取消应出粘贴计划");
@@ -366,6 +367,7 @@ mod tests {
             roots: ("/L".into(), "/R".into()),
             root: "/L".into(),
             items: vec![item("sub", true)],
+            prune_dirs: Vec::new(),
             mode: DeleteMode::Recycle,
             asks_permanent: false,
         };

@@ -33,6 +33,7 @@ use pc_core::{ConflictMode, CopyReport, DumpState, FontRole, Role, RowRef};
 use crate::folder::ops::copy_txn::{copy_result_is_clean, CopyArgs, CopyConfirm};
 use crate::folder::ops::slot::WriteTicket;
 use crate::folder::ops::{CopyTxn, TxnPhase};
+use crate::foundation::dialog_keys::{self, K_CANCEL, K_CLOSE, K_NO, K_YES};
 use crate::i18n::I18n;
 use crate::{Metrics, Shell, Theme};
 
@@ -542,7 +543,7 @@ impl Render for CopyDialogWindow {
             .children(done_block)
             .into_any_element();
 
-        crate::progress::dialog_panel(
+        let panel = crate::progress::dialog_panel(
             &theme,
             &self.metrics,
             &self.ui_family,
@@ -550,7 +551,15 @@ impl Render for CopyDialogWindow {
             content,
             buttons,
             Some(self.focus_handle.clone()),
-        )
+        );
+        div()
+            .size_full()
+            .on_key_down(cx.listener(
+                |this: &mut Self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+                    this.handle_key(ev, window, cx);
+                },
+            ))
+            .child(panel)
     }
 }
 
@@ -660,6 +669,7 @@ impl CopyDialogWindow {
         match self.txn.phase() {
             TxnPhase::Confirm if self.txn.blocked().is_some() => {
                 out.push(self.button(
+                    K_CLOSE,
                     self.i18n.t(keys::DLG_COPY_CLOSE).to_string(),
                     cx,
                     |this, cx, window| {
@@ -670,6 +680,7 @@ impl CopyDialogWindow {
             TxnPhase::Confirm => {
                 // 「否」在左、「是」在右：与系统对话框一致的读法顺序。
                 out.push(self.button(
+                    K_NO,
                     self.i18n.t(keys::PROMPT_NO).to_string(),
                     cx,
                     |this, cx, window| {
@@ -677,6 +688,7 @@ impl CopyDialogWindow {
                     },
                 ));
                 out.push(self.button(
+                    K_YES,
                     self.i18n.t(keys::PROMPT_YES).to_string(),
                     cx,
                     |this, cx, window| this.confirm(cx, window),
@@ -684,6 +696,7 @@ impl CopyDialogWindow {
             }
             TxnPhase::Running => {
                 out.push(self.button(
+                    K_CANCEL,
                     self.i18n.t(keys::PROMPT_CANCEL).to_string(),
                     cx,
                     |this, cx, _window| this.cancel_running(cx),
@@ -691,6 +704,7 @@ impl CopyDialogWindow {
             }
             TxnPhase::Done => {
                 out.push(self.button(
+                    K_CLOSE,
                     self.i18n.t(keys::DLG_COPY_CLOSE).to_string(),
                     cx,
                     |this, cx, window| {
@@ -700,6 +714,58 @@ impl CopyDialogWindow {
             }
         }
         out
+    }
+
+    /// 按钮字母快捷键 / 回车 / Esc 的统一入口（与鼠标按钮走同一条动作）。
+    fn handle_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let phase = self.txn.phase();
+        let key = ev.keystroke.key.as_str();
+        let blocked = phase == TxnPhase::Confirm && self.txn.blocked().is_some();
+        if key == "escape" {
+            if phase == TxnPhase::Running {
+                self.cancel_running(cx);
+            } else {
+                self.close(window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if key == "enter" {
+            match phase {
+                TxnPhase::Confirm if blocked => self.close(window, cx),
+                TxnPhase::Confirm => self.confirm(cx, window),
+                TxnPhase::Done => self.close(window, cx),
+                TxnPhase::Running => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if phase == TxnPhase::Running {
+            if dialog_keys::matches(ev, K_CANCEL, false) {
+                self.cancel_running(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if blocked || phase == TxnPhase::Done {
+            if dialog_keys::matches(ev, K_CLOSE, false) {
+                self.close(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if dialog_keys::matches(ev, K_NO, false) {
+            self.close(window, cx);
+            cx.stop_propagation();
+        } else if dialog_keys::matches(ev, K_YES, false) {
+            self.confirm(cx, window);
+            cx.stop_propagation();
+        }
     }
 
     /// 关窗。执行中不许关（那时的"取消"是另一颗按钮）——真按 X 也由 `Drop` 兜底取消。
@@ -713,6 +779,7 @@ impl CopyDialogWindow {
     /// 一个按钮（统一按钮外观见 `common::button::button_base`）。
     fn button(
         &self,
+        key: char,
         label: String,
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Context<Self>, &mut Window) + 'static,
@@ -728,7 +795,7 @@ impl CopyDialogWindow {
             },
         );
         crate::foundation::button::button_base(theme, true)
-            .child(label)
+            .child(dialog_keys::label_element(key, &label, false))
             .on_mouse_down(MouseButton::Left, handler)
             .into_any_element()
     }

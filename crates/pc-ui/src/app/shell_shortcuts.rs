@@ -78,6 +78,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // 第三站优先：焦点在真实文本框（改名框 / 地址栏 / 查找框）里时，
+        // 框自己会处理的键（`Ctrl+C/X/V`、`Ctrl+A`、光标/删除）不许被页面快捷键抢走——
+        // 否则 F2 改名框里 Ctrl+C/Ctrl+V 会走到文件夹页的条目剪贴板（2026-12-23 实报）。
+        if self.text_field_focused(window, cx)
+            && crate::input::field_claims_key(
+                ev.keystroke.key.as_str(),
+                ev.keystroke.modifiers.control,
+            )
+        {
+            return false;
+        }
         let binding = ev.keystroke.unparse();
         let id = self
             .shortcuts

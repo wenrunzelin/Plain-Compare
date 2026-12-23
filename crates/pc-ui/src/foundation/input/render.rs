@@ -329,12 +329,10 @@ impl Render for TextField {
                             }
                         }
                     }
-                    // 全选（`Ctrl+A`）：单行框也要能"整个路径选中再重打"。
+                    // 全选（`Ctrl+A`）：单行框也要能"整个路径选中再重打"；
+                    // 文件名行内编辑只选到主名终点（扩展名不选），与 F2 初始选区同口径。
                     "a" if ev.keystroke.modifiers.control => {
-                        this.anchor = Some(0);
-                        this.caret = this.text.chars().count();
-                        this.reveal_caret();
-                        cx.notify();
+                        this.menu_select_all(false, cx);
                         cx.stop_propagation();
                     }
                     // 四个移动键：**按住 Shift 就是扩选**（锚点钉在原处，光标走）。

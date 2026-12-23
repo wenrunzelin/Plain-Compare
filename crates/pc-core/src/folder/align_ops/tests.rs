@@ -615,6 +615,106 @@ fn delete_never_touches_a_comparison_root() {
     assert!(rep.ok, "按规则不删不算失败");
 }
 
+/// 按可见文件删除后的收尾：只清**真正变空**的目录；目录里还有被视图过滤隐藏的
+/// 相同文件时，`remove_dir` 自然失败，父目录不会被误删。
+#[test]
+fn delete_with_prune_cleans_only_truly_empty_folders() {
+    let fs = pair();
+    fs.file("/L/sub/a.txt", b"a", 100)
+        .file("/L/sub/deep/b.txt", b"b", 100)
+        .file("/L/sub/hidden_same.txt", b"h", 100);
+    let cancel = CancelToken::new();
+    let rep = execute_delete_with_prune(
+        &fs,
+        ("/L", "/R"),
+        "/L",
+        &items(&[("sub/a.txt", false), ("sub/deep/b.txt", false)]),
+        &["sub".to_string(), "sub/deep".to_string()],
+        DeleteMode::Permanent,
+        &cancel,
+        &mut |_| {},
+    );
+    assert!(rep.ok);
+    assert_eq!(rep.files, 2);
+    assert_eq!(rep.pruned, 1, "deep 空了被清掉；sub 里还有隐藏文件");
+    assert!(!fs.has("/L/sub/deep"));
+    assert!(fs.has("/L/sub/hidden_same.txt"), "隐藏的相同文件一个都不能动");
+    assert!(fs.has("/L/sub"), "非空父目录不能删");
+}
+
+/// 所选文件夹下可见文件全部删掉且目录真的空了 → 所选文件夹自身也清理掉。
+#[test]
+fn delete_with_prune_removes_selected_folder_when_it_becomes_empty() {
+    let fs = pair();
+    fs.file("/L/sub/only.txt", b"x", 1);
+    let cancel = CancelToken::new();
+    let rep = execute_delete_with_prune(
+        &fs,
+        ("/L", "/R"),
+        "/L",
+        &items(&[("sub/only.txt", false)]),
+        &["sub".to_string()],
+        DeleteMode::Permanent,
+        &cancel,
+        &mut |_| {},
+    );
+    assert!(rep.ok);
+    assert_eq!(rep.pruned, 1);
+    assert!(!fs.has("/L/sub/only.txt"));
+    assert!(!fs.has("/L/sub"), "空了的所选文件夹自身也清掉");
+}
+
+/// 剪切可见文件：目标父目录按需创建，源侧空目录按候选清理，藏在目录里的
+/// 相同文件同样保住父目录。
+#[test]
+fn cut_paste_with_prune_creates_target_parent_and_cleans_empty_source() {
+    let fs = pair();
+    fs.file("/L/sub/a.txt", b"a", 100);
+    let cancel = CancelToken::new();
+    let rep = execute_paste_with_prune(
+        &fs,
+        "/L",
+        "/R",
+        &items(&[("sub/a.txt", false)]),
+        &mirror(),
+        true,
+        &["sub".to_string()],
+        "S",
+        &cancel,
+        &mut |_| {},
+    );
+    assert!(rep.ok);
+    assert_eq!(rep.counts.moved, 1);
+    assert_eq!(rep.pruned, 1);
+    assert_eq!(fs.body("/R/sub/a.txt").as_deref(), Some(&b"a"[..]));
+    assert!(!fs.has("/L/sub"), "源侧空目录被清理");
+}
+
+#[test]
+fn cut_paste_with_prune_keeps_source_folder_with_hidden_file() {
+    let fs = pair();
+    fs.file("/L/sub/a.txt", b"a", 100)
+        .file("/L/sub/hidden.txt", b"h", 100);
+    let cancel = CancelToken::new();
+    let rep = execute_paste_with_prune(
+        &fs,
+        "/L",
+        "/R",
+        &items(&[("sub/a.txt", false)]),
+        &mirror(),
+        true,
+        &["sub".to_string()],
+        "S",
+        &cancel,
+        &mut |_| {},
+    );
+    assert!(rep.ok);
+    assert_eq!(rep.pruned, 0);
+    assert!(fs.has("/L/sub/hidden.txt"));
+    assert!(fs.has("/L/sub"));
+    assert!(!fs.has("/L/sub/a.txt"));
+}
+
 #[test]
 fn delete_plan_lists_each_item_with_its_size() {
     let fs = pair();

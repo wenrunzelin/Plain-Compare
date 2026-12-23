@@ -22,7 +22,7 @@
 
 use gpui::*;
 use pc_core::lang::LangPack;
-use pc_core::prompt::{PromptButton, PromptRequest};
+use pc_core::prompt::{PromptButton, PromptKind, PromptRequest};
 use pc_core::{DumpState, FontRole, Role};
 
 use crate::i18n::I18n;
@@ -154,6 +154,8 @@ impl Render for PromptWindow {
         // 2026-12-18 统一按钮风格：与选项窗一致，走 `common::button::button_base`
         // （Surface 底 + Border 边框 + Accent 字），主/次不再靠填色分两套外观；
         // 回车仍触发第一颗（`buttons()` 主按钮），行为不在这里。
+        // 按钮字母快捷键：有输入框的提示（Input）要 Alt+字母，其余直接按字母。
+        let needs_alt = matches!(self.req.kind, PromptKind::Input);
         let buttons: Vec<AnyElement> = self
             .req
             .buttons()
@@ -162,7 +164,11 @@ impl Render for PromptWindow {
                 let btn = *b;
                 let label = self.i18n.t(btn.label_key()).to_string();
                 crate::foundation::button::button_base(theme, true)
-                    .child(label)
+                    .child(crate::foundation::dialog_keys::label_element(
+                        btn.accelerator(),
+                        &label,
+                        needs_alt,
+                    ))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(
@@ -203,7 +209,25 @@ impl Render for PromptWindow {
                         }
                         cx.stop_propagation();
                     }
-                    _ => {}
+                    _ => {
+                        let needs_alt = matches!(this.req.kind, PromptKind::Input);
+                        if let Some(btn) = this
+                            .req
+                            .buttons()
+                            .iter()
+                            .copied()
+                            .find(|b| {
+                                crate::foundation::dialog_keys::matches(
+                                    ev,
+                                    b.accelerator(),
+                                    needs_alt,
+                                )
+                            })
+                        {
+                            this.pick(btn, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }
                 }
             },
         ))
