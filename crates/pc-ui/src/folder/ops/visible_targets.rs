@@ -104,6 +104,21 @@ pub(crate) fn resolve(
     }
 }
 
+/// 某一项与剪贴板里待搬的树是否重叠：等于剪贴板项、在某个剪贴板项之下，
+/// 或者**本身是某个剪贴板项的祖先目录**。
+///
+/// 第三项不能少：`clip_selected` 交出来的剪贴板存的是展开后的**文件**
+/// （[`resolve`] 只产出文件，目录不进剪贴板）。用户复制一个目录后保持选中直接粘贴时，
+/// 选中的正是这些文件的祖先目录；若只判「选中项在剪贴板项之下」，就会误判成
+/// 「没指定落点」→ `Into(自己)` → 每个文件都落到原位、全部 `Blocked` → 统计为 0。
+/// 凡是与待搬树重叠的选中项都不能当落点（交给默认的镜像到对侧）。
+pub(crate) fn overlaps_clip(rel: &str, items: &[RowRef]) -> bool {
+    !rel.is_empty()
+        && items.iter().any(|i| {
+            i.rel == rel || dir_prefix_of(&i.rel, rel) || dir_prefix_of(rel, &i.rel)
+        })
+}
+
 /// 最近的（路径最深的）选中文件夹祖先。
 fn owner_of<'a>(dirs: &[&'a str], rel: &str) -> Option<&'a str> {
     dirs.iter()
@@ -461,5 +476,77 @@ mod tests {
         let sel = select(&rows, &["sub"], SelSide::Left);
         let got = resolve(&rows, &sel, SelSide::Left, None, ViewFilter::All);
         assert!(got.items.is_empty(), "该侧不存在的占位行不算可操作文件");
+    }
+
+    /// 全独有目录：不论选中是点选、框选还是算法落选，目标集都是同一批文件。
+    ///
+    /// 模型只有一套：会话规则在建树时已过滤 → 视图过滤器在展开选中目录时按同一
+    /// `ViewFilter` 判定 → 折叠只是展开态。各入口只负责造选中集，不各自判断一次。
+    #[test]
+    fn selection_from_any_gesture_resolves_to_same_targets() {
+        use crate::folder::selection::SelSide;
+        let rows = vec![
+            row("onlydir", true),
+            row("onlydir/a.txt", false),
+            row("onlydir/b.txt", false),
+            row("other", true),
+        ];
+        let mut tree = root(vec![
+            node(
+                "onlydir",
+                true,
+                RowStatus::LeftOnly,
+                true,
+                false,
+                vec![
+                    node("onlydir/a.txt", false, RowStatus::LeftOnly, true, false, vec![]),
+                    node("onlydir/b.txt", false, RowStatus::LeftOnly, true, false, vec![]),
+                ],
+            ),
+            node("other", true, RowStatus::Same(Resolution::Meta), true, true, vec![]),
+        ]);
+        tree.has_right = true;
+
+        let mut by_click = Selection::default();
+        by_click.click(&rows, 0, SelSide::Left, false, false);
+        let mut by_drag = Selection::default();
+        by_drag.drag_band(&rows, Some((0, 1)), SelSide::Left);
+        let mut by_algorithm = Selection::default();
+        by_algorithm.select_keys([("onlydir".to_string(), "both")], SelSide::Left);
+
+        // 折叠态：rows 只有目录行；展开态再加两行子项，选中仍只在目录行上。
+        let collapsed = &rows[..1];
+        for (name, sel, rws) in [
+            ("click", &by_click, &rows[..]),
+            ("drag", &by_drag, &rows[..]),
+            ("algorithm", &by_algorithm, &rows[..]),
+            ("click-collapsed", &by_click, collapsed),
+        ] {
+            let got = resolve(rws, sel, SelSide::Left, Some(&tree), ViewFilter::All);
+            assert_eq!(
+                rels(&got),
+                vec!["onlydir/a.txt", "onlydir/b.txt"],
+                "{name} 入口应落到同一批文件"
+            );
+        }
+    }
+
+    #[test]
+    fn clip_overlap_treats_selected_ancestor_dir_as_part_of_clip_tree() {
+        let files = vec![
+            RowRef { rel: "onlydir/a.txt".into(), is_dir: false },
+            RowRef { rel: "onlydir/b.txt".into(), is_dir: false },
+        ];
+        // 复制目录后剪贴板里是它下面的文件：选中它本身再粘贴属于「同一棵树」，不能当落点。
+        assert!(overlaps_clip("onlydir", &files));
+        assert!(overlaps_clip("onlydir/a.txt", &files));
+        // 无关目录 / 更深一层的新目录仍可当落点（往里面粘）。
+        assert!(!overlaps_clip("other", &files));
+        assert!(!overlaps_clip("onlydir/sub", &files));
+        assert!(!overlaps_clip("", &files));
+        // 剪贴板里带目录项（旧形态）时，它下面的目录同样算重叠。
+        let with_dir = vec![RowRef { rel: "onlydir".into(), is_dir: true }];
+        assert!(overlaps_clip("onlydir", &with_dir));
+        assert!(overlaps_clip("onlydir/sub", &with_dir));
     }
 }

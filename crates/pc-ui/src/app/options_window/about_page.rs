@@ -13,9 +13,9 @@ use super::*;
 const HOMEPAGE_URL: &str = "https://github.com/wenrunzelin/Plain-Compare";
 const DOWNLOAD_URL: &str = "https://github.com/wenrunzelin/Plain-Compare/releases";
 // `HELP_PDF` 由 `options_window` 模块统一提供（主菜单「帮助 → 帮助手册」也用）。
-const TECH_PDF: &str = "PlainCompare-TechManual-0.1.1-zh-CN.pdf";
-const LICENSE_PDF: &str = "PlainCompare-License-0.1.1.pdf";
-const THIRD_PARTY_PDF: &str = "PlainCompare-ThirdPartyLicenses-0.1.1.pdf";
+const TECH_PDF: &str = "PlainCompare-TechManual-0.1.2-zh-CN.pdf";
+const LICENSE_PDF: &str = "PlainCompare-License.pdf";
+const THIRD_PARTY_PDF: &str = "PlainCompare-ThirdPartyLicenses.pdf";
 const QQ_GROUP: &str = "724835925";
 
 impl OptionsWindow {

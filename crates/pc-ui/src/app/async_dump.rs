@@ -397,6 +397,7 @@ impl Shell {
                 | CommandId::PasteItems
                 | CommandId::DeleteItems
                 | CommandId::RenameItem
+                | CommandId::UndoFileOp
                 | CommandId::ToggleWsDiff
                 | CommandId::SwapSides
                 | CommandId::FindText
@@ -416,6 +417,12 @@ impl Shell {
                 | CommandId::EditSession
                 | CommandId::BackHome
                 | CommandId::CloseAllSessions
+                | CommandId::CopyToRight
+                | CommandId::CopyToLeft
+                | CommandId::CopyUniqueToOther
+                | CommandId::CopyNewerToOther
+                | CommandId::OverwriteToRight
+                | CommandId::OverwriteToLeft
         ) {
             self.dispatch(id, cx);
             cx.notify();

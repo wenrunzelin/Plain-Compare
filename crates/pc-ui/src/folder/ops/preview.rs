@@ -110,6 +110,8 @@ pub(crate) fn preview_paste(
 pub(crate) struct DeletePreview {
     pub plan: DeleteReport,
     pub asks_permanent: bool,
+    /// 有没有条目的位置不支持回收站（与档位无关；界面据此判断整批可不可撤销）。
+    pub has_unavailable: bool,
 }
 
 /// 删除预演（只读可取消）：量体量 + 回收站预判都在这里一次算完。
@@ -123,22 +125,24 @@ pub(crate) fn preview_delete(
         if c.is_cancelled() {
             return None;
         }
+        // 有没有位置不支持回收站（事实，与档位无关）。
+        let has_unavailable = args
+            .items
+            .iter()
+            .filter(|i| !i.rel.is_empty())
+            .any(|i| {
+                fs.recycle_available(&pc_core::join_rel(&args.root, &i.rel))
+                    .is_some()
+            });
         // 预判：只有「回收站优先」档才需要问；已配置为永久/自动回退的档不再弹问句。
-        let asks_permanent = args.mode == DeleteMode::Recycle
-            && args
-                .items
-                .iter()
-                .filter(|i| !i.rel.is_empty())
-                .any(|i| {
-                    fs.recycle_available(&pc_core::join_rel(&args.root, &i.rel))
-                        .is_some()
-                });
+        let asks_permanent = args.mode == DeleteMode::Recycle && has_unavailable;
         if c.is_cancelled() {
             return None;
         }
         Some(DeletePreview {
             plan,
             asks_permanent,
+            has_unavailable,
         })
     })
 }
@@ -370,10 +374,12 @@ mod tests {
             prune_dirs: Vec::new(),
             mode: DeleteMode::Recycle,
             asks_permanent: false,
+            has_unavailable: false,
         };
         let Preview::Ready(DeletePreview {
             plan: dplan,
             asks_permanent,
+            has_unavailable,
         }) = preview_delete(&fs, &delete_args, &cancel)
         else {
             panic!("未取消应出删除计划");
@@ -381,6 +387,7 @@ mod tests {
         assert_eq!(dplan.files, 1);
         assert_eq!(dplan.dirs, 1);
         assert!(!asks_permanent);
+        assert!(!has_unavailable);
 
         // 两条入口都经同一取消旗：已取消 → Cancelled，且假盘一次写方法都没被碰。
         let pre = CancelToken::new();

@@ -222,6 +222,8 @@ impl Shell {
             CommandId::PasteItems => self.paste_clip(cx),
             CommandId::DeleteItems => self.delete_selected(cx),
             CommandId::RenameItem => self.rename_selected(cx),
+            // 撤销上一步文件操作（只能撤一步；记录在会话控制器里）。
+            CommandId::UndoFileOp => self.undo_last_file_op(cx),
             // 三条「选择本侧…」共用一条路（04-§5.2.1 右键头三项）。
             CommandId::SelectNewer => self.run_select(pc_core::SelectMode::Newer, cx),
             CommandId::SelectUnique => self.run_select(pc_core::SelectMode::Unique, cx),

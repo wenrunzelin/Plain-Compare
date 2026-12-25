@@ -17,10 +17,12 @@
 //! ⚠ `SHFileOperationW` 不认 `\\?\` 前缀：超过 `MAX_PATH` 的路径会失败。
 //! 那种情况返回 `Failed`，走"移不成"那条路——同样要问用户，不是我们替他去删。
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
-use pc_core::fileops::{RecycleOutcome, RecycleReason};
+use pc_core::fileops::{RecycleOutcome, RecycleReason, RecycleReceipt};
 
 /// `SHFILEOPSTRUCTW`。字段顺序与 Windows SDK 一致，`#[repr(C)]` 负责补位。
 #[repr(C)]
@@ -147,6 +149,153 @@ pub fn move_to_recycle_bin(path: &str) -> RecycleOutcome {
     } else {
         RecycleOutcome::Recycled
     }
+}
+
+// ---------------------------------------------------------------- 可还原凭据（撤销删除）
+
+/// 某个卷的回收站里现存的所有 `$I` 信息文件。
+///
+/// Windows 的每卷回收站是 `<卷根>\$Recycle.Bin\<SID>\`；每个被删项有一对
+/// `$I<id>[.ext]`（原始路径 + 删除时间）与 `$R<id>[.ext]`（数据本体）。
+/// 这里不解析 SID，只按名字前缀扫——当前用户删的条目一定会落在其中一个 SID 目录里。
+fn info_set(volume_root: &str) -> BTreeSet<PathBuf> {
+    let mut out = BTreeSet::new();
+    let base = format!(
+        "{}\\$Recycle.Bin",
+        volume_root.trim_end_matches(['\\', '/'])
+    );
+    let Ok(rd) = std::fs::read_dir(&base) else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let Ok(inner) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for it in inner.flatten() {
+            if it.file_name().to_string_lossy().starts_with("$I") {
+                out.insert(it.path());
+            }
+        }
+    }
+    out
+}
+
+/// 解析 `$I` 条目：`(原始绝对路径, 删除时间 FILETIME)`。
+///
+/// 格式（Vista 起，version == 2）：8 字节版本、8 字节大小、8 字节 FILETIME、
+/// 4 字节路径字符数、随后 UTF-16LE 路径（可能带结尾 NUL）。
+fn parse_info(path: &Path) -> Option<(String, u64)> {
+    let b = std::fs::read(path).ok()?;
+    if b.len() < 28 {
+        return None;
+    }
+    let ver = u64::from_le_bytes(b[0..8].try_into().ok()?);
+    if ver != 2 {
+        return None;
+    }
+    let ft = u64::from_le_bytes(b[16..24].try_into().ok()?);
+    let n = u32::from_le_bytes(b[24..28].try_into().ok()?) as usize;
+    let end = 28usize.checked_add(n.checked_mul(2)?)?;
+    if b.len() < end {
+        return None;
+    }
+    let units: Vec<u16> = (0..n)
+        .map(|i| u16::from_le_bytes([b[28 + i * 2], b[28 + i * 2 + 1]]))
+        .collect();
+    let s = String::from_utf16_lossy(&units);
+    Some((s.trim_end_matches('\0').to_string(), ft))
+}
+
+fn same_original(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        s.trim()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+/// 移入回收站并带回凭据：删除前后各扫一次 `$I`，取「新增且原始路径吻合」的那一条。
+///
+/// 找不到凭据时照常返回 `Recycled` + `None`——删除本身成功，只是不可撤销
+/// （按「没凭据就不给撤销」处理，绝不为了凑凭据把删除说成失败）。
+pub fn move_to_recycle_bin_with_receipt(path: &str) -> (RecycleOutcome, Option<RecycleReceipt>) {
+    if let Some(reason) = unavailable_reason(path) {
+        return (RecycleOutcome::Unavailable(reason), None);
+    }
+    if !crate::fs_write::exists(path) {
+        return (RecycleOutcome::Recycled, None);
+    }
+    let Some(root) = volume_root_of(path) else {
+        return (move_to_recycle_bin(path), None);
+    };
+    let before = info_set(&root);
+    let outcome = move_to_recycle_bin(path);
+    if outcome != RecycleOutcome::Recycled {
+        return (outcome, None);
+    }
+    let after = info_set(&root);
+    let mut best: Option<(u64, PathBuf)> = None;
+    for info in after.difference(&before) {
+        let Some((orig, ft)) = parse_info(info) else {
+            continue;
+        };
+        if same_original(&orig, path) && best.as_ref().map_or(true, |(f, _)| ft >= *f) {
+            best = Some((ft, info.clone()));
+        }
+    }
+    let receipt = best.and_then(|(_, info)| {
+        let name = info.file_name()?.to_string_lossy().to_string();
+        let rest = name.strip_prefix("$I")?;
+        let data = info.with_file_name(format!("$R{rest}"));
+        if !data.exists() {
+            return None;
+        }
+        Some(RecycleReceipt {
+            rel: String::new(),
+            original: path.to_string(),
+            info: info.to_string_lossy().to_string(),
+            data: data.to_string_lossy().to_string(),
+        })
+    });
+    (outcome, receipt)
+}
+
+/// 凭据对应的条目是否还原得回来：原位置空着、`$R` 数据还在。
+pub fn recycled_ok(receipt: &RecycleReceipt) -> bool {
+    !receipt.original.trim().is_empty()
+        && !receipt.data.trim().is_empty()
+        && !crate::fs_write::exists(&receipt.original)
+        && Path::new(&receipt.data).exists()
+}
+
+/// 把 `$R` 数据改名回原位，再删掉 `$I` 信息条目。
+///
+/// 原位置的父目录可能被后续清理空文件夹删掉了——先把它建回去（原本就该有它）。
+/// 成功判据是**原位真的出现了**，不把 `$I` 是否删掉算进成败（那只影响回收站列表的残影）。
+pub fn restore_recycled(receipt: &RecycleReceipt) -> bool {
+    if receipt.original.trim().is_empty() || receipt.data.trim().is_empty() {
+        return false;
+    }
+    if crate::fs_write::exists(&receipt.original) {
+        return false;
+    }
+    if !Path::new(&receipt.data).exists() {
+        return false;
+    }
+    if let Some(parent) = Path::new(&receipt.original).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if crate::fs_write::rename(&receipt.data, &receipt.original).is_err() {
+        return false;
+    }
+    let _ = std::fs::remove_file(&receipt.info);
+    crate::fs_write::exists(&receipt.original)
 }
 
 /// 两个路径是不是同一个卷（同卷的剪切 = 改名，一个字节都不用写）。

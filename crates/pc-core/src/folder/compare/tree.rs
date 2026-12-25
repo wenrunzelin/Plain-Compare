@@ -1167,8 +1167,11 @@ fn sync_level(
                     p == &node.rel_path || p.starts_with(&format!("{}/", node.rel_path))
                 });
                 if has_deep {
-                    let sub_l = sub_dir(left_dir, node.left.as_ref());
-                    let sub_r = sub_dir(right_dir, node.right.as_ref());
+                    // 祖先自己那一对条目也可能刚变过（复制到原来缺失的一侧会把单侧目录链
+                    // 在另一侧建出来）——先按盘上事实刷新，再往下钻。
+                    refresh_ancestor_self(fs, &mut node, left_dir, right_dir);
+                    let sub_l = sub_dir_for_descent(fs, left_dir, &node.rel_path, node.left.as_ref());
+                    let sub_r = sub_dir_for_descent(fs, right_dir, &node.rel_path, node.right.as_ref());
                     node.children = sync_level(
                         fs,
                         node.children.clone(),
@@ -2234,6 +2237,104 @@ fn sub_dir(parent: &str, entry: Option<&RawEntry>) -> String {
     match entry {
         Some(e) if e.meta.is_dir => join_path(parent, &e.name),
         _ => String::new(),
+    }
+}
+
+/// 下钻旧节点时，把**祖先节点自己**的一对条目按盘上现状对齐一遍。
+///
+/// 局部刷新的 `affected` 只列"内容变过的目录"；但一次复制/粘贴/改名还会让原来只在
+/// 一侧的祖先目录在另一侧新长出来（例：把 `deep/nest/x.txt` 复制到右侧，右侧同时
+/// 长出 `deep` 与 `deep/nest`）。旧节点右侧还是 `None`，只重扫子树不改它自己，
+/// 界面上 `deep` 那一行就永远停在「仅左侧」。这里只探两侧是否存在同名目录
+/// （每层 2 次 stat，不扫目录内容），只有"两侧有无"的集合变了才重写节点自身字段；
+/// 没变就保持原样（不碰已有条目的元数据，也不白改结论）。
+fn refresh_ancestor_self(fs: &dyn FileSystem, node: &mut Node, left_dir: &str, right_dir: &str) {
+    let name = node
+        .rel_path
+        .rsplit('/')
+        .next()
+        .unwrap_or(&node.rel_path)
+        .to_string();
+    let probe = |side_dir: &str| -> Option<RawEntry> {
+        // 这一侧前缀为空 = 这一层目录在本侧根本不存在（不要拿相对路径去问盘）。
+        if side_dir.is_empty() {
+            return None;
+        }
+        let p = join_path(side_dir, &name);
+        if fs.is_dir(&p) == Some(true) {
+            let meta = fs.meta(&p).unwrap_or(crate::integration::EntryMeta {
+                is_dir: true,
+                size: 0,
+                mtime_ns: 0,
+            });
+            Some(RawEntry { name: name.clone(), meta })
+        } else {
+            None
+        }
+    };
+    let now_left = probe(left_dir);
+    let now_right = probe(right_dir);
+    let had_left = node.left.is_some();
+    let had_right = node.right.is_some();
+    if now_left.is_some() == had_left && now_right.is_some() == had_right {
+        return;
+    }
+    node.left = now_left;
+    node.right = now_right;
+    node.has_left = node.left.is_some();
+    node.has_right = node.right.is_some();
+    node.is_dir = true;
+    node.group_is_dir = true;
+    node.kind = match (node.has_left, node.has_right) {
+        (true, true) => RowKind::Both,
+        (true, false) => RowKind::LeftOnly,
+        (false, true) => RowKind::RightOnly,
+        (false, false) => RowKind::Both,
+    };
+    node.verdict = match node.kind {
+        RowKind::LeftOnly | RowKind::ConflictLeft => Verdict {
+            status: RowStatus::LeftOnly,
+            level_used: 1,
+        },
+        RowKind::RightOnly | RowKind::ConflictRight => Verdict {
+            status: RowStatus::RightOnly,
+            level_used: 1,
+        },
+        RowKind::Both => Verdict {
+            status: RowStatus::Same(Resolution::Meta),
+            level_used: 1,
+        },
+    };
+}
+
+/// 局部刷新下钻旧节点时，这一侧要扫的子目录路径。
+///
+/// 与 [`sub_dir`] 的区别：旧节点这一侧没有条目（`entry = None`）时，**不能直接给空串**——
+/// 刚做过复制/粘贴/改名，原来单侧的目录链在缺失的那一侧可能已经长出来了（例如把
+/// `deep/nest/x.txt` 复制到右侧，旧树里 `deep` 只有左侧）。空串会让 `scan_side` 认为
+/// 这一侧没有、重扫后仍是旧结论，表现就是"操作完成不自动刷新"。所以按 `前缀/名字`
+/// 探一次，真是目录就用它；仍不存在才给空串。这一侧是文件（类型冲突）时照旧给空串。
+fn sub_dir_for_descent(
+    fs: &dyn FileSystem,
+    parent: &str,
+    rel_path: &str,
+    entry: Option<&RawEntry>,
+) -> String {
+    match entry {
+        Some(e) if e.meta.is_dir => join_path(parent, &e.name),
+        Some(_) => String::new(),
+        None => {
+            if parent.is_empty() {
+                return String::new();
+            }
+            let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
+            let p = join_path(parent, name);
+            if fs.is_dir(&p) == Some(true) {
+                p
+            } else {
+                String::new()
+            }
+        }
     }
 }
 
@@ -5485,5 +5586,47 @@ mod scoped_tests {
         let mut s3 = base.clone();
         let r3 = refresh_scoped(&mut s3, &fs, "L", "R", &o, &NoHash, &[], None);
         assert!(!r3.changed && !r3.fallback);
+    }
+
+    /// 单侧祖先目录下发生操作（复制/粘贴把文件搬进原来只有一侧的目录链）：
+    /// 受影响的是深层目录（`deep/nest`），旧树里 `deep` 只有左侧。
+    /// 下钻时必须按路径重新探右侧目录——旧条目里右侧是 `None` 不代表操作后还没有。
+    #[test]
+    fn scoped_deep_single_sided_ancestor_picks_up_new_other_side() {
+        let fs = CountingFs::new();
+        {
+            let mut m = fs.dirs.lock().unwrap();
+            m.entry("L".to_string()).or_default();
+            m.entry("R".to_string()).or_default();
+        }
+        fs.dir("L/deep");
+        fs.dir("L/deep/nest");
+        fs.file("L/deep/nest/x.txt", 3, 100);
+        let o = opts();
+        let base = build_tree(&fs, "L", "R", &o, &NoHash).root;
+        assert!(find_node(&base, "deep/nest/x.txt").is_some());
+        assert_eq!(find_node(&base, "deep").map(|n| n.right.is_some()), Some(false));
+
+        // 模拟「本侧独有文件复制到右侧」：右侧长出 deep/nest/x.txt。
+        fs.dir("R/deep");
+        fs.dir("R/deep/nest");
+        fs.file("R/deep/nest/x.txt", 3, 100);
+        let mut scoped = base.clone();
+        let r = refresh_scoped(
+            &mut scoped,
+            &fs,
+            "L",
+            "R",
+            &o,
+            &NoHash,
+            &["deep/nest".into()],
+            None,
+        );
+        assert!(r.changed && !r.fallback && !r.cancelled);
+        let node = find_node(&scoped, "deep/nest/x.txt").expect("x.txt 仍在树里");
+        assert!(node.right.is_some(), "复制后右侧必须出现 x.txt");
+        assert_eq!(node.kind, RowKind::Both);
+        let full = build_tree(&fs, "L", "R", &o, &NoHash).root;
+        assert_equivalent(&scoped, &full);
     }
 }

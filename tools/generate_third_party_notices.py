@@ -91,8 +91,6 @@ def main() -> None:
     lines: list[str] = []
     lines.append("# Plain Compare 第三方组件许可清单")
     lines.append("")
-    lines.append("**版本 0.1.1　构建日期 2026-12-23**")
-    lines.append("")
     lines.append("本清单由 Cargo 依赖图自动生成，列出 Windows x64 构建实际用到的开源组件（主程序 + 系统右键菜单扩展）及其许可证表达式（原文照录，`OR` 表示可任选其一）。")
     lines.append("")
     lines.append(f"共 **{len(rows)}** 个组件。")
@@ -111,7 +109,9 @@ def main() -> None:
             items = "、".join(notes[lic])
             lines.append(f"- `{lic}`：{items}")
         lines.append("")
-        lines.append("说明：大多数组件为 MIT / Apache-2.0 / BSD 等宽松许可；MPL-2.0 等带文件级或组件级义务的许可在升级依赖时需复核。完整许可证文本可在 crates.io 对应包页面查看，正式发布前可决定是否随包附上全文。")
+        lines.append(
+            f"说明：大多数组件为 MIT / Apache-2.0 / BSD 等宽松许可。**人工复核结论（2026-12-21）**：本清单 {len(rows)} 个组件中**没有** MPL-2.0 / LGPL / GPL 等带文件级或组件级义务的许可，全部属于宽松许可（MIT / Apache-2.0 / BSD / Zlib / ISC / Unicode-3.0 / Unlicense / CC0 / 0BSD / BSL-1.0 / LLVM-exception），静态链接不触发源码开放义务。升级依赖时若出现 MPL/LGPL 需重新复核。完整许可证文本可在 crates.io 对应包页面查看，正式发布前可决定是否随包附上全文。"
+        )
         lines.append("")
     lines.append("## 三、全量组件清单")
     lines.append("")
@@ -125,7 +125,7 @@ def main() -> None:
         lines.append("")
     lines.append("---")
     lines.append("")
-    lines.append("本清单随软件版本更新；软件主体许可见 `许可声明.md`（MIT 全文 + 免责声明）。")
+    lines.append("本清单仅在第三方组件新增或减少时更新；软件主体许可见 `许可声明.md`（MIT 全文 + 免责声明）。")
     lines.append("")
     OUT.write_text("\n".join(lines), encoding="utf-8")
     print(f"wrote {OUT} rows={len(rows)} missing={len(missing)}")

@@ -14,7 +14,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cancel::CancelToken;
 use crate::fileops::BACKUP_MARK;
-use crate::fileops::{CopyError, EntryAttr, OpFs, RecycleOutcome, RecycleReason};
+use crate::fileops::{CopyError, EntryAttr, OpFs, RecycleOutcome, RecycleReason, RecycleReceipt};
+
+/// 假盘回收站里一条被删项的快照（还原时原样放回）。
+#[derive(Default, Clone)]
+struct TrashEntry {
+    files: Vec<(String, Vec<u8>, i64)>,
+    dirs: Vec<String>,
+}
 
 #[derive(Default)]
 pub struct MemFs {
@@ -38,6 +45,10 @@ pub struct MemFs {
     pub has_recycle: Cell<bool>,
     /// 进过回收站的路径（盘上已经不在，但测试仍能查到）。
     pub recycled: RefCell<BTreeSet<String>>,
+    /// 回收站里的内容快照（按凭据 key 索引）：`restore_recycled` 靠它放回去。
+    pub trash: RefCell<BTreeMap<String, TrashEntry>>,
+    /// 凭据 key 的自增序号（同一路径删两次也不撞 key）。
+    next_trash: Cell<u64>,
 }
 
 impl MemFs {
@@ -301,22 +312,81 @@ impl OpFs for MemFs {
     }
 
     fn recycle(&self, path: &str) -> RecycleOutcome {
+        self.recycle_with_receipt(path).0
+    }
+
+    fn recycle_with_receipt(&self, path: &str) -> (RecycleOutcome, Option<RecycleReceipt>) {
         if !self.has_recycle.get() {
-            return RecycleOutcome::Unavailable(RecycleReason::Removable);
+            return (RecycleOutcome::Unavailable(RecycleReason::Removable), None);
         }
+        let mut snap = TrashEntry::default();
         if self.attr(path).is_dir {
-            // 目录整棵进"回收站"：从盘上摘掉它和它下面的一切。
+            // 目录整棵进"回收站"：从盘上摘掉它和它下面的一切，先把内容留一份快照。
             let prefix = format!("{path}/");
-            self.files
-                .borrow_mut()
-                .retain(|k, _| k != path && !k.starts_with(&prefix));
-            self.dirs
-                .borrow_mut()
-                .retain(|k| k != path && !k.starts_with(&prefix));
-        } else if self.files.borrow_mut().remove(path).is_none() {
-            return RecycleOutcome::Failed;
+            let keys: Vec<String> = self
+                .files
+                .borrow()
+                .keys()
+                .filter(|k| *k == path || k.starts_with(&prefix))
+                .cloned()
+                .collect();
+            for k in keys {
+                if let Some(b) = self.files.borrow_mut().remove(&k) {
+                    let mt = self.mtime.borrow_mut().remove(&k).unwrap_or(0);
+                    snap.files.push((k, b, mt));
+                }
+            }
+            let dkeys: Vec<String> = self
+                .dirs
+                .borrow()
+                .iter()
+                .filter(|k| *k == path || k.starts_with(&prefix))
+                .cloned()
+                .collect();
+            for k in dkeys {
+                self.dirs.borrow_mut().remove(&k);
+                snap.dirs.push(k);
+            }
+        } else if let Some(b) = self.files.borrow_mut().remove(path) {
+            let mt = self.mtime.borrow_mut().remove(path).unwrap_or(0);
+            snap.files.push((path.to_string(), b, mt));
+        } else {
+            return (RecycleOutcome::Failed, None);
         }
         self.recycled.borrow_mut().insert(path.to_string());
-        RecycleOutcome::Recycled
+        let seq = self.next_trash.get() + 1;
+        self.next_trash.set(seq);
+        let key = format!("trash:{seq}");
+        self.trash.borrow_mut().insert(key.clone(), snap);
+        let rcpt = RecycleReceipt {
+            rel: String::new(),
+            original: path.to_string(),
+            info: key.clone(),
+            data: key,
+        };
+        (RecycleOutcome::Recycled, Some(rcpt))
+    }
+
+    fn recycled_ok(&self, receipt: &RecycleReceipt) -> bool {
+        self.trash.borrow().contains_key(&receipt.info) && !self.has(&receipt.original)
+    }
+
+    fn restore_recycled(&self, receipt: &RecycleReceipt) -> bool {
+        if self.has(&receipt.original) {
+            return false;
+        }
+        let Some(snap) = self.trash.borrow_mut().remove(&receipt.info) else {
+            return false;
+        };
+        self.ensure_parent_dirs(&receipt.original);
+        for d in &snap.dirs {
+            self.dirs.borrow_mut().insert(d.clone());
+        }
+        for (p, b, mt) in &snap.files {
+            self.files.borrow_mut().insert(p.clone(), b.clone());
+            self.mtime.borrow_mut().insert(p.clone(), *mt);
+        }
+        self.recycled.borrow_mut().remove(&receipt.original);
+        true
     }
 }

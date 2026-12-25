@@ -24,10 +24,12 @@ EDGE_CANDIDATES = [
 ]
 
 DOCS = [
-    ("帮助手册.md", "PlainCompare-Help-0.1.1-zh-CN.pdf"),
-    ("技术手册.md", "PlainCompare-TechManual-0.1.1-zh-CN.pdf"),
-    ("许可声明.md", "PlainCompare-License-0.1.1.pdf"),
-    ("第三方组件许可.md", "PlainCompare-ThirdPartyLicenses-0.1.1.pdf"),
+    # 帮助手册与技术手册随版本更新（文件名带版本号）
+    ("帮助手册.md", "PlainCompare-Help-0.1.2-zh-CN.pdf"),
+    ("技术手册.md", "PlainCompare-TechManual-0.1.2-zh-CN.pdf"),
+    # 许可与第三方组件许可不随版本变化（文件名与正文都不带版本号/构建日期）
+    ("许可声明.md", "PlainCompare-License.pdf"),
+    ("第三方组件许可.md", "PlainCompare-ThirdPartyLicenses.pdf"),
 ]
 
 CSS = """

@@ -1653,6 +1653,43 @@ pub mod keys {
     /// 代码页兜底的两个具体档位（比笼统的「ANSI」有用：用户要判断的是"这是不是 GBK"）。
     pub const ENC_GBK: &str = "enc.gbk";
     pub const ENC_GB18030: &str = "enc.gb18030";
+
+    // ---- 文件夹操作：成功后的一步撤销（2026-12-25） ----
+    /// 菜单/快捷键「撤销上一步」。
+    pub const CMD_UNDO_FILE_OP: &str = "cmd.undo_file_op";
+    pub const LOG_UNDO_DONE: &str = "log.undo.done";
+    pub const LOG_UNDO_FAILED: &str = "log.undo.failed";
+    pub const LOG_UNDO_BLOCKED: &str = "log.undo.blocked";
+    pub const PROMPT_UNDO_BLOCKED_TITLE: &str = "prompt.undo.blocked_title";
+    pub const PROMPT_UNDO_FAILED_TITLE: &str = "prompt.undo.failed_title";
+    /// 计划阶段拦下的原因（`Msg` 键 + 路径参数）。
+    pub const UNDO_BLOCK_RENAME_NEW_MISSING: &str = "undo.block.rename_new_missing";
+    pub const UNDO_BLOCK_RENAME_OLD_OCCUPIED: &str = "undo.block.rename_old_occupied";
+    pub const UNDO_BLOCK_COPY_CHANGED: &str = "undo.block.copy_changed";
+    pub const UNDO_BLOCK_SOURCE_MISSING: &str = "undo.block.source_missing";
+    pub const UNDO_BLOCK_DIR_DIRTY: &str = "undo.block.dir_dirty";
+    pub const UNDO_BLOCK_MOVE_MISSING: &str = "undo.block.move_missing";
+    pub const UNDO_BLOCK_MOVE_OCCUPIED: &str = "undo.block.move_occupied";
+    pub const UNDO_BLOCK_SPACE: &str = "undo.block.space";
+    pub const UNDO_BLOCK_RECYCLE_GONE: &str = "undo.block.recycle_gone";
+    /// 执行阶段失败（`Failure.reason`）。
+    pub const ERR_UNDO_RENAME_FAILED: &str = "err.undo.rename_failed";
+    pub const ERR_UNDO_DELETE_FAILED: &str = "err.undo.delete_failed";
+    pub const ERR_UNDO_DIR_FAILED: &str = "err.undo.dir_failed";
+    pub const ERR_UNDO_COPY_FAILED: &str = "err.undo.copy_failed";
+    pub const ERR_UNDO_MOVE_FAILED: &str = "err.undo.move_failed";
+    pub const ERR_UNDO_RESTORE_FAILED: &str = "err.undo.restore_failed";
+    /// 复制确认框：混合批次分组标题与风险提示。
+    pub const DLG_COPY_GROUP_NEW: &str = "dialog.copy.group.new";
+    pub const DLG_COPY_GROUP_OVERWRITE: &str = "dialog.copy.group.overwrite";
+    pub const DLG_COPY_UNDO_MIXED: &str = "dialog.copy.undo.mixed";
+    pub const DLG_COPY_UNDO_OVERWRITE_ONLY: &str = "dialog.copy.undo.overwrite_only";
+    pub const FACTS_UNDO_NOTE: &str = "facts.undo_note";
+    /// 粘贴/删除确认框里的一步撤销提示与不可撤销警示。
+    pub const DLG_PASTE_UNDO_NOTE: &str = "dialog.paste.undo_note";
+    pub const DLG_DELETE_UNDO_NOTE: &str = "dialog.delete.undo_note";
+    pub const DLG_DELETE_UNDO_MIXED: &str = "dialog.delete.undo_mixed";
+    pub const DLG_DELETE_UNDO_PERMANENT_MODE: &str = "dialog.delete.undo_permanent_mode";
 }
 
 #[cfg(test)]

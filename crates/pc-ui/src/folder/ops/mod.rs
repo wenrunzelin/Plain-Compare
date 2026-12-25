@@ -23,6 +23,7 @@ mod exact_txn;
 mod preview;
 mod progress;
 mod slot;
+mod undo_ops;
 mod visible_targets;
 mod windows;
 
@@ -104,6 +105,9 @@ pub(crate) struct OpReport {
     pub session_effect: SessionEffect,
     /// 原始报告。
     pub payload: OpPayload,
+    /// 成功后留下的「一步撤销」记录（只有干净成功、且按口径可撤销的操作才有）。
+    /// 控制器在 `on_op_report` 里按 `changed` 决定：变了就**整条替换**（None 也替换 = 作废上一步）。
+    pub undo: Option<pc_core::file_undo::UndoRecord>,
 }
 
 impl OpReport {
@@ -139,6 +143,7 @@ impl OpReport {
             failures: report.failures.clone(),
             session_effect: SessionEffect::None,
             payload: OpPayload::Copy(Box::new(report.clone())),
+            undo: None,
         }
     }
 
@@ -158,6 +163,7 @@ impl OpReport {
             failures: report.failures.clone(),
             session_effect: SessionEffect::None,
             payload: OpPayload::Paste(Box::new(report.clone())),
+            undo: None,
         }
     }
 
@@ -176,6 +182,7 @@ impl OpReport {
             failures: report.failures.clone(),
             session_effect: SessionEffect::None,
             payload: OpPayload::Delete(Box::new(report.clone())),
+            undo: None,
         }
     }
 
@@ -204,6 +211,7 @@ impl OpReport {
             failures,
             session_effect: SessionEffect::None,
             payload: OpPayload::Rename(Box::new(plan.clone())),
+            undo: None,
         }
     }
 
@@ -228,6 +236,42 @@ impl OpReport {
             failures: Vec::new(),
             session_effect,
             payload: OpPayload::Exact(Box::new(report)),
+            undo: None,
+        }
+    }
+
+    /// 挂上「一步撤销」记录（生产者按事实构造；`None` 表示这次成功也不能撤销）。
+    pub(crate) fn with_undo(mut self, undo: Option<pc_core::file_undo::UndoRecord>) -> Self {
+        self.undo = undo;
+        self
+    }
+
+    /// 撤销本身的结果报告（撤销不再可撤销：`undo = None`）。
+    pub(crate) fn from_undo(
+        record: &pc_core::file_undo::UndoRecord,
+        report: &pc_core::file_undo::UndoReport,
+    ) -> Self {
+        let outcome = if report.ok {
+            OpOutcome::Done
+        } else if report.changed {
+            OpOutcome::Partial
+        } else {
+            OpOutcome::Failed
+        };
+        let affected = if report.changed {
+            report.affected.clone()
+        } else {
+            Vec::new()
+        };
+        let _ = record;
+        Self {
+            outcome,
+            changed: report.changed,
+            affected,
+            failures: report.failures.clone(),
+            session_effect: SessionEffect::None,
+            payload: OpPayload::None,
+            undo: None,
         }
     }
 }

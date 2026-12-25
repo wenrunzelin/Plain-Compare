@@ -115,6 +115,21 @@ impl OpFs for StandardOpFs {
         crate::recycle::move_to_recycle_bin(path)
     }
 
+    fn recycle_with_receipt(
+        &self,
+        path: &str,
+    ) -> (RecycleOutcome, Option<pc_core::fileops::RecycleReceipt>) {
+        crate::recycle::move_to_recycle_bin_with_receipt(path)
+    }
+
+    fn recycled_ok(&self, receipt: &pc_core::fileops::RecycleReceipt) -> bool {
+        crate::recycle::recycled_ok(receipt)
+    }
+
+    fn restore_recycled(&self, receipt: &pc_core::fileops::RecycleReceipt) -> bool {
+        crate::recycle::restore_recycled(receipt)
+    }
+
     fn fingerprint(&self, path: &str) -> String {
         let Ok(mut f) = fs::File::open(native(path)) else {
             return String::new();

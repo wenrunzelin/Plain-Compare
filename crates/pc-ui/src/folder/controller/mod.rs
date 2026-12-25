@@ -9,6 +9,7 @@ use std::rc::Rc;
 use pc_core::command::{CommandContext, ModuleKind};
 use pc_core::lang::keys;
 use pc_core::integration::FileSystem;
+use pc_core::file_undo::UndoRecord;
 use pc_core::oplog::OpLog;
 use pc_core::SessionRules;
 
@@ -49,6 +50,9 @@ pub(in crate::folder) struct FolderController {
     pending_rescan: bool,
     /// 本会话的唯一写事务槽（文件操作模块定义；每文件夹会话一份，忙时直接拒绝）。
     write_slot: WriteSlot,
+    /// 「上一步」撤销记录：**只保留最近一次成功操作**；任何一次后续成功操作
+    /// （`changed=true` 的报告）都会整条替换它（不可撤销的操作替换成 `None`）。
+    last_undo: Option<UndoRecord>,
 }
 
 impl FolderController {
@@ -59,6 +63,7 @@ impl FolderController {
             shortcuts: None,
             pending_rescan: false,
             write_slot: WriteSlot::new(),
+            last_undo: None,
         }
     }
 
@@ -128,6 +133,18 @@ impl FolderController {
             None => CommandContext::none(),
         };
         ctx.with_clip(clip_has_items)
+            .with_file_undo(self.last_undo.is_some())
+    }
+
+    /// 上一步可撤销记录（只读；执行方克隆一份带走）。
+    pub(crate) fn undo_record(&self) -> Option<&UndoRecord> {
+        self.last_undo.as_ref()
+    }
+
+    /// 取消/作废上一步撤销机会（当前没有别的入口会单独调它；留着给判据与将来清空会话）。
+    #[allow(dead_code)]
+    pub(crate) fn clear_undo(&mut self) {
+        self.last_undo = None;
     }
 
     /// 状态栏计数（文件夹页以树计数字段为准；文本页走文本视图计数）。
@@ -403,6 +420,11 @@ impl FolderController {
         d: &mut DriveState<'_>,
         fmt_special: &dyn Fn(&str) -> String,
     ) -> OpFollowUp {
+        // 只保留最近一次成功操作：盘真的变了（`changed`）就整条替换——
+        // 报告没带记录（覆盖/永久删除/部分失败）就把上一步作废，绝不留着旧记录。
+        if report.changed {
+            self.last_undo = report.undo;
+        }
         for line in lines {
             self.log.push(stamp, line);
         }
@@ -1018,6 +1040,7 @@ mod tests {
             failures: Vec::new(),
             session_effect: SessionEffect::None,
             payload: OpPayload::None,
+            undo: None,
         };
         let fmt = |_p: &str| String::new();
 
@@ -1090,5 +1113,60 @@ mod tests {
         };
         assert!(follow.refresh.is_none());
         assert!(doc.folder_controller_mut().unwrap().take_pending_rescan());
+    }
+
+    #[test]
+    fn op_report_keeps_only_one_step_of_undo() {
+        use crate::folder::ops::{OpOutcome, OpPayload, OpReport, SessionEffect};
+        use pc_core::file_undo::UndoRecord;
+        let mut doc = CompareDoc::new(ModuleKind::Folder);
+        {
+            let (ctrl, mut d) = doc.drive_split().unwrap();
+            ctrl.set_sides(&FakeFs, &mut d, "d:L", "d:R");
+        }
+        let session = SessionId(9);
+        let fmt = |_p: &str| String::new();
+        let send = |doc: &mut CompareDoc, changed: bool, undo: Option<UndoRecord>| {
+            let (ctrl, mut d) = doc.drive_split().unwrap();
+            ctrl.on_op_report(
+                OpReport {
+                    outcome: OpOutcome::Done,
+                    changed,
+                    affected: vec![],
+                    failures: vec![],
+                    session_effect: SessionEffect::None,
+                    payload: OpPayload::None,
+                    undo,
+                },
+                "t",
+                Vec::new(),
+                true,
+                session,
+                0.0,
+                &mut d,
+                &fmt,
+            );
+        };
+        let sel = Selection::default();
+        let rec = |new_rel: &str| UndoRecord::rename("L", "old.txt", new_rel);
+
+        // 成功操作带记录 → 可撤销，且命令可用性现场跟着亮。
+        send(&mut doc, true, Some(rec("new.txt")));
+        assert_eq!(doc.folder_controller().unwrap().undo_record().unwrap().kind(), "rename");
+        assert!(doc.folder_controller().unwrap().command_context(&sel, false).file_undo_ok);
+
+        // 后续一次不可撤销的成功操作（changed=true，undo=None）→ 上一步作废。
+        send(&mut doc, true, None);
+        assert!(doc.folder_controller().unwrap().undo_record().is_none());
+        assert!(!doc.folder_controller().unwrap().command_context(&sel, false).file_undo_ok);
+
+        // 没动盘的失败/拦截（changed=false）不占撤销位，也不清掉上一步。
+        send(&mut doc, true, Some(rec("b.txt")));
+        send(&mut doc, false, None);
+        assert_eq!(doc.folder_controller().unwrap().undo_record().unwrap().kind(), "rename");
+
+        // 撤销本身也是一次 changed=true 的成功操作（undo=None）→ 用掉后清空。
+        send(&mut doc, true, None);
+        assert!(doc.folder_controller().unwrap().undo_record().is_none());
     }
 }

@@ -23,6 +23,7 @@
 | `g2_shared_verify.py` | 文本页与文件夹页共用件（主题/语言/配置/命令/键位/菜单/日志）与两页 smoke 回归 |
 | `j08_modal_mutex.py` | 复制 / 粘贴删除 / 精确比较三个操作框同一时刻只能开一个；被拒方留繁忙日志、不写盘 |
 | `j12_diag_gate.py` | 诊断分级门控（release 下拒绝写盘/代操作类诊断，只读 `--dump-state` 正常） |
+| `cli_mcp_verify.py` | CLI（`--cli` 13 个能力）与 MCP（`--mcp` stdio JSON-RPC）端到端回归（49 项；独立 `PC_DATA_DIR`，debug 默认，可用 `--exe target/release/plaincompare.exe` 测 release 产物） |
 | `folder_perf_budget.py` | 文件夹页性能预算（打开 / 投影 / 刷新 / 复制耗时上限，按 trace 时间线量） |
 | `s195_perf_budget.py` | 文本页性能/内存预算（打开 128 MB 文本、一屏绘制、1000 脏行保存） |
 | `async_accept_verify.py` | 真实异步验收：`--dump-state` 默认走真窗口异步路径（trace 有 `async-dump:start/done`、无同步旁路标记） |

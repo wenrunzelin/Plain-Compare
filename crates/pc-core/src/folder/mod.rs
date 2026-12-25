@@ -4,6 +4,7 @@
 pub mod align_ops;
 pub mod compare;
 pub mod exact;
+pub mod file_undo;
 pub mod filter;
 pub mod fileops;
 pub mod sync_ops;

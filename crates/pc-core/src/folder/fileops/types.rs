@@ -87,6 +87,23 @@ impl crate::AppError for CopyError {
     }
 }
 
+/// 一次「移入回收站」留下的可还原凭据（凭什么把它找回来）。
+///
+/// 字段由平台层填：`original` 是删除那一刻的绝对路径；`info` / `data` 是平台
+/// 自己的定位信息（真盘是 `$I` / `$R` 两个条目的路径；假盘是内部 key）。
+/// core 只保管、核对、交回给同一个 `OpFs` 实现去还原，不解释字段内容。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RecycleReceipt {
+    /// 相对所属比较根的路径（由 core 填；界面/日志用）。
+    pub rel: String,
+    /// 删除那一刻的绝对路径。
+    pub original: String,
+    /// 平台凭据：回收站信息条目。
+    pub info: String,
+    /// 平台凭据：回收站数据条目。
+    pub data: String,
+}
+
 /// 回收站不可用的原因码。**platform 只回码、文案在语言包里**
 /// （与 03-§5 的"分层"同口径：core 不该知道中文，也不该知道盘符）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,6 +219,25 @@ pub trait OpFs {
     /// 真磁盘由 `StandardOpFs` 覆盖。
     fn recycle(&self, _path: &str) -> RecycleOutcome {
         RecycleOutcome::Unavailable(RecycleReason::UnknownVolume)
+    }
+
+    /// 移入回收站并带回可还原凭据（撤销「删除」用）。
+    ///
+    /// 默认实现只调 [`Self::recycle`]、不给凭据——**假盘/不支持凭据的实现
+    /// 照样能删，只是这次删除不可撤销**（按「没凭据就不给撤销」处理）。
+    fn recycle_with_receipt(&self, path: &str) -> (RecycleOutcome, Option<RecycleReceipt>) {
+        (self.recycle(path), None)
+    }
+
+    /// 凭据对应的回收站条目是否还原得回来（只读核对：原位空着、桶里还在）。
+    fn recycled_ok(&self, _receipt: &RecycleReceipt) -> bool {
+        false
+    }
+
+    /// 按凭据把条目从回收站还原到原位。调用前应先用 [`Self::recycled_ok`] 核对过；
+    /// 本方法只做动作与结果回报，不负责替调用方判断"该不该还原"。
+    fn restore_recycled(&self, _receipt: &RecycleReceipt) -> bool {
+        false
     }
 
     /// 现有内容的指纹（判据用：证明"一个字节都没写"）。

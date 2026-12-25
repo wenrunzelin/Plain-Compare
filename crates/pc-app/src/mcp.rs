@@ -179,6 +179,21 @@ pub fn dispatch(exe_dir: &Path, name: &str, args: &Args) -> Result<serde_json::V
     Ok(out)
 }
 
+/// 校验可选的 `level` 参数：只接受 1 / 2 / 3，缺省用配置里的 `diff.level`。
+///
+/// 不能交给 `JudgeLevel::from_u8` 自己兜底：它把 0 和 9 都静默折成 1 档，
+/// 调用方以为按三档比了、实际只做了一档判定。给脚本与 AI 用的入口里，
+/// "静默降级"比报错更难查——失败要当场说清楚。
+fn parse_level(args: &Args, default: u8) -> Result<u8, String> {
+    let Some(raw) = args.get("level") else {
+        return Ok(default);
+    };
+    match raw.parse::<u8>() {
+        Ok(n @ 1..=3) => Ok(n),
+        _ => Err(format!("level: must be 1, 2 or 3 (got: {raw})")),
+    }
+}
+
 /// 需要碰文件的能力（`get_state`）。
 ///
 /// 放在装配层而不是 core：core 不碰磁盘（见 `docs/CONVENTIONS.md` · 谁碰磁盘）。
@@ -197,11 +212,7 @@ fn host_intent(
             let right = args
                 .get("right")
                 .ok_or_else(|| "missing argument: right".to_string())?;
-            let level = args
-                .get("level")
-                .map(|v| v.parse::<u8>().map_err(|e| format!("level: {e}")))
-                .transpose()?
-                .unwrap_or(settings.diff.level);
+            let level = parse_level(args, settings.diff.level)?;
             let filter = match args.get("filter") {
                 Some(k) => pc_core::ViewFilter::ALL
                     .into_iter()
@@ -321,11 +332,7 @@ fn host_intent(
             let right = args
                 .get("right")
                 .ok_or_else(|| "missing argument: right".to_string())?;
-            let level = args
-                .get("level")
-                .map(|v| v.parse::<u8>().map_err(|e| format!("level: {e}")))
-                .transpose()?
-                .unwrap_or(settings.diff.level);
+            let level = parse_level(args, settings.diff.level)?;
 
             let fs = pc_platform::std_fs::StdFileSystem::new();
             let scan_opts = pc_core::ScanOptions::default();
@@ -581,5 +588,22 @@ mod tests {
         assert_eq!(a.get("key").map(|s| s.as_str()), Some("ui.theme"));
         assert_eq!(a.get("n").map(|s| s.as_str()), Some("3"));
         assert_eq!(a.get("b").map(|s| s.as_str()), Some("true"));
+    }
+
+    #[test]
+    fn level_accepts_only_one_two_or_three() {
+        let mut a = Args::new();
+        // 不传就用配置里的当前档位
+        assert_eq!(parse_level(&a, 2), Ok(2));
+        for (raw, want) in [("1", 1u8), ("2", 2), ("3", 3)] {
+            a.insert("level".into(), raw.into());
+            assert_eq!(parse_level(&a, 2), Ok(want), "level={raw}");
+        }
+        // 以前 0 / 9 / 非数字都会被静默折成 1 档；现在必须明确报错
+        for raw in ["0", "4", "9", "abc", "-1", "1.5"] {
+            a.insert("level".into(), raw.into());
+            let err = parse_level(&a, 2).unwrap_err();
+            assert!(err.contains("level: must be 1, 2 or 3"), "{raw} -> {err}");
+        }
     }
 }

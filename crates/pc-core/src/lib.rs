@@ -24,7 +24,7 @@ pub use foundation::{
     a11y, bytes, cancel, dragdrop, dump, error, icon, integration, keybinding, lang, log_reg,
     msg, prompt, theme, units,
 };
-pub use folder::{align_ops, compare, exact, fileops, filter, sync_ops};
+pub use folder::{align_ops, compare, exact, file_undo, fileops, filter, sync_ops};
 pub use session::{handoff, log_archive, oplog, session_rules, session_store};
 pub use text::{
     address, blocktable, budget, cursor, eol, fringe, gap, index, present, revise, scan, text_rules,
@@ -87,6 +87,9 @@ pub use session_rules::{SessionRules, AUTO_REFRESH_CHOICES};
 pub use session_store::{SessionKind, SessionRecord, SessionStore};
 pub use text_rules::{Encoding, Inline, TextAlign, TextRules};
 pub use state::{Rect, StateDoc, StateRepair, ViewState, WindowState};
+pub use file_undo::{
+    execute_undo, plan_undo, UndoAction, UndoBlock, UndoPlan, UndoRecord, UndoReport,
+};
 pub use align_ops::{
     Clip, DeleteMode, DeleteReport, PasteAction, PasteCounts, PasteDisk, PasteEntry, PasteReport,
     RenamePlan,

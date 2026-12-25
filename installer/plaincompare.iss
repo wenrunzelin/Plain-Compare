@@ -10,7 +10,7 @@
 #endif
 
 #define MyAppName "Plain Compare"
-#define MyAppVersion "0.1.1"
+#define MyAppVersion "0.1.2"
 #define MyAppPublisher "Plain Compare"
 #define MyAppExeName "plaincompare.exe"
 #define MyShellDll "plaincompare_shellext.dll"
@@ -47,7 +47,7 @@ CloseApplications=yes
 RestartApplications=no
 AllowNoIcons=yes
 SetupLogging=yes
-VersionInfoVersion=0.1.1.0
+VersionInfoVersion=0.1.2.0
 VersionInfoDescription={#MyAppName} installer
 VersionInfoProductName={#MyAppName}
 

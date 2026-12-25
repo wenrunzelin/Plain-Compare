@@ -82,8 +82,8 @@ mod tests {
         // 删除条目：主键 Ctrl+D，系统默认 Delete 也生效（Hidden 不上提示）。
         assert_eq!(s.on_key("ctrl-d"), Some(CommandId::DeleteItems));
         assert_eq!(s.on_key("delete"), Some(CommandId::DeleteItems));
-        // 文本页独有键不在文件夹页二站
-        assert_eq!(s.on_key("ctrl-z"), None);
+        // Ctrl+Z 在文件夹页是「撤销上一步文件操作」（只撤一步）；文本页独有键不在文件夹页二站。
+        assert_eq!(s.on_key("ctrl-z"), Some(CommandId::UndoFileOp));
         assert_eq!(s.on_key("ctrl-g"), None);
     }
 

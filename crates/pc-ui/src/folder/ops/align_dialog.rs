@@ -412,6 +412,8 @@ impl AlignDialogWindow {
             // 不覆盖、不备份，需要替换请先删。
             lines.push(self.i18n.t(keys::DLG_PASTE_MODE).to_string());
             lines.push(self.i18n.t(keys::DLG_PASTE_NO_BACKUP).to_string());
+            // 对齐类粘贴不覆盖：完成后可撤销（只撤一步）。
+            lines.push(self.i18n.t(keys::DLG_PASTE_UNDO_NOTE).to_string());
         } else if let Some(d) = &self.txn.delete_plan() {
             lines.push(tf!(
                 self.i18n,
@@ -422,6 +424,15 @@ impl AlignDialogWindow {
             ));
             if d.missing > 0 {
                 lines.push(tf!(self.i18n, keys::DLG_DELETE_PLAN_MISSING, d.missing));
+            }
+            // 位置都支持回收站、且当前档位不会走永久删除：删除后可从回收站还原（只撤一步）。
+            if !self.txn.has_unavailable()
+                && matches!(
+                    self.txn.delete_mode(),
+                    Some(DeleteMode::Recycle) | Some(DeleteMode::RecycleElsePermanent)
+                )
+            {
+                lines.push(self.i18n.t(keys::DLG_DELETE_UNDO_NOTE).to_string());
             }
         }
         Some(lines.join("\n"))
@@ -455,8 +466,22 @@ impl AlignDialogWindow {
         if let Some(b) = &self.txn.blocked() {
             return Some(self.i18n.m(b));
         }
-        if self.asks_permanent() && self.txn.phase() == TxnPhase::Confirm {
-            return Some(self.i18n.t(keys::DLG_DELETE_TITLE_ASK).to_string());
+        if self.txn.phase() == TxnPhase::Confirm {
+            // 含永久删除项：整批都不提供撤销（操作前说清；想保留可撤销的项请分批）。
+            if self.asks_permanent() {
+                let ask = self.i18n.t(keys::DLG_DELETE_TITLE_ASK).to_string();
+                let no_undo = self.i18n.t(keys::DLG_DELETE_UNDO_MIXED).to_string();
+                return Some(format!("{ask}\n{no_undo}"));
+            }
+            match self.txn.delete_mode() {
+                Some(DeleteMode::Permanent) => {
+                    return Some(self.i18n.t(keys::DLG_DELETE_UNDO_PERMANENT_MODE).to_string());
+                }
+                Some(DeleteMode::RecycleElsePermanent) if self.txn.has_unavailable() => {
+                    return Some(self.i18n.t(keys::DLG_DELETE_UNDO_MIXED).to_string());
+                }
+                _ => {}
+            }
         }
         None
     }

@@ -275,6 +275,16 @@ impl Render for TextField {
                 // 系统级文本剪贴板（2026-12-19）：焦点在文本控件里时 Ctrl+C / Ctrl+X / Ctrl+V
                 // 归本控件，读写操作系统剪贴板并**掐断冒泡**——页面层的 Ctrl+V（文件夹页粘贴条目）
                 // 只在焦点不在文本控件时才触发。两条剪贴板靠这条焦点分派隔开。
+                // `Ctrl+Z` 撤销（2026-12-23 搭档审核补：改名框之前缺这个键）：
+                // 与文本菜单「撤销」共用 `TextField::menu_undo`，处理完掐断冒泡。
+                if ev.keystroke.modifiers.control
+                    && !ev.keystroke.modifiers.alt
+                    && ev.keystroke.key.eq_ignore_ascii_case("z")
+                {
+                    this.menu_undo(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if let Some(op) = clip_op(ev.keystroke.key.as_str(), ev.keystroke.modifiers.control) {
                     match op {
                         ClipOp::Copy => {
@@ -299,7 +309,7 @@ impl Render for TextField {
                 }
                 match ev.keystroke.key.as_str() {
                     "enter" if this.multiline => {
-                        this.splice(Some((this.caret, this.caret)), "\n");
+                        this.apply_edit(Some((this.caret, this.caret)), "\n");
                         cx.notify();
                     }
                     "backspace" => {
@@ -308,23 +318,27 @@ impl Render for TextField {
                             return;
                         }
                         // **有选区先删选区**（"选中一段再按退格"的常规期待）。
+                        let before = this.snapshot();
                         if this.delete_selection() {
+                            this.history_push(before);
                             cx.notify();
                         } else if this.caret > 0 {
                             let at = this.caret - 1;
-                            this.splice(Some((at, at + 1)), "");
+                            this.apply_edit(Some((at, at + 1)), "");
                             cx.notify();
                         }
                     }
                     // 同 `edit_demo` 的按键处理：Delete 的 `key` 是 `del`。
                     "delete" | "del" => {
+                        let before = this.snapshot();
                         if this.delete_selection() {
+                            this.history_push(before);
                             cx.notify();
                         } else {
                             let n = this.text.chars().count();
                             if this.caret < n {
                                 let at = this.caret;
-                                this.splice(Some((at, at + 1)), "");
+                                this.apply_edit(Some((at, at + 1)), "");
                                 cx.notify();
                             }
                         }

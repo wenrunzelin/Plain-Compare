@@ -35,7 +35,7 @@ mod widgets;
 
 /// 随包帮助手册文件名（`resources/about/` 下）；选项窗「关于」页按钮与主菜单
 /// 「帮助 → 帮助手册」共用同一份，改名只改这里。
-pub(crate) const HELP_PDF: &str = "PlainCompare-Help-0.1.1-zh-CN.pdf";
+pub(crate) const HELP_PDF: &str = "PlainCompare-Help-0.1.2-zh-CN.pdf";
 
 /// 一处字体下拉自己的滚动状态（滚动位置 + 拖动 + 首帧补画标记）。
 ///

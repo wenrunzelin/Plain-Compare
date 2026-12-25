@@ -150,6 +150,8 @@ impl DumpState for Shell {
             // 内部剪贴板（对齐类）：判据要能断言"剪切/复制装进去的是哪几项"。
             // 与上面那个 `clipboard`（系统剪贴板的集成快照）不是一回事。
             "align_clip": self.dump_folder_clip(),
+            // 上一步文件操作能不能撤销（只一步；判据断言「有没有 / 哪一种」）。
+            "folder_undo": self.dump_folder_undo(),
             "fs": self.dump_fs(),
             "prompt": self.dump_prompt(),
             // 比较页：S17 的判据（进没进来、两侧就绪没有）都在这。

@@ -386,6 +386,27 @@ impl Render for CopyDialogWindow {
         } else {
             None
         };
+        // 操作前风险提示（混合批次/纯覆盖）：不可撤销必须在点「是」之前说清。
+        let undo_warn = if self.txn.phase() == TxnPhase::Confirm {
+            let c = self.txn.plan().counts;
+            if c.overwritten > 0 {
+                let key = if c.new > 0 {
+                    keys::DLG_COPY_UNDO_MIXED
+                } else {
+                    keys::DLG_COPY_UNDO_OVERWRITE_ONLY
+                };
+                Some(
+                    div()
+                        .text_size(px(small))
+                        .text_color(rgb(theme.color(Role::Danger)))
+                        .child(self.i18n.t(key).to_string()),
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let prerelease = if self.shows_prerelease() {
             Some(self.prerelease_row(cx))
         } else {
@@ -534,6 +555,7 @@ impl Render for CopyDialogWindow {
             .gap(gap)
             .children(head)
             .children(blocked)
+            .children(undo_warn)
             .children(facts)
             .children(prerelease_note)
             .children(prerelease)

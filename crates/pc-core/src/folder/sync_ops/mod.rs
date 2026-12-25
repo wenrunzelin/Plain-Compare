@@ -20,6 +20,7 @@
 //! 改动也不会把新内容带进来（03-§4.6.3）。
 
 use crate::cancel::CancelToken;
+use crate::fileops::{note_missing_ancestors, CreatedDir, CreatedFile};
 use crate::fileops::{dir_prefix_of, join_rel, parent_rel};
 use crate::fileops::OpFs;
 
@@ -163,6 +164,11 @@ pub struct PlanEntry {
     pub is_dir: bool,
     pub action: PlanAction,
     pub size: u64,
+    /// 这一条是**覆盖已有目标**（预演时目标已存在且门槛允许覆盖）。
+    ///
+    /// 撤销按它分流：`Write && !overwrites` 是新增（完成后可撤销），
+    /// `Write && overwrites` 是覆盖（整批不可撤销，确认框要分栏提示）。
+    pub overwrites: bool,
 }
 
 /// 一次预演 / 执行的完整报账。
@@ -184,6 +190,12 @@ pub struct CopyReport {
     pub prereleased: usize,
     /// 清单（预演产出，执行照抄）。
     pub entries: Vec<PlanEntry>,
+    /// 成功后留给撤销的事实：本次**新建**的文件（写入成功且目标此前不存在）。
+    pub created_files: Vec<CreatedFile>,
+    /// 本次**新建**的目录（目标侧原来不存在；含顺手建出来的容器祖先）。
+    pub created_dirs: Vec<CreatedDir>,
+    /// 本次**覆盖掉**的旧文件（目标 rel，执行期逐条记）。非空 = 整批不可撤销。
+    pub overwrote_files: Vec<String>,
     /// 真要写的 rel（确认框"将复制"清单，**全量**，不截断）。
     pub planned: Vec<String>,
     pub failures: Vec<Failure>,
@@ -311,6 +323,7 @@ fn plan_tree(
         is_dir: true,
         action: PlanAction::Write,
         size: 0,
+    overwrites: false,
     });
 
     let src_dir = join_rel(src_root, rel);
@@ -341,6 +354,7 @@ fn plan_tree(
                         is_dir: false,
                         action: PlanAction::Write,
                         size,
+    overwrites: false,
                     });
                 }
                 CopyOutcome::Overwritten => {
@@ -355,6 +369,7 @@ fn plan_tree(
                         is_dir: false,
                         action: PlanAction::Write,
                         size,
+    overwrites: true,
                     });
                 }
                 CopyOutcome::Skipped => {
@@ -366,6 +381,7 @@ fn plan_tree(
                         is_dir: false,
                         action: PlanAction::Skipped,
                         size,
+    overwrites: false,
                     });
                 }
                 CopyOutcome::TypeConflict => {
@@ -377,6 +393,7 @@ fn plan_tree(
                         is_dir: false,
                         action: PlanAction::TypeConflict,
                         size,
+    overwrites: false,
                     });
                 }
                 _ => {
@@ -388,6 +405,7 @@ fn plan_tree(
                         is_dir: false,
                         action: PlanAction::Missing,
                         size,
+    overwrites: false,
                     });
                 }
             }
@@ -433,6 +451,7 @@ pub fn plan_copy_items(
                     is_dir: true,
                     action: PlanAction::Missing,
                     size: 0,
+    overwrites: false,
                 });
                 continue;
             }
@@ -451,6 +470,7 @@ pub fn plan_copy_items(
                         is_dir: false,
                         action: PlanAction::Write,
                         size,
+    overwrites: false,
                     });
                 }
                 CopyOutcome::Overwritten => {
@@ -465,6 +485,7 @@ pub fn plan_copy_items(
                         is_dir: false,
                         action: PlanAction::Write,
                         size,
+    overwrites: true,
                     });
                 }
                 CopyOutcome::Skipped => {
@@ -476,6 +497,7 @@ pub fn plan_copy_items(
                         is_dir: false,
                         action: PlanAction::Skipped,
                         size,
+    overwrites: false,
                     });
                 }
                 CopyOutcome::TypeConflict => {
@@ -487,6 +509,7 @@ pub fn plan_copy_items(
                         is_dir: false,
                         action: PlanAction::TypeConflict,
                         size,
+    overwrites: false,
                     });
                 }
                 _ => {
@@ -498,6 +521,7 @@ pub fn plan_copy_items(
                         is_dir: false,
                         action: PlanAction::Missing,
                         size,
+    overwrites: false,
                     });
                 }
             }
@@ -620,6 +644,7 @@ fn copy_one_entry(
     on_progress: &mut dyn FnMut(CopyProgress),
     prog: ProgressBase,
     rel: &str,
+    dst_rel: &str,
     report: &mut CopyReport,
     prerelease: bool,
     backup_before_copy: bool,
@@ -692,11 +717,19 @@ fn copy_one_entry(
             report.counts.new += 1;
             report.bytes += size;
             report.planned.push(rel.to_string());
+            let a = fs.attr(dst);
+            report.created_files.push(CreatedFile {
+                src_rel: rel.to_string(),
+                dst_rel: dst_rel.to_string(),
+                size: a.size,
+                mtime: a.mtime,
+            });
         }
         CopyOutcome::Overwritten => {
             report.counts.overwritten += 1;
             report.bytes += size;
             report.planned.push(rel.to_string());
+            report.overwrote_files.push(dst_rel.to_string());
         }
         CopyOutcome::Cancelled => report.cancelled = true,
         // 三种失败**必须分开记账**——合成一条"复制失败"就是把最坏情况静默吞掉：
@@ -859,8 +892,15 @@ pub fn execute_copy_items_with_backup(
                     let src = join_rel(src_root, &entry.src_rel);
                     let dst = join_rel(dst_root, &entry.dst_rel);
                     if entry.is_dir {
+                        let existed = fs.attr(&dst).exists;
                         if fs.force_dir(&dst) {
                             report.counts.dirs += 1;
+                            if !existed {
+                                report.created_dirs.push(CreatedDir {
+                                    src_rel: entry.src_rel.clone(),
+                                    dst_rel: entry.dst_rel.clone(),
+                                });
+                            }
                         } else {
                             report.ok = false;
                             report.failures.push(Failure {
@@ -871,6 +911,8 @@ pub fn execute_copy_items_with_backup(
                             });
                         }
                     } else {
+                        // 记下这次会顺手建出来的目标祖先目录（撤销时要把空壳也清掉）。
+                        note_missing_ancestors(fs, dst_root, &entry.dst_rel, &mut report.created_dirs);
                         let before_bytes = report.bytes;
                         copy_one_entry(
                             fs,
@@ -887,6 +929,7 @@ pub fn execute_copy_items_with_backup(
                                 bytes_total,
                             },
                             &entry.src_rel,
+                            &entry.dst_rel,
                             &mut report,
                             prerelease,
                             backup_before_copy,

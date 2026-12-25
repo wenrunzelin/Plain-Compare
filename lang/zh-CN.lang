@@ -252,7 +252,7 @@ opt.pending.rebind = 改键（当前键位只读显示）
 opt.pending.import = 从 JSON 导入配置
 opt.pending.export = 导出配置到 JSON
 opt.pending.reset_all = 恢复全部默认
-opt.pending.version = 版本 0.1.1
+opt.pending.version = 版本 0.1.2
 opt.pending.license = 许可与第三方声明
 opt.pending.links = 帮助 / 主页 / 反馈
 

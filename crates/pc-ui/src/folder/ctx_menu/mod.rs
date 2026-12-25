@@ -55,11 +55,14 @@ pub(crate) struct TextMenuFlags {
     pub has_selection: bool,
     /// 系统剪贴板有可粘贴文本：粘贴始终显示，无文本时置灰不可用。
     pub can_paste: bool,
+    /// 有可撤销的编辑步骤：决定「撤销」是否可点（始终显示）。
+    pub can_undo: bool,
 }
 
 /// 文本编辑右键菜单的动作（行内改名框专用；点击走 TextField 现成操作）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextAct {
+    Undo,
     Copy,
     Cut,
     Paste,
@@ -71,6 +74,7 @@ pub(crate) enum TextAct {
 impl TextAct {
     pub(crate) const fn key(self) -> &'static str {
         match self {
+            Self::Undo => "text_undo",
             Self::Copy => "text_copy",
             Self::Cut => "text_cut",
             Self::Paste => "text_paste",
@@ -181,11 +185,18 @@ struct TextMenuItem {
 }
 
 /// 文本菜单条目（纯构造，便于单测）：
+/// - 撤销始终出现（无可撤销步骤时 `usable=false` 置灰，`Ctrl+Z` 与菜单同一动作）；
 /// - 复制 / 剪切 / 删除只在**有文本选区**时出现；
 /// - 粘贴始终出现（剪贴板无文本时 `usable=false` 置灰）；全选始终出现；
 /// - 「全选-含扩展名」仅文件名（`is_file`）出现，文件夹不出现。
 fn text_menu_items(flags: TextMenuFlags) -> Vec<TextMenuItem> {
     let mut v = Vec::new();
+    v.push(TextMenuItem {
+        label: keys::CMD_TEXT_UNDO,
+        act: TextAct::Undo,
+        hint: Some("Ctrl+Z"),
+        usable: flags.can_undo,
+    });
     if flags.has_selection {
         v.push(TextMenuItem {
             label: keys::CMD_COPY_ITEMS,
@@ -414,6 +425,7 @@ impl Shell {
         let field = ed.field.clone();
         let has_selection = field.read(cx).has_selection();
         let can_paste = crate::input::clipboard_has_text();
+        let can_undo = field.read(cx).can_undo();
         let side = if is_left { Side::Left } else { Side::Right };
         if let Some(doc) = self.active_doc_mut() {
             doc.chrome.ctx_menu = Some(CtxState {
@@ -425,6 +437,7 @@ impl Shell {
                     is_file,
                     has_selection,
                     can_paste,
+                    can_undo,
                 }),
             });
             doc.chrome.ctx_sub = None;
@@ -445,6 +458,7 @@ impl Shell {
         };
         let handle = field.read(cx).focus_handle();
         field.update(cx, |f, cx| match act {
+            TextAct::Undo => f.menu_undo(cx),
             TextAct::Copy => f.menu_copy(),
             TextAct::Cut => f.menu_cut(cx),
             TextAct::Paste => f.menu_paste(cx),
@@ -964,6 +978,7 @@ mod text_menu_tests {
             is_file,
             has_selection,
             can_paste,
+            can_undo: true,
         }
     }
 
@@ -973,22 +988,23 @@ mod text_menu_tests {
         assert_eq!(
             file_items.iter().map(|i| i.act).collect::<Vec<_>>(),
             vec![
+                TextAct::Undo,
                 TextAct::Paste,
                 TextAct::SelectAll,
                 TextAct::SelectAllExt
             ],
-            "未选中文本时不出现复制/剪切/删除"
+            "未选中文本时不出现复制/剪切/删除；撤销常显"
         );
         assert_eq!(
             file_items.iter().map(|i| i.hint).collect::<Vec<_>>(),
-            vec![Some("Ctrl+V"), Some("Ctrl+A"), None]
+            vec![Some("Ctrl+Z"), Some("Ctrl+V"), Some("Ctrl+A"), None]
         );
         assert!(file_items.iter().all(|i| i.usable));
 
         let dir_items = text_menu_items(flags(false, false, true));
         assert_eq!(
             dir_items.iter().map(|i| i.act).collect::<Vec<_>>(),
-            vec![TextAct::Paste, TextAct::SelectAll],
+            vec![TextAct::Undo, TextAct::Paste, TextAct::SelectAll],
             "文件夹名不出现全选-含扩展名"
         );
     }
@@ -999,6 +1015,7 @@ mod text_menu_tests {
         assert_eq!(
             items.iter().map(|i| i.act).collect::<Vec<_>>(),
             vec![
+                TextAct::Undo,
                 TextAct::Copy,
                 TextAct::Cut,
                 TextAct::Paste,
@@ -1010,6 +1027,7 @@ mod text_menu_tests {
         assert_eq!(
             items.iter().map(|i| i.hint).collect::<Vec<_>>(),
             vec![
+                Some("Ctrl+Z"),
                 Some("Ctrl+C"),
                 Some("Ctrl+X"),
                 Some("Ctrl+V"),
@@ -1026,6 +1044,7 @@ mod text_menu_tests {
         assert_eq!(
             no_sel.iter().map(|i| i.act).collect::<Vec<_>>(),
             vec![
+                TextAct::Undo,
                 TextAct::Paste,
                 TextAct::SelectAll,
                 TextAct::SelectAllExt
@@ -1042,6 +1061,7 @@ mod text_menu_tests {
         assert_eq!(
             with_sel.iter().map(|i| i.act).collect::<Vec<_>>(),
             vec![
+                TextAct::Undo,
                 TextAct::Copy,
                 TextAct::Cut,
                 TextAct::Paste,
@@ -1051,5 +1071,16 @@ mod text_menu_tests {
         );
         let paste = with_sel.iter().find(|i| i.act == TextAct::Paste).unwrap();
         assert!(!paste.usable);
+    }
+
+    #[test]
+    fn undo_item_is_disabled_when_history_is_empty() {
+        let mut f = flags(true, false, true);
+        f.can_undo = false;
+        let items = text_menu_items(f);
+        let undo = items.iter().find(|i| i.act == TextAct::Undo).unwrap();
+        assert!(!undo.usable, "没有可撤销步骤时撤销置灰");
+        assert_eq!(undo.hint, Some("Ctrl+Z"));
+        assert!(undo.label == pc_core::lang::keys::CMD_TEXT_UNDO);
     }
 }

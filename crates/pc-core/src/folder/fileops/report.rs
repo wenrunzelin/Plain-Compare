@@ -73,6 +73,8 @@ pub enum FailureKind {
     RecycleUnavailable,
     /// 复制到了目标，但源没删掉（切削的收尾）。**数据一份不少**。
     SourceKept,
+    /// 撤销（逆操作）没做成。只用于 `UndoReport`。
+    UndoFailed,
 }
 
 impl FailureKind {
@@ -87,6 +89,7 @@ impl FailureKind {
             Self::DeleteFailed => "delete_failed",
             Self::RecycleUnavailable => "recycle_unavailable",
             Self::SourceKept => "source_kept",
+            Self::UndoFailed => "undo_failed",
         }
     }
 }
@@ -108,6 +111,68 @@ impl Failure {
             kind,
             reason,
             backup: String::new(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 撤销凭据（公共词汇）
+
+/// 一次成功操作新建的文件：源、目标、写入后的体量。
+///
+/// 撤销「复制新增」时用它校验两件事：副本没被改过（`size + mtime`），
+/// 以及原文件还在（`src_root + src_rel`）。只记事实，不含判据。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CreatedFile {
+    pub src_rel: String,
+    pub dst_rel: String,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+/// 本次操作新建的目录（目标侧原来不存在）。
+///
+/// `src_rel` 非空 = 对应源侧同一条目录（剪切类撤销要把它建回去）；
+/// 为空 = 只是目标的容器祖先（例如粘贴到新目录时顺手建出来的），撤销只删目标侧。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CreatedDir {
+    pub src_rel: String,
+    pub dst_rel: String,
+}
+
+/// 同卷剪切/移动的顶层条目（撤销＝改名回去）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MovedItem {
+    pub src_rel: String,
+    pub dst_rel: String,
+    pub is_dir: bool,
+}
+
+/// 把 `dst_rel` 的缺失祖先目录按**由浅到深**记进 `created`（只记盘上此刻不存在的）。
+///
+/// 复制一个 `deep/nest/x.txt` 时，`deep`、`deep/nest` 可能在执行前并不存在、
+/// 由写盘流程顺手建出来；不记下来，撤销删完文件会留下空壳目录。
+pub fn note_missing_ancestors(
+    fs: &dyn crate::fileops::OpFs,
+    dst_root: &str,
+    dst_rel: &str,
+    created: &mut Vec<CreatedDir>,
+) {
+    let parts: Vec<&str> = dst_rel.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() <= 1 {
+        return;
+    }
+    let mut anc = String::new();
+    for seg in &parts[..parts.len() - 1] {
+        if !anc.is_empty() {
+            anc.push('/');
+        }
+        anc.push_str(seg);
+        let path = crate::fileops::join_rel(dst_root, &anc);
+        if !fs.attr(&path).exists && !created.iter().any(|d| d.dst_rel == anc) {
+            created.push(CreatedDir {
+                src_rel: String::new(),
+                dst_rel: anc.clone(),
+            });
         }
     }
 }

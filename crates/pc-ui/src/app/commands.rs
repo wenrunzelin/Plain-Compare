@@ -698,15 +698,18 @@ mod tests {
             );
         }
         // 文本页编辑/历史键只在文本页命中；与文件夹页同物理键的那几条
-        // （ctrl-c/x/v、ctrl-shift-left/right）在文件夹页命中的是文件夹页自己的命令。
+        // （ctrl-c/x/v、ctrl-shift-left/right、ctrl-z）在文件夹页命中的是文件夹页自己的命令。
         for (key, id) in [
             ("ctrl-z", CommandId::TextUndo),
             ("ctrl-y", CommandId::TextRedo),
             ("ctrl-g", CommandId::TextGoto),
         ] {
             assert_eq!(t.hit_for(key, MenuPage::TextCompare), Some(id), "{key} 文本页该命中");
-            assert_eq!(t.hit_for(key, MenuPage::FolderCompare), None, "{key} 不得在文件夹页命中");
         }
+        // Ctrl+Z：文本页撤销文本编辑，文件夹页撤销上一步文件操作（同键、页面作用域隔离）。
+        assert_eq!(t.hit_for("ctrl-z", MenuPage::FolderCompare), Some(CommandId::UndoFileOp));
+        assert_eq!(t.hit_for("ctrl-y", MenuPage::FolderCompare), None);
+        assert_eq!(t.hit_for("ctrl-g", MenuPage::FolderCompare), None);
         // 删除：两页统一为「主键 Ctrl+D + 固定附加键 Delete」，各自命中自己的删除命令。
         assert_eq!(
             t.hit_for("ctrl-d", MenuPage::FolderCompare),
@@ -886,5 +889,29 @@ mod tests {
         let bindings = t.key_bindings();
         // 至少 toggle_language 那条还在。
         assert!(!bindings.is_empty());
+    }
+
+    /// 撤销排在文件夹比较页「操作」组第一项（2026-12-25 搭档定）：菜单顺序按 `CommandId::ALL` 遍历。
+    #[test]
+    fn undo_is_first_in_folder_operate_menu() {
+        use pc_core::command::{CommandId, MenuPage};
+        use pc_core::lang::keys as k;
+        let t = CommandTable::build(&BTreeMap::new());
+        let items: Vec<CommandId> = t
+            .menu_groups(MenuPage::FolderCompare)
+            .into_iter()
+            .find(|(g, _)| *g == k::MENU_OPERATE)
+            .map(|(_, items)| items.iter().map(|r| r.id).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            items.first(),
+            Some(&CommandId::UndoFileOp),
+            "撤销应是「操作」组第一项：{items:?}"
+        );
+        assert_eq!(
+            items.iter().filter(|id| **id == CommandId::UndoFileOp).count(),
+            1,
+            "只能出现一次"
+        );
     }
 }

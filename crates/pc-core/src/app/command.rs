@@ -70,6 +70,8 @@ pub enum CommandId {
     PasteItems,
     /// 删除选中项（默认进回收站）。
     DeleteItems,
+    /// 撤销上一步文件操作（只能撤一步；文件夹比较页，`Ctrl+Z`）。
+    UndoFileOp,
     /// 右键「选择本侧较新文件」（算法选择，候选 = 整棵树 ∩ 视图过滤器）。
     SelectNewer,
     /// 右键「选择本侧独有文件」。
@@ -166,7 +168,7 @@ pub enum CommandId {
     TextSave,
     /// 撤销上一次行级改动（行级复制 / 插入 / 删除）。
     ///
-    /// `Ctrl+Z` 在文件夹页没有占用，所以这条能拿到它——与 `TextSave` 的处境正相反。
+    /// `Ctrl+Z` 在文件夹页归 `UndoFileOp`（撤销上一步文件操作）；两页作用域不重叠。
     TextUndo,
     /// 重做上一次撤销（`Ctrl+Y`）。
     ///
@@ -291,6 +293,8 @@ pub struct CommandContext {
     pub text_undo_ok: bool,
     /// 文本页：重做栈里有东西。
     pub text_redo_ok: bool,
+    /// 文件夹页：有「上一步文件操作」可以撤销（只能撤一步）。
+    pub file_undo_ok: bool,
 }
 
 impl CommandContext {
@@ -305,6 +309,7 @@ impl CommandContext {
             text_copy_right_ok: false,
             text_undo_ok: false,
             text_redo_ok: false,
+            file_undo_ok: false,
         }
     }
 
@@ -338,6 +343,7 @@ impl CommandContext {
             text_copy_right_ok: false,
             text_undo_ok: false,
             text_redo_ok: false,
+            file_undo_ok: false,
         }
     }
 
@@ -352,12 +358,19 @@ impl CommandContext {
             text_copy_right_ok: false,
             text_undo_ok: false,
             text_redo_ok: false,
+            file_undo_ok: false,
         }
     }
 
     /// 剪贴板里有没有东西（粘贴的可用性只看它）。
     pub const fn with_clip(mut self, has: bool) -> Self {
         self.clip_has_items = has;
+        self
+    }
+
+    /// 文件夹页：有没有「上一步」可以撤销。
+    pub const fn with_file_undo(mut self, ok: bool) -> Self {
+        self.file_undo_ok = ok;
         self
     }
 }
@@ -391,6 +404,8 @@ impl CommandId {
             Self::TextUndo => ctx.text_undo_ok,
             // 重做：栈里有东西才亮（单独一份 `text_redo_ok`，撤销完一步后重做仍可用）。
             Self::TextRedo => ctx.text_redo_ok,
+            // 上一步文件操作可撤销：只有最近一次成功操作留下记录时亮。
+            Self::UndoFileOp => ctx.file_undo_ok,
             Self::TextCopyToRight => ctx.text_copy_right_ok,
             Self::TextCopyToLeft => ctx.text_copy_left_ok,
             _ => true,
@@ -422,7 +437,7 @@ impl CommandId {
     }
 
     /// 全部命令，按声明顺序。菜单与 dump 都遍历它。
-    pub const ALL: [CommandId; 74] = [
+    pub const ALL: [CommandId; 75] = [
         Self::NewFolderCompare,
         Self::NewTextCompare,
         Self::OpenSession,
@@ -433,6 +448,8 @@ impl CommandId {
         Self::CloseAllSessions,
         Self::BackHome,
         Self::QuitApp,
+        // 撤销上一步排「操作」组第一项（2026-12-25 搭档定）：菜单顺序按 ALL 遍历。
+        Self::UndoFileOp,
         Self::CopyToRight,
         Self::CopyToLeft,
         Self::CopyUniqueToOther,
@@ -527,6 +544,7 @@ impl CommandId {
             Self::CopyItems => "copy_items",
             Self::PasteItems => "paste_items",
             Self::DeleteItems => "delete_items",
+            Self::UndoFileOp => "undo_file_op",
             Self::SelectNewer => "select_newer",
             Self::SelectUnique => "select_unique",
             Self::SelectAll => "select_all",
@@ -622,6 +640,7 @@ impl CommandId {
             Self::CopyItems => "cmd.copy_items",
             Self::PasteItems => "cmd.paste_items",
             Self::DeleteItems => "cmd.delete_items",
+            Self::UndoFileOp => "cmd.undo_file_op",
             Self::SelectNewer => "ctx.select_newer",
             Self::SelectUnique => "ctx.select_unique",
             Self::SelectAll => "ctx.select_all",
@@ -750,6 +769,8 @@ impl CommandId {
             // 行地址框、查找框）自己接；删除动作不是按一下就没——先走预演与确认框。
             Self::DeleteItems => "ctrl-d",
             Self::RenameItem => "f2",
+            // 撤销上一步文件操作：与文本页的 `TextUndo` 同键，两页作用域不重叠。
+            Self::UndoFileOp => "ctrl-z",
             // 下面这一批**全部是占位**（还没接实现）。`Planned` 一律不许占键位，
             // 单测 `planned_commands_never_take_a_shortcut` 守着这条。
             //
@@ -931,7 +952,8 @@ impl CommandId {
             | Self::CopyItems
             | Self::PasteItems
             | Self::DeleteItems
-            | Self::RenameItem => CommandState::Ready,
+            | Self::RenameItem
+            | Self::UndoFileOp => CommandState::Ready,
             Self::UnregisterShellMenu
             | Self::OpenFolderDefaults
             | Self::OpenTextDefaults
@@ -977,8 +999,11 @@ impl CommandId {
             | Self::CutItems
             | Self::CopyItems
             | Self::PasteItems
-            | Self::DeleteItems => Some(k::MENU_OPERATE),
-            Self::ExpandAll | Self::CollapseAll | Self::RefreshTree => Some(k::MENU_EDIT),
+            | Self::DeleteItems
+            | Self::UndoFileOp => Some(k::MENU_OPERATE),
+            Self::ExpandAll
+            | Self::CollapseAll
+            | Self::RefreshTree => Some(k::MENU_EDIT),
             // 文本页：行级复制归「编辑」，忽略空白与重新载入归「视图」「文件」。
             // 「上下文」是过滤器，**不进菜单**（04-§5.2 已把菜单那组删掉）。
             Self::TextCopyToRight | Self::TextCopyToLeft => Some(k::MENU_EDIT),
@@ -1166,7 +1191,12 @@ impl CommandId {
     pub const fn needs_folder_session(self) -> bool {
         matches!(
             self,
-            Self::CutItems | Self::CopyItems | Self::PasteItems | Self::DeleteItems | Self::RenameItem
+            Self::CutItems
+                | Self::CopyItems
+                | Self::PasteItems
+                | Self::DeleteItems
+                | Self::RenameItem
+                | Self::UndoFileOp
         )
     }
 
@@ -1205,7 +1235,8 @@ impl CommandId {
             | Self::CopyNewerToOther
             | Self::ExpandAll
             | Self::CollapseAll
-            | Self::RefreshTree => matches!(page, MenuPage::FolderCompare),
+            | Self::RefreshTree
+            | Self::UndoFileOp => matches!(page, MenuPage::FolderCompare),
             // 查找三项**两页都要**（2026-11-11 搭档：文本页的「搜索」菜单原来是空的）：
             // 文件夹页查文件名，文本页查行内容，框是同一个位置、同一套键。
             Self::FindFile | Self::FindNext | Self::FindPrev => {

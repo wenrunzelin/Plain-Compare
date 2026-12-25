@@ -102,4 +102,15 @@ mod tests {
         assert!(!matches_parts("c", true, true, K_CANCEL, true));
         assert!(!matches_parts("v", false, true, K_CANCEL, true));
     }
+
+    /// 对话框只认裸字母（`C/Y/N/D/X`）与 `Enter/Esc`；`Ctrl+Z` 落到结果窗时不被任何按钮吃掉
+    /// （撤销归主窗口三站分派，结果窗本身不接收）。
+    #[test]
+    fn ctrl_z_never_matches_any_dialog_button_key() {
+        use super::{K_DELETE, K_NO};
+        for accel in [K_CANCEL, K_YES, K_NO, K_DELETE, K_CLOSE] {
+            assert!(!matches_parts("z", true, false, accel, false), "{accel} 不该接 Ctrl+Z");
+            assert!(!matches_parts("z", true, false, accel, true), "{accel} 不该接 Ctrl+Z");
+        }
+    }
 }

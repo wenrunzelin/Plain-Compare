@@ -30,8 +30,9 @@
 use crate::cancel::CancelToken;
 use crate::fileops::{safe_copy_file, CopyOutcome};
 use crate::fileops::{join_rel, name_of, parent_rel, path_covers};
+use crate::fileops::{note_missing_ancestors, CreatedDir, CreatedFile, MovedItem};
 use crate::fileops::{CopyProgress, Failure, FailureKind, RowRef};
-use crate::fileops::{OpFs, RecycleOutcome, RecycleReason};
+use crate::fileops::{OpFs, RecycleOutcome, RecycleReason, RecycleReceipt};
 
 // ---------------------------------------------------------------- 剪贴板
 
@@ -291,6 +292,16 @@ pub struct PasteReport {
     pub sources_kept: Vec<String>,
     /// 剪切后**因此变空**而被清理掉的文件夹数（按可见文件操作后的收尾）。
     pub pruned: usize,
+    /// 本次粘贴是不是剪切（撤销按它区分「删副本」还是「移回原处」）。
+    pub cut: bool,
+    /// 成功后留给撤销的事实：本次新建的文件（`src_rel` / `dst_rel` / 写入后的体量）。
+    pub created_files: Vec<CreatedFile>,
+    /// 本次新建的目录（目标侧原来不存在；含粘贴落点顺手建出来的容器祖先）。
+    pub created_dirs: Vec<CreatedDir>,
+    /// 执行期才发现目标已存在而覆盖掉的（对齐类正常不会发生；非空 = 整批不可撤销）。
+    pub overwrote_files: Vec<String>,
+    /// 同卷剪切（改名搬家）的顶层条目：撤销 = 改名回去。
+    pub moved_items: Vec<MovedItem>,
 }
 
 impl PasteReport {
@@ -656,6 +667,7 @@ pub fn execute_paste_with_prune(
 
     let mut report = PasteReport::empty_ok();
     report.disk = plan.disk;
+    report.cut = is_cut;
     // 进度分母取自预演：只算真要写的项，被挡住的不占位。
     let files_total = plan.counts.writes();
     let bytes_total = plan.bytes;
@@ -700,6 +712,11 @@ pub fn execute_paste_with_prune(
                 if e.is_dir {
                     report.counts.dirs += 1;
                 }
+                report.moved_items.push(MovedItem {
+                    src_rel: e.src_rel.clone(),
+                    dst_rel: e.dst_rel.clone(),
+                    is_dir: e.is_dir,
+                });
             } else {
                 report.ok = false;
                 report.counts.failed += 1;
@@ -735,8 +752,15 @@ pub fn execute_paste_with_prune(
                     let src = join_rel(src_root, &e.src_rel);
                     let dst = join_rel(dst_root, &e.dst_rel);
                     if e.is_dir {
+                        let existed = fs.attr(&dst).exists;
                         if fs.force_dir(&dst) {
                             report.counts.dirs += 1;
+                            if !existed {
+                                report.created_dirs.push(CreatedDir {
+                                    src_rel: e.src_rel.clone(),
+                                    dst_rel: e.dst_rel.clone(),
+                                });
+                            }
                             // 目录建出来也算"写过"：空目录剪切要靠它删源。
                             wrote_this = true;
                         } else {
@@ -780,6 +804,8 @@ pub fn execute_paste_with_prune(
                         files_total,
                         bytes_total,
                     };
+                    // 这次复制会顺手建出哪些目标祖先目录（撤销时要把空壳清掉）。
+                    note_missing_ancestors(fs, dst_root, &e.dst_rel, &mut report.created_dirs);
                     let before = report.bytes;
                     let mut on = |done: u64, total: u64| {
                         on_progress(CopyProgress {
@@ -793,10 +819,25 @@ pub fn execute_paste_with_prune(
                     let (outcome, backup) =
                         safe_copy_file(fs, &src, &dst, stamp, cancel, &mut on);
                     match outcome {
-                        CopyOutcome::Ok | CopyOutcome::Overwritten => {
+                        CopyOutcome::Ok => {
                             report.counts.new += 1;
                             report.bytes += report_size(fs, &src);
                             wrote_this = true;
+                            let a = fs.attr(&dst);
+                            report.created_files.push(CreatedFile {
+                                src_rel: e.src_rel.clone(),
+                                dst_rel: e.dst_rel.clone(),
+                                size: a.size,
+                                mtime: a.mtime,
+                            });
+                        }
+                        // 执行期撞上目标已存在而覆盖：对齐类正常不会走到；
+                        // 记下来让整批失去撤销资格（不能假装是新增去删掉它）。
+                        CopyOutcome::Overwritten => {
+                            report.counts.new += 1;
+                            report.bytes += report_size(fs, &src);
+                            wrote_this = true;
+                            report.overwrote_files.push(e.dst_rel.clone());
                         }
                         CopyOutcome::Cancelled => report.cancelled = true,
                         CopyOutcome::BackupFailed => {
@@ -1087,6 +1128,8 @@ pub struct DeleteReport {
     pub items: Vec<DeleteItem>,
     /// 删除后**因此变空**而被清理掉的文件夹数（按可见文件操作后的收尾）。
     pub pruned: usize,
+    /// 成功移入回收站的条目凭据（能撤销的只有这些；与 `recycled` 对账）。
+    pub receipts: Vec<RecycleReceipt>,
     /// 中止时的结论（键 + 参数）。
     pub last_error: Option<crate::Msg>,
 }
@@ -1223,42 +1266,60 @@ fn purge_path(fs: &dyn OpFs, path: &str, is_dir: bool) -> bool {
 ///
 /// 「放回收站优先」承诺的是**优先、不是保证**（搭档 2026-10-06）：
 /// 移不成时如果盘上已经没了就算木已成舟；还在盘上就交回去问用户。
-fn delete_one(fs: &dyn OpFs, path: &str, is_dir: bool, mode: DeleteMode) -> DeleteOutcome {
+fn delete_one(
+    fs: &dyn OpFs,
+    path: &str,
+    is_dir: bool,
+    mode: DeleteMode,
+) -> (DeleteOutcome, Option<RecycleReceipt>) {
     if !fs.attr(path).exists {
-        return DeleteOutcome::Missing;
+        return (DeleteOutcome::Missing, None);
     }
     if mode == DeleteMode::Permanent {
-        return if purge_path(fs, path, is_dir) {
-            DeleteOutcome::Purged
-        } else {
-            DeleteOutcome::Failed
-        };
+        return (
+            if purge_path(fs, path, is_dir) {
+                DeleteOutcome::Purged
+            } else {
+                DeleteOutcome::Failed
+            },
+            None,
+        );
     }
-    match fs.recycle(path) {
-        RecycleOutcome::Recycled => DeleteOutcome::Recycled,
+    let (rec, receipt) = fs.recycle_with_receipt(path);
+    match rec {
+        RecycleOutcome::Recycled => (DeleteOutcome::Recycled, receipt),
         RecycleOutcome::Unavailable(reason) => {
             if mode == DeleteMode::RecycleElsePermanent {
-                return if purge_path(fs, path, is_dir) {
-                    DeleteOutcome::Forced
-                } else {
-                    DeleteOutcome::Failed
-                };
+                return (
+                    if purge_path(fs, path, is_dir) {
+                        DeleteOutcome::Forced
+                    } else {
+                        DeleteOutcome::Failed
+                    },
+                    None,
+                );
             }
-            DeleteOutcome::RecycleUnavailable(reason)
+            (DeleteOutcome::RecycleUnavailable(reason), None)
         }
         RecycleOutcome::Failed => {
             if !fs.attr(path).exists {
                 // 系统已经删掉了（只是没进回收站）：木已成舟，照实记。
-                return DeleteOutcome::Purged;
+                return (DeleteOutcome::Purged, None);
             }
             if mode == DeleteMode::RecycleElsePermanent {
-                return if purge_path(fs, path, is_dir) {
-                    DeleteOutcome::Forced
-                } else {
-                    DeleteOutcome::Failed
-                };
+                return (
+                    if purge_path(fs, path, is_dir) {
+                        DeleteOutcome::Forced
+                    } else {
+                        DeleteOutcome::Failed
+                    },
+                    None,
+                );
             }
-            DeleteOutcome::RecycleUnavailable(RecycleReason::UnknownVolume)
+            (
+                DeleteOutcome::RecycleUnavailable(RecycleReason::UnknownVolume),
+                None,
+            )
         }
     }
 }
@@ -1338,13 +1399,17 @@ pub fn execute_delete_with_prune(
         }
 
         let (f, d, b) = measure_path(fs, &path, item.is_dir);
-        let outcome = delete_one(fs, &path, item.is_dir, mode);
+        let (outcome, receipt) = delete_one(fs, &path, item.is_dir, mode);
         match outcome {
             DeleteOutcome::Recycled => {
                 report.recycled += 1;
                 report.files += f;
                 report.dirs += d;
                 report.bytes += b;
+                if let Some(mut rcpt) = receipt {
+                    rcpt.rel = item.rel.clone();
+                    report.receipts.push(rcpt);
+                }
             }
             DeleteOutcome::Purged => {
                 report.purged += 1;

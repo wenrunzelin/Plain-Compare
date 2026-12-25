@@ -32,11 +32,13 @@
 //!   读写**操作系统剪贴板**（`pc_platform::clipboard`，`CF_UNICODETEXT`），处理完
 //!   掐断冒泡——焦点在框里时页面收不到这三个键（文件夹页的"粘贴条目"只在焦点不在
 //!   文本控件时生效，两条剪贴板靠这条焦点分派隔开）；单行框粘贴会把换行折成一个空格；
-//! - **多行纵向滚动条**：自绘、可拖、`max_offset` 变化补一帧（`bar_max_off`）。
+//! - **多行纵向滚动条**：自绘、可拖、`max_offset` 变化补一帧（`bar_max_off`）；
+//! - **撤销（`Ctrl+Z`）**：每次改动前记快照（文本 + 光标 + 选区），连续组字只记一次；
+//!   外部 `set_text` 清空历史，程序填值不会被撤回去。
 //!
 //! ## 现在不支持（写清楚，别让人以为是坏的）
 //!
-//! - 撤销；
+//! - 重做（`Ctrl+Y`）；
 //! - 组字串下划线用主题色画一条线，不做行内富文本。
 
 use std::ops::Range;
@@ -48,6 +50,47 @@ use pc_core::{DumpState, Role};
 use crate::{Metrics, Theme};
 
 mod render;
+
+/// 一次文字编辑前的现场快照（撤销用）。字符下标口径与输入框一致。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TextSnapshot {
+    text: String,
+    caret: usize,
+    anchor: Option<usize>,
+}
+
+/// 输入框的撤销历史（后进先出；最多保留 64 步，防止长文本/大段粘贴吃掉内存）。
+#[derive(Default)]
+struct UndoHistory {
+    items: Vec<TextSnapshot>,
+}
+
+impl UndoHistory {
+    const MAX_STEPS: usize = 64;
+
+    fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    fn can_undo(&self) -> bool {
+        !self.items.is_empty()
+    }
+
+    /// 记一步：与栈顶文本相同则视为无变化（不记重复快照）。
+    fn push(&mut self, snap: TextSnapshot) {
+        if self.items.last().is_some_and(|last| last.text == snap.text) {
+            return;
+        }
+        if self.items.len() >= Self::MAX_STEPS {
+            self.items.remove(0);
+        }
+        self.items.push(snap);
+    }
+
+    fn pop(&mut self) -> Option<TextSnapshot> {
+        self.items.pop()
+    }
+}
 
 /// 单行输入框。
 ///
@@ -125,6 +168,8 @@ pub struct TextField {
     h_max: std::cell::Cell<f32>,
     /// 上一帧**实际**滚动到的像素（横滚条的滑块位置按它算）。
     h_off: std::cell::Cell<f32>,
+    /// 撤销历史（`Ctrl+Z`）。外部 `set_text` 时清空。
+    undo: UndoHistory,
 }
 
 impl TextField {
@@ -163,6 +208,7 @@ impl TextField {
             h_pin: std::cell::Cell::new(None),
             h_max: std::cell::Cell::new(0.0),
             h_off: std::cell::Cell::new(0.0),
+            undo: UndoHistory::default(),
         }
     }
 
@@ -300,6 +346,7 @@ impl TextField {
         cx: &mut Context<Self>,
     ) {
         self.text = text.into();
+        self.undo.clear();
         let n = self.text.chars().count();
         self.caret = caret.unwrap_or(n).min(n);
         self.marked = None;
@@ -410,7 +457,9 @@ impl TextField {
         if t.is_empty() || !pc_platform::clipboard::write_text(&t) {
             return false;
         }
+        let before = self.snapshot();
         self.delete_selection();
+        self.history_push(before);
         self.marked = None;
         cx.notify();
         true
@@ -425,11 +474,64 @@ impl TextField {
             return false;
         };
         let range = self.sel_range();
-        self.splice(range, &text);
+        let changed = self.apply_edit(range, &text);
         self.anchor = None;
         self.marked = None;
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    /// 当前现场快照（撤销用）。
+    fn snapshot(&self) -> TextSnapshot {
+        TextSnapshot {
+            text: self.text.clone(),
+            caret: self.caret,
+            anchor: self.anchor,
+        }
+    }
+
+    /// 把编辑前快照入撤销栈：只有文字确实变了才记。
+    fn history_push(&mut self, before: TextSnapshot) {
+        if before.text != self.text {
+            self.undo.push(before);
+        }
+    }
+
+    /// 用户编辑的唯一入口：先记快照再替换/插入，返回文字是否变化。
+    fn apply_edit(&mut self, range: Option<(usize, usize)>, text: &str) -> bool {
+        let before = self.snapshot();
+        self.splice(range, text);
+        let changed = before.text != self.text;
+        if changed {
+            self.undo.push(before);
+        }
+        changed
+    }
+
+    /// 有没有可撤销的步骤（改名文本菜单据此决定「撤销」可用性）。
+    pub(crate) fn can_undo(&self) -> bool {
+        self.undo.can_undo()
+    }
+
+    /// 撤销一步：恢复文本、光标与选区；栈空时无动作。
+    fn undo(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(snap) = self.undo.pop() else {
+            return false;
+        };
+        self.text = snap.text;
+        self.caret = snap.caret.min(self.text.chars().count());
+        self.anchor = snap.anchor;
+        self.marked = None;
+        self.reveal_caret();
         cx.notify();
         true
+    }
+
+    /// `Ctrl+Z` / 文本菜单「撤销」共用入口。
+    pub(crate) fn menu_undo(&mut self, cx: &mut Context<Self>) {
+        let _ = self.undo(cx);
     }
 
     /// 删掉选区（若为空则返回 `false`，调用方继续走"删一个字符"）。
@@ -464,7 +566,9 @@ impl TextField {
 
     /// 与 `Delete` 键同口径：有选区删选区，否则删光标后一个字符。
     pub(crate) fn menu_delete(&mut self, cx: &mut Context<Self>) {
+        let before = self.snapshot();
         if self.delete_selection() {
+            self.history_push(before);
             self.marked = None;
             cx.notify();
             return;
@@ -472,9 +576,11 @@ impl TextField {
         let n = self.text.chars().count();
         if self.caret < n {
             let at = self.caret;
-            self.splice(Some((at, at + 1)), "");
+            let changed = self.apply_edit(Some((at, at + 1)), "");
             self.marked = None;
-            cx.notify();
+            if changed {
+                cx.notify();
+            }
         }
     }
 
@@ -688,7 +794,12 @@ impl EntityInputHandler for TextField {
         let range = range_utf16
             .map(|r| (self.u16_to_char(r.start), self.u16_to_char(r.end)))
             .or_else(|| self.sel_range());
-        self.splice(range, text);
+        if self.marked.is_some() {
+            // 组字收尾/更新：整段组字只算一步，起点快照已在组字开始时记过。
+            self.splice(range, text);
+        } else {
+            let _ = self.apply_edit(range, text);
+        }
         self.marked = None;
         self.anchor = None;
         cx.notify();
@@ -707,7 +818,12 @@ impl EntityInputHandler for TextField {
             Some((s, _)) => s,
             None => self.marked.map(|(s, _)| s).unwrap_or(self.caret),
         };
-        self.splice(range, new_text);
+        if self.marked.is_some() {
+            // 组字过程中：不逐步记撤销，保留组字开始前的快照。
+            self.splice(range, new_text);
+        } else {
+            let _ = self.apply_edit(range, new_text);
+        }
         let len = new_text.chars().count();
         // 空组字串 = 拼音被打完了（或取消了），此时不该留标记。
         self.marked = if len == 0 { None } else { Some((start, start + len)) };
@@ -791,7 +907,7 @@ pub(crate) fn field_owns_key(key: &str) -> bool {
 }
 
 /// 页面级快捷键在**捕获阶段**先问这一句：焦点在文本框里时，框自己会处理的按键
-/// （光标/删除、`Ctrl+C/X/V`、`Ctrl+A`）必须让给框，不能被页面快捷键抢走。
+/// （光标/删除、`Ctrl+C/X/V`、`Ctrl+A`、`Ctrl+Z`）必须让给框，不能被页面快捷键抢走。
 ///
 /// 尤其 `Ctrl+C / Ctrl+V`：文件夹页的页面快捷键是复制/粘贴**条目**（内部剪贴板），
 /// 而行内改名框里同一对键是复制/粘贴**名称文本**（系统剪贴板）。
@@ -800,7 +916,7 @@ pub(crate) fn field_owns_key(key: &str) -> bool {
 pub(crate) fn field_claims_key(key: &str, control: bool) -> bool {
     field_owns_key(key)
         || clip_op(key, control).is_some()
-        || (control && key.eq_ignore_ascii_case("a"))
+        || (control && (key.eq_ignore_ascii_case("a") || key.eq_ignore_ascii_case("z")))
 }
 
 /// 文本剪贴板的三个动作（`Ctrl+C` / `Ctrl+X` / `Ctrl+V`）。
@@ -919,6 +1035,7 @@ impl DumpState for TextField {
 mod tests {
     use super::{
         clip_op, field_claims_key, field_owns_key, paste_text_for, selection_text_of, ClipOp,
+        TextSnapshot, UndoHistory,
     };
 
     /// Ctrl+C / Ctrl+X / Ctrl+V 归文本控件；没按 Ctrl 的 c/x/v 是普通字符，Ctrl+A 仍归全选。
@@ -996,10 +1113,49 @@ mod tests {
         }
         assert!(field_claims_key("a", true), "Ctrl+A 在编辑名称时选中名称文本，归输入框");
         assert!(!field_claims_key("a", false));
+        assert!(field_claims_key("z", true), "Ctrl+Z 撤销归输入框");
+        assert!(field_claims_key("Z", true));
+        assert!(!field_claims_key("z", false));
         assert!(field_claims_key("delete", false));
         assert!(field_claims_key("left", false));
         assert!(!field_claims_key("f5", false));
         assert!(!field_claims_key("d", true), "Ctrl+D 仍归页面（无歧义文件操作）");
+    }
+
+    fn snap(text: &str, caret: usize) -> TextSnapshot {
+        TextSnapshot {
+            text: text.to_string(),
+            caret,
+            anchor: None,
+        }
+    }
+
+    /// 撤销栈：后进先出、相同文本不重复记、超过上限丢最旧。
+    #[test]
+    fn undo_history_pops_last_state_and_caps_steps() {
+        let mut h = UndoHistory::default();
+        assert!(!h.can_undo());
+        h.push(snap("a", 1));
+        h.push(snap("ab", 2));
+        assert!(h.can_undo());
+        assert_eq!(h.pop(), Some(snap("ab", 2)));
+        assert_eq!(h.pop(), Some(snap("a", 1)));
+        assert_eq!(h.pop(), None);
+        // 同文本不重复记（避免无效果的撤销步）
+        h.push(snap("x", 1));
+        h.push(snap("x", 2));
+        assert_eq!(h.pop(), Some(snap("x", 1)));
+        // 上限 64：丢最旧
+        let mut h = UndoHistory::default();
+        for i in 0..(UndoHistory::MAX_STEPS + 5) {
+            h.push(snap(&format!("t{i}"), 0));
+        }
+        assert_eq!(h.pop().unwrap().text, format!("t{}", UndoHistory::MAX_STEPS + 4));
+        let mut left = 0;
+        while h.pop().is_some() {
+            left += 1;
+        }
+        assert_eq!(left, UndoHistory::MAX_STEPS - 1);
     }
 }
 

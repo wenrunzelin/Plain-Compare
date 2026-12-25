@@ -16,7 +16,7 @@ use gpui::*;
 use pc_core::bytes::human;
 use pc_core::lang::keys;
 use pc_core::prompt::PromptRequest;
-use pc_core::{ConflictMode, CopyReport, RowRef};
+use pc_core::{ConflictMode, CopyReport, PlanAction, RowRef};
 use pc_platform::StandardOpFs;
 
 use crate::folder::ops::copy_dialog::CopyDialogWindow;
@@ -427,9 +427,10 @@ impl Shell {
         }
 
         // 真写过盘才重扫：回填交所属会话控制器（日志/效果/刷新计划闭环）。
+        let undo = copy_undo_record(&report, src_root, dst_root);
         self.deliver_op_report(
             owner,
-            crate::folder::ops::OpReport::from_copy(&report),
+            crate::folder::ops::OpReport::from_copy(&report).with_undo(undo),
             lines,
             cx,
         );
@@ -456,6 +457,33 @@ impl Shell {
 ///
 /// 与 `log.sel.*` 同一口径：英文下拼接会读成 `Copied toright`，
 /// 而中文加空格又会变成「复制到 右侧」。两种语言都要读得顺，只能各写一条。
+/// 同步复制成功后的「一步撤销」候选：**只新建、没有覆盖任何文件**才给。
+///
+/// 覆盖（`overwritten` / 执行期 `overwrote_files` / 先删旧腾地方 `prereleased`）
+/// 或失败、取消 → `None`（整批不可撤销，并作废上一步）。
+fn copy_undo_record(
+    report: &pc_core::CopyReport,
+    src_root: &str,
+    dst_root: &str,
+) -> Option<pc_core::file_undo::UndoRecord> {
+    let clean = report.ok
+        && !report.cancelled
+        && report.failures.is_empty()
+        && report.counts.overwritten == 0
+        && report.prereleased == 0
+        && report.overwrote_files.is_empty();
+    if !clean || (report.created_files.is_empty() && report.created_dirs.is_empty()) {
+        return None;
+    }
+    Some(pc_core::file_undo::UndoRecord::copy_new(
+        src_root,
+        dst_root,
+        report.created_files.clone(),
+        report.created_dirs.clone(),
+        false,
+    ))
+}
+
 fn done_key(src: usize) -> &'static str {
     // `src` 是**来源侧**名字（0 = 左、1 = 右）；`copy_to_other(0)` = 左 → 右。
     // 日志/对话框说的是**复制到哪侧**（目标侧），所以方向正好反过来。
@@ -556,6 +584,10 @@ pub(crate) fn plan_facts(
         })
         .to_string(),
     );
+    // 纯新增（不含覆盖）完成后可以撤销一步；有覆盖时由对话框顶部另出红色风险提示。
+    if c.overwritten == 0 && (c.new > 0 || c.dirs > 0) {
+        lines.push(i18n.t(keys::FACTS_UNDO_NOTE).to_string());
+    }
     lines.join("\n")
 }
 
@@ -567,6 +599,52 @@ pub(crate) fn plan_facts(
 pub(crate) fn planned_lines(report: &CopyReport, i18n: &I18n, root: &str) -> Vec<String> {
     const MAX_ROWS: usize = 200;
     // 清单给**绝对路径**：相对路径看不出是哪一侧的哪个文件（与删除清单同一条口径）。
+    //
+    // 混合批次（既有新增又有覆盖）**必须分两栏列清**：
+    //   新增文件数（本可撤销）N：…
+    //   覆盖文件数（不可撤销）M：…
+    // 用户在这一屏就能决定「继续整批（整批不可撤销）」还是「关掉去分批」。
+    if report.counts.overwritten > 0 && !report.entries.is_empty() {
+        let new_rels: Vec<&String> = report
+            .entries
+            .iter()
+            .filter(|e| {
+                !e.is_dir && e.action == PlanAction::Write && !e.overwrites
+            })
+            .map(|e| &e.dst_rel)
+            .collect();
+        let ow_rels: Vec<&String> = report
+            .entries
+            .iter()
+            .filter(|e| {
+                !e.is_dir && e.action == PlanAction::Write && e.overwrites
+            })
+            .map(|e| &e.dst_rel)
+            .collect();
+        let mut out: Vec<String> = Vec::new();
+        out.push(tf!(i18n, keys::DLG_COPY_GROUP_NEW, new_rels.len()));
+        let mut left = MAX_ROWS;
+        for rel in &new_rels {
+            if left == 0 {
+                break;
+            }
+            out.push(crate::progress::abs_line(root, rel));
+            left -= 1;
+        }
+        out.push(tf!(i18n, keys::DLG_COPY_GROUP_OVERWRITE, ow_rels.len()));
+        for rel in &ow_rels {
+            if left == 0 {
+                break;
+            }
+            out.push(crate::progress::abs_line(root, rel));
+            left -= 1;
+        }
+        let total = new_rels.len() + ow_rels.len();
+        if total > MAX_ROWS {
+            out.push(tf!(i18n, keys::FACTS_TRUNCATED, total));
+        }
+        return out;
+    }
     let mut out: Vec<String> = report
         .planned
         .iter()
@@ -579,3 +657,99 @@ pub(crate) fn planned_lines(report: &CopyReport, i18n: &I18n, root: &str) -> Vec
     out
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::{copy_undo_record, plan_facts, planned_lines};
+    use crate::i18n::I18n;
+    use pc_core::fileops::{CreatedDir, CreatedFile};
+    use pc_core::{ConflictMode, CopyReport, PlanAction, PlanEntry};
+
+    fn i18n() -> I18n {
+        I18n::new(pc_core::lang::load("zh-CN", None).0)
+    }
+
+    fn entry(rel: &str, overwrites: bool) -> PlanEntry {
+        PlanEntry {
+            top: 0,
+            src_rel: rel.to_string(),
+            dst_rel: rel.to_string(),
+            is_dir: false,
+            action: PlanAction::Write,
+            size: 1,
+            overwrites,
+        }
+    }
+
+    #[test]
+    fn mixed_plan_is_split_into_undoable_and_not() {
+        let mut r = CopyReport::default();
+        r.ok = true;
+        r.counts.new = 1;
+        r.counts.overwritten = 1;
+        r.entries = vec![entry("new.txt", false), entry("old.txt", true)];
+        let i = i18n();
+        let lines = planned_lines(&r, &i, "R");
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(lines[0].contains("新增文件数（本可撤销）1："), "{lines:?}");
+        assert!(lines[1].ends_with("new.txt"), "{lines:?}");
+        assert!(lines[2].contains("覆盖文件数（不可撤销）1："), "{lines:?}");
+        assert!(lines[3].ends_with("old.txt"), "{lines:?}");
+        // 混合批次：facts 不再承诺「完成后可撤销」。
+        let facts = plan_facts(&r, ConflictMode::NewerWins, true, &i);
+        assert!(!facts.contains("完成后可撤销"), "{facts}");
+
+        // 纯新增：仍是单栏清单，facts 带一步撤销提示。
+        let mut pure = CopyReport::default();
+        pure.ok = true;
+        pure.counts.new = 1;
+        pure.planned = vec!["new.txt".into()];
+        pure.entries = vec![entry("new.txt", false)];
+        let lines = planned_lines(&pure, &i, "R");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].ends_with("new.txt"), "{lines:?}");
+        assert!(!lines[0].contains("新增文件数"), "{lines:?}");
+        let facts = plan_facts(&pure, ConflictMode::NewerWins, true, &i);
+        assert!(facts.contains("完成后可撤销"), "{facts}");
+    }
+
+    #[test]
+    fn undo_record_only_for_clean_all_new_copy() {
+        let mut r = CopyReport::default();
+        r.ok = true;
+        r.created_files = vec![CreatedFile {
+            src_rel: "a.txt".into(),
+            dst_rel: "a.txt".into(),
+            size: 3,
+            mtime: 10,
+        }];
+        r.created_dirs = vec![CreatedDir {
+            src_rel: String::new(),
+            dst_rel: "sub".into(),
+        }];
+        let rec = copy_undo_record(&r, "L", "R").expect("纯新增应有撤销记录");
+        assert_eq!(rec.kind(), "copy_new");
+
+        // 覆盖：整批不可撤销。
+        let mut ow = r.clone();
+        ow.counts.overwritten = 1;
+        assert!(copy_undo_record(&ow, "L", "R").is_none());
+        let mut late = r.clone();
+        late.overwrote_files.push("a.txt".into());
+        assert!(copy_undo_record(&late, "L", "R").is_none());
+        let mut pre = r.clone();
+        pre.prereleased = 1;
+        assert!(copy_undo_record(&pre, "L", "R").is_none());
+        // 失败/取消：不给。
+        let mut bad = r.clone();
+        bad.ok = false;
+        assert!(copy_undo_record(&bad, "L", "R").is_none());
+        let mut cancel = r.clone();
+        cancel.cancelled = true;
+        assert!(copy_undo_record(&cancel, "L", "R").is_none());
+        // 什么也没新建：不给。
+        let mut none = CopyReport::default();
+        none.ok = true;
+        assert!(copy_undo_record(&none, "L", "R").is_none());
+    }
+}

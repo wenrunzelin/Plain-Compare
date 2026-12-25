@@ -225,13 +225,13 @@ impl Shell {
             // → 粘进它"办，就是 `sub` → `sub/sub` 自嵌套：要么失败，要么在源目录
             // 里造一层同名副本。更糟的是它看起来"成功了"。
             //
-            // 所以判据是"这一项在不在待搬的树里"（等于某项，或是某项的子路径）；
-            // 在，就当成"没指定落点"，走默认的镜像到对侧。
+            // 所以判据是"这一项与待搬的树有没有重叠"：
+            // 等于某项、在某个待搬项之下，**或者本身是某个待搬项的祖先目录**。
+            // 第三条对应现在的形态：剪贴板存的是展开后的文件（目录不进剪贴板），
+            // 复制目录后选中它自己直接粘贴时，选中的正是这些文件的祖先目录——
+            // 漏掉它就会被判成「没指定落点」→ `Into(自己)` → 文件落回原位、全部 Blocked。
             let nested_in_clip = |rel: &str| {
-                self.clip
-                    .items()
-                    .iter()
-                    .any(|i| i.rel == rel || pc_core::dir_prefix_of(&i.rel, rel))
+                visible_targets::overlaps_clip(rel, self.clip.items())
             };
             match picked.as_slice() {
                 [one]
@@ -371,6 +371,7 @@ impl Shell {
             prune_dirs,
             mode: delete_mode,
             asks_permanent: false,
+            has_unavailable: false,
         };
         // 预演统一入口：量体量 + 回收站预判都在预演里完成；UI 模式一律后台（dump 同步）。
         let cancel = CancelToken::new();
@@ -409,8 +410,10 @@ impl Shell {
             Preview::Ready(DeletePreview {
                 plan,
                 asks_permanent,
+                has_unavailable,
             }) => {
                 args.asks_permanent = asks_permanent;
+                args.has_unavailable = has_unavailable;
                 self.open_align_window(Kind::Delete(args), None, Some(plan), ticket, cx)
             }
             Preview::Cancelled => {}
@@ -729,7 +732,13 @@ impl Shell {
                 let obj = format!("{old_path} → {new_path}");
                 let action = self.i18n.t(keys::LOG_FOLDER_OP_RENAME).to_string();
                 let lines = vec![self.log_folder_entry(&obj, &action)];
-                self.deliver_op_report(owner, report, lines, cx);
+                // 改名成功 = 一步撤销：记下原名与新名，撤销就是改回去。
+                let undo = pc_core::file_undo::UndoRecord::rename(
+                    log_root.clone(),
+                    plan.rel.clone(),
+                    plan.new_rel.clone(),
+                );
+                self.deliver_op_report(owner, report.with_undo(Some(undo)), lines, cx);
             }
             RenameSubmit::Failed { plan, report } => {
                 let why = plan
@@ -943,9 +952,10 @@ impl Shell {
         if self.clip.is_cut() && report.ok && !report.cancelled {
             self.clip.clear();
         }
+        let undo = paste_undo_record(&report, src_root, dst_root);
         self.deliver_op_report(
             owner,
-            crate::folder::ops::OpReport::from_paste(&report),
+            crate::folder::ops::OpReport::from_paste(&report).with_undo(undo),
             lines,
             cx,
         );
@@ -1069,9 +1079,10 @@ impl Shell {
             );
             lines.push(self.log_folder_entry(root, &action));
         }
+        let undo = delete_undo_record(&report, root);
         self.deliver_op_report(
             owner,
-            crate::folder::ops::OpReport::from_delete(&report),
+            crate::folder::ops::OpReport::from_delete(&report).with_undo(undo),
             lines,
             cx,
         );
@@ -1083,6 +1094,72 @@ impl Shell {
         self.fit_align_window_of(owner, cx);
         cx.notify();
     }
+}
+
+/// 粘贴成功后的「一步撤销」候选（只在干净成功时给）。
+///
+/// - 剪切：同卷是改名搬家（`moved_items`）→ 移回；跨卷是复制后删源（`created_files`）
+///   → 搬回原处再删副本。
+/// - 复制：删掉新建的文件与目录（`created_*`）。
+/// - 任何覆盖（执行期竞态）或失败/取消 → `None`（整批不可撤销，并作废上一步）。
+fn paste_undo_record(
+    report: &pc_core::align_ops::PasteReport,
+    src_root: &str,
+    dst_root: &str,
+) -> Option<pc_core::file_undo::UndoRecord> {
+    let clean = report.ok
+        && !report.cancelled
+        && report.failures.is_empty()
+        && report.overwrote_files.is_empty();
+    if !clean {
+        return None;
+    }
+    let has_created = !report.created_files.is_empty() || !report.created_dirs.is_empty();
+    if report.cut && !report.moved_items.is_empty() {
+        if has_created {
+            // 同一批里既有改名搬家又有复制（正常不会同批出现）：宁可不给撤销。
+            return None;
+        }
+        Some(pc_core::file_undo::UndoRecord::move_items(
+            src_root,
+            dst_root,
+            report.moved_items.clone(),
+        ))
+    } else if has_created {
+        Some(pc_core::file_undo::UndoRecord::copy_new(
+            src_root,
+            dst_root,
+            report.created_files.clone(),
+            report.created_dirs.clone(),
+            report.cut,
+        ))
+    } else {
+        None
+    }
+}
+
+/// 删除成功后的「一步撤销」候选：**整批都进了回收站且有凭据**才给。
+///
+/// 有一项是永久删除/强删（`purged` / `forced`）或没拿到凭据 → 整批不可撤销
+/// （混合批次整批不给撤销，D123）。
+fn delete_undo_record(
+    report: &pc_core::align_ops::DeleteReport,
+    root: &str,
+) -> Option<pc_core::file_undo::UndoRecord> {
+    let clean = report.ok
+        && !report.cancelled
+        && report.failures.is_empty()
+        && report.recycled > 0
+        && report.purged == 0
+        && report.forced == 0
+        && report.receipts.len() == report.recycled;
+    if !clean {
+        return None;
+    }
+    Some(pc_core::file_undo::UndoRecord::delete(
+        root,
+        report.receipts.clone(),
+    ))
 }
 
 #[cfg(test)]
@@ -1098,5 +1175,84 @@ mod tests {
         assert_eq!(Shell::rename_initial_selection("folder"), (0, 6));
         assert_eq!(Shell::rename_initial_selection(".gitignore"), (0, 10));
         assert_eq!(Shell::rename_initial_selection("中文.txt"), (0, 2), "按字符不按字节");
+    }
+
+    #[test]
+    fn paste_undo_record_classifies_copy_cut_and_rejects_overwrite() {
+        use super::paste_undo_record;
+        use pc_core::fileops::{CreatedDir, CreatedFile, MovedItem};
+        let f = || CreatedFile {
+            src_rel: "a.txt".into(),
+            dst_rel: "a.txt".into(),
+            size: 3,
+            mtime: 1,
+        };
+        let mut r = pc_core::PasteReport { ok: true, ..Default::default() };
+        r.created_files = vec![f()];
+        assert_eq!(paste_undo_record(&r, "L", "R").unwrap().kind(), "copy_new");
+
+        let mut m = pc_core::PasteReport { ok: true, cut: true, ..Default::default() };
+        m.moved_items = vec![MovedItem { src_rel: "a.txt".into(), dst_rel: "a.txt".into(), is_dir: false }];
+        assert_eq!(paste_undo_record(&m, "L", "R").unwrap().kind(), "move");
+
+        let mut c = pc_core::PasteReport { ok: true, cut: true, ..Default::default() };
+        c.created_files = vec![f()];
+        assert_eq!(paste_undo_record(&c, "L", "R").unwrap().kind(), "move_back");
+
+        let mut d = pc_core::PasteReport { ok: true, ..Default::default() };
+        d.created_dirs = vec![CreatedDir { src_rel: "sub".into(), dst_rel: "sub".into() }];
+        assert!(paste_undo_record(&d, "L", "R").is_some());
+
+        let mut ow = r.clone();
+        ow.overwrote_files.push("a.txt".into());
+        assert!(paste_undo_record(&ow, "L", "R").is_none());
+        let mut bad = r.clone();
+        bad.ok = false;
+        assert!(paste_undo_record(&bad, "L", "R").is_none());
+        let mut cancel = r.clone();
+        cancel.cancelled = true;
+        assert!(paste_undo_record(&cancel, "L", "R").is_none());
+        let empty = pc_core::PasteReport { ok: true, ..Default::default() };
+        assert!(paste_undo_record(&empty, "L", "R").is_none());
+    }
+
+    #[test]
+    fn delete_undo_record_requires_all_recycled_with_receipts() {
+        use super::delete_undo_record;
+        use pc_core::fileops::RecycleReceipt;
+        let rcpt = |n: &str| RecycleReceipt {
+            rel: n.into(),
+            original: format!("L/{n}"),
+            info: format!("i-{n}"),
+            data: format!("r-{n}"),
+        };
+        let mut d = pc_core::DeleteReport {
+            ok: true,
+            recycled: 2,
+            receipts: vec![rcpt("a"), rcpt("b")],
+            ..Default::default()
+        };
+        assert_eq!(delete_undo_record(&d, "L").unwrap().kind(), "recycle");
+
+        let mut purged = d.clone();
+        purged.purged = 1;
+        assert!(delete_undo_record(&purged, "L").is_none(), "含永久删除 → 整批不可撤销");
+        let mut forced = d.clone();
+        forced.forced = 1;
+        assert!(delete_undo_record(&forced, "L").is_none());
+        let mut no_receipt = d.clone();
+        no_receipt.receipts.pop();
+        assert!(delete_undo_record(&no_receipt, "L").is_none(), "缺凭据就不给撤销");
+        let mut bad = d.clone();
+        bad.ok = false;
+        assert!(delete_undo_record(&bad, "L").is_none());
+        let mut cancel = d.clone();
+        cancel.cancelled = true;
+        assert!(delete_undo_record(&cancel, "L").is_none());
+        let empty = pc_core::DeleteReport::default();
+        assert!(delete_undo_record(&empty, "L").is_none());
+        d.recycled = 0;
+        d.receipts.clear();
+        assert!(delete_undo_record(&d, "L").is_none());
     }
 }

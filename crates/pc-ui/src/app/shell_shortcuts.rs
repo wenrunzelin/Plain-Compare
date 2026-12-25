@@ -214,4 +214,30 @@ mod tests {
         m.enter_page(MenuPage::TextCompare, b.clone());
         assert!(m.is_active(MenuPage::TextCompare, &b));
     }
+
+    /// 撤销只在第二站（文件夹页页级）：第一站（软件级）没有它，别的页面也没有。
+    #[test]
+    fn undo_lives_only_in_folder_page_station() {
+        use crate::commands::page_bindings;
+        let rows = table();
+        let app = app_bindings(&rows);
+        assert!(
+            app.iter().all(|b| b.id != CommandId::UndoFileOp),
+            "第一站（软件级）不该有撤销"
+        );
+        let folder = page_bindings(&rows, MenuPage::FolderCompare);
+        assert!(
+            folder
+                .iter()
+                .any(|b| b.binding == "ctrl-z" && b.id == CommandId::UndoFileOp),
+            "文件夹页第二站该把 Ctrl+Z 交给撤销"
+        );
+        for page in [MenuPage::Home, MenuPage::TextCompare] {
+            let page_rows = page_bindings(&rows, page);
+            assert!(
+                page_rows.iter().all(|b| b.id != CommandId::UndoFileOp),
+                "{page:?} 不该有文件撤销"
+            );
+        }
+    }
 }

@@ -22,7 +22,12 @@ mod testfs;
 pub use backup::{backup_path_for, make_backup, try_restore_backup, BACKUP_MARK};
 pub use copy::{parent_dir_of, safe_copy_file, safe_copy_file_with_backup, CopyOutcome};
 pub use paths::{dir_prefix_of, join_rel, name_of, parent_rel, path_covers};
-pub use report::{CopyProgress, Failure, FailureKind, RowRef};
-pub use types::{CopyError, EntryAttr, OpFs, RecycleOutcome, RecycleReason};
+pub use report::{
+    note_missing_ancestors, CopyProgress, CreatedDir, CreatedFile, Failure, FailureKind, MovedItem,
+    RowRef,
+};
+pub use types::{
+    CopyError, EntryAttr, OpFs, RecycleOutcome, RecycleReason, RecycleReceipt,
+};
 #[cfg(test)]
 pub(crate) use testfs::*;

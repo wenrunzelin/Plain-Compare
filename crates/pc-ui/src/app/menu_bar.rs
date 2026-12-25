@@ -254,7 +254,8 @@ impl Shell {
                             | CommandId::SaveSession
                             | CommandId::CloseSession
                             | CommandId::QuitApp
-                            // 操作：复制族 | 强制覆盖 | 同侧对齐四件（04-§5.2）
+                            // 操作：撤销 | 复制族 | 强制覆盖 | 同侧对齐四件（04-§5.2）
+                            | CommandId::CopyToRight
                             | CommandId::OverwriteToRight
                             | CommandId::CutItems
                             // 编辑：展开/折叠 | 刷新
@@ -325,7 +326,8 @@ impl Shell {
                         // 于是文本页的「搜索」里一直写着「查找文件名…」（2026-11-15 实报）。
                         self.i18n.t(row.id.name_key_on(page)).to_string()
                     };
-                    let hint = row.binding.clone();
+                    // 菜单里的提示按人读的形式显示（`Ctrl+Z` 而不是内部键名 `ctrl-z`）。
+                    let hint = pc_core::command::pretty_binding(&row.binding);
                     // 这条命令**此刻**能不能用（与"功能做没做"是两件事，见 `command_usable`）。
                     // 不可用的项照样画出来、但置灰且不挂监听：直接隐藏的话，
                     // 用户会以为菜单坏了或者功能丢了。

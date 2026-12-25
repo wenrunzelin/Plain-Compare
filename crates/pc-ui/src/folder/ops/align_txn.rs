@@ -40,6 +40,9 @@ pub(crate) struct DeleteArgs {
     /// 预判：有条目的位置不支持回收站 → 确认段就要说"会永久删除"，
     /// 并把按钮换成「永久删除」。**先问，后动手**：删了一半再问等于没有退路。
     pub asks_permanent: bool,
+    /// 选中项里有没有**任何一项**所在位置不支持回收站（不管当前档位是否要问）。
+    /// 界面据此判断「这批判删得掉」：有不支持的项 → 整批不提供撤销。
+    pub has_unavailable: bool,
 }
 
 pub(crate) enum Kind {
@@ -184,6 +187,11 @@ impl AlignTxn {
             Kind::Delete(a) => Some(a.mode),
             _ => None,
         }
+    }
+
+    /// 选中项里有没有位置不支持回收站（有 → 执行时会被永久删，整批不可撤销）。
+    pub(crate) fn has_unavailable(&self) -> bool {
+        matches!(&self.kind, Kind::Delete(a) if a.has_unavailable)
     }
 
     /// 清单/失败行要用的根：粘贴取源根、删除取被删侧根。
@@ -429,6 +437,7 @@ mod tests {
             prune_dirs: Vec::new(),
             mode,
             asks_permanent,
+            has_unavailable: false,
         })
     }
 

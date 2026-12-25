@@ -1,6 +1,6 @@
 # 工程约定
 
-> 最近校准：2026-12-23（对照当前 PlainCompare 源码；随仓库公开）。
+> 最近校准：2026-12-25（对照当前 PlainCompare 源码；随仓库公开）。
 
 这份文档是代码里那些 `（见 CONVENTIONS.md · xxx）` 的落点。
 每条约定都对应一次真实的代价——多数是"不这么定会出什么事"，而不是风格偏好。
@@ -202,14 +202,16 @@ GPUI 不提供控件，行为全是自己调的——**正因为调教一次很�
 
 - `input::TextField`：IME 全链路、**点哪落哪**、**单行横向滚动**、**按键归属**
   （`field_owns_key` 自己掐冒泡）、`Ctrl+A` 选区（可按 `select_all_end` 自定义终点）、
-  文本剪贴板、多行滚动条；行内改名时右键走**文本菜单**：有选区才出现复制/剪切/删除；
+  文本剪贴板、撤销（`Ctrl+Z`：快照栈文本+光标+选区，最多 64 步；连续组字只记一步；
+  外部 `set_text` 清历史；`Ctrl+Y` 重做暂未做）、多行滚动条；行内改名时右键走**文本菜单**：
+  撤销（`Ctrl+Z`，无历史时置灰）常显；有选区才出现复制/剪切/删除；
   粘贴常显（剪贴板无文本时置灰不可用）；全选常显；「全选-含扩展名」仅文件名出现、
   文件夹名不出现；动作复用 TextField 方法并回焦；
 - `ctx_menu`：右键菜单（锚点、挡板、条目显隐）；
 - `Shell::dismiss_overlays`：浮层收口（一份清单，见下一条）；
 - `Shell::text_input_focused`：打字时页面键盘**整类让位**；加输入框只改这一个函数；
   根捕获阶段先问 `input::field_claims_key`：焦点在真实文本框（改名框 / 地址栏 / 查找框）
-  时 `Ctrl+C/X/V`、`Ctrl+A` 与光标/删除键让给框（名称文本优先于条目文件操作）。
+  时 `Ctrl+C/X/V`、`Ctrl+A`、`Ctrl+Z` 与光标/删除键让给框（名称文本优先于条目文件操作）。
 - `Shell::reject_refocus` + `refocus_after_reject`：**编辑被驳回 → 弹提示 → 焦点还回框**
   （存 `FocusHandle`，不存"哪一格"）。
 
@@ -474,6 +476,15 @@ CommandContext    此刻能不能按   选中集 + 本侧     动态，随用户
 不会误删仍含隐藏文件的目录）；解析后没有文件时提示「没有文件被选中」，不执行空操作。
 预演/确认/执行消费同一份文件清单 + 空目录候选（`DeleteArgs` / `PasteArgs` / `AlignJob`
 的 `prune_dirs`）。
+
+**目标集只有一套模型，各入口不许各自再判一次**：不论选中行是点选、`Ctrl`/`Shift`、
+框选、`Ctrl+A` 还是算法落选（文件 / 目录行、折叠或展开），"这次操作对哪些文件动手"
+一律由 `visible_targets::resolve` 给出：**整树 ∩ 当前视图过滤器 → 展开选中目录 →
+只留操作侧存在的文件**（`overlaps_clip` 同属该模块，供粘贴落点判断用）。
+粘贴落点也不能另写一套"选中目录在不在剪贴板里"的判据——剪贴板存的是展开后的文件
+（目录不进剪贴板），复制目录后保持选中直接粘贴时，选中的是这些文件的**祖先目录**；
+`overlaps_clip` 必须同时认「等于某项 / 在剪贴板项之下 / 是剪贴板项的祖先目录」，
+否则会被当成"粘进自己"，文件落回原位全部 Blocked，确认框统计成 `新建文件 0 个`。
 
 **判据一句话**：这段代码里有"目录算不算"吗？有 → 业务层各留一份；没有 → 地基只准一份。
 别让地基认识 `SelectMode`，也别让业务选择去调 `select_all_side`。
@@ -858,9 +869,9 @@ visited；深色主题保留亮语义色、行内底取该主题 h1-tint 并按�
 - 选项窗「关于」整页自绘（`options_window/about_page.rs`）：只读、无配置键、无「恢复本页默认值」；
   第一版**去掉「官方网站」**（暂无官网），下载地址指向 GitHub Releases；作者邮箱不公开（在群里找）。
 - 随包材料固定放 **exe 同级的 `resources/about/`**（安装后 `{app}\resources\about\`）：
-  `PlainCompare-Help-0.1.1-zh-CN.pdf`、`PlainCompare-TechManual-0.1.1-zh-CN.pdf`、
-  `PlainCompare-License-0.1.1.pdf`、
-  `PlainCompare-ThirdPartyLicenses-0.1.1.pdf`、`donate-wechat.png`、`donate-alipay.png`（600×600 白底，
+  `PlainCompare-Help-0.1.2-zh-CN.pdf`、`PlainCompare-TechManual-0.1.2-zh-CN.pdf`、
+  `PlainCompare-License.pdf`、
+  `PlainCompare-ThirdPartyLicenses.pdf`、`donate-wechat.png`、`donate-alipay.png`（600×600 白底，
   **每笔 10 元定额收款码**；关于页说明写明「仅接受每笔 10 元定额小额捐赠」）。
   按钮顺序固定一排：帮助手册、技术手册、许可文件、第三方组件许可、项目主页、下载地址。
   主菜单「帮助 → 帮助手册」（`CommandId::HelpDocs`，Ready）与关于页「帮助手册」按钮打开**同一份** PDF
@@ -873,7 +884,7 @@ visited；深色主题保留亮语义色、行内底取该主题 h1-tint 并按�
   关于页用 `env!` 读取，拼成一行 `版本 {0} · 构建日期 {1} · commit {2}`（`about.meta`）。
 - 安装器 `[Files]` 增 `resources\about\*` → `{app}\resources\about`；`[UninstallDelete]` 删 `resources\about` 与空的 `resources`。
   开发运行（`target/debug|release`）要把 `resources/about` 复制到 exe 旁才命中。
-- **下次推送待办（2026-12-23 搭档定）**：许可文件与第三方组件许可 PDF 改为**不随版本变化**——文件名去掉版本号、正文去掉版本号与构建日期（其余内容固定，无需每版重排重转）；帮助手册与技术手册仍随版本更新。
+- **许可类 PDF 不随版本变化（2026-12-23 定，2026-12-25 落地，0.1.2 起）**：`PlainCompare-License.pdf` 与 `PlainCompare-ThirdPartyLicenses.pdf` 文件名去掉版本号、正文去掉版本号与构建日期（源稿固定，仅在第三方组件新增或减少时重出：第三方清单由 `tools/generate_third_party_notices.py` 重新生成）；帮助手册与技术手册仍随版本更新（当前 `PlainCompare-Help-0.1.2-zh-CN.pdf`、`PlainCompare-TechManual-0.1.2-zh-CN.pdf`）。
 
 ### 快捷键可改，冲突要当场看得见
 
@@ -903,6 +914,14 @@ MCP 的 `tools/list` 由能力表生成，不手写——手写的两份会慢�
 
 两种错误形状必须分开：**工具自己失败**用 `isError: true`（客户端可以换参数重试），
 **协议出错**用 JSON-RPC `error`（客户端该报警）。混在一起就分不清"该重试还是该报错"。
+
+**参数校验在能力入口做，不靠 `from_u8` 兜底**：`compare_result` / `compare_tree` 的 `level` 只接受 `1`/`2`/`3`，
+缺省取配置 `diff.level`，其余值报错（退出码 2 / MCP `isError`）——`JudgeLevel::from_u8` 会把 0、9 静默折成 1 档，
+给脚本与 AI 用的入口里静默降级比报错更难查。`filter` 非法值同理报错。
+黑盒回归：`tools/criteria/cli_mcp_verify.py`（49 项，debug 与 release 产物均可跑，独立 `PC_DATA_DIR`）。
+
+**手册收录口径**（2026-12-23 搭档定）：帮助手册面向普通用户，**不写 CLI/MCP**（对用户负责，成熟度未到可承诺）；
+技术手册保留 §9.3「无界面入口（CLI / MCP）」——这是实情，供需要的人查阅。二者不要求同步。
 
 ## 两处落盘
 
@@ -1822,3 +1841,49 @@ dump 里的 sec 与配置一致 / 两档都能写盘）。这条判据**必须�
    等于"算完第二个文件"的时间，夹具太小这一帧会被抓漏 —— 那是夹具的问题，不是功能的。
 
 判据：中间态由专项判据覆盖（单个文件算完先报值、界面确实显示部分结果、结论不提前置位）。
+
+## 操作后的局部刷新：单侧祖先目录链也要跟着长（2026-12-25）
+
+`refresh_scoped(affected)` 的 `affected` 只是「内容变过的目录」；但复制 / 粘贴 / 改名可能让原来只有
+单侧的祖先目录在另一侧新长出来（把 `deep/nest/x.txt` 复制到右侧 → 右侧同时出现 `deep`、`deep/nest`）。
+沿未受影响层下钻时（`sync_level` 的 `has_deep` 分支）必须做两件事，否则界面表现是「操作完成不自动刷新」：
+
+1. **祖先节点自己的左右条目按盘上事实重新探**（`refresh_ancestor_self`，每层 2 次 stat、不扫目录内容）；
+   两侧有无集合变了才重写 `kind/verdict/has_left/has_right`，没变不碰原条目。
+2. **缺条目那一侧的子目录路径不能直接给空串**——先按 `前缀/名字` 探一下是不是目录
+   （`sub_dir_for_descent`）：旧条目 `None` 只代表操作前没有，不代表操作后还没有；给空串会让
+   `scan_side` 当这一侧没有，重扫后仍是旧结论。
+
+判据：`scoped_deep_single_sided_ancestor_picks_up_new_other_side`。
+
+## 操作成功后的撤销（2026-12-25 定）
+
+**失败回滚与成功撤销是两件事**：失败/取消必须回滚到操作前（现有 `.pcbak_` 备份与还原），成功后是否可撤销按下面口径；做不到的在**操作前**说清，不承诺。
+
+| 操作 | 成功后能否撤销 | 撤销动作 | 前提 / 校验 |
+|---|---|---|---|
+| 改名（含批量） | 能 | 改回原名 | 新名字下还是它、原名空着 |
+| 新建空文件夹 | 能 | 删掉空目录 | 仍为空 |
+| 复制 / 粘贴 / 同步复制——新增 | 能 | 按删除处理：校验副本没被改过、原文件还在，直接删副本（不进回收站），并清掉因此新建的空目录 | 副本被改过或原文件不在 → 拒绝 |
+| 复制 / 粘贴 / 同步复制——覆盖了任一文件 | 不能 | — | 不保留被覆盖的旧文件；结果与撤销提示都写明「已覆盖 N 项，不可撤销」 |
+| 强制覆盖 | 不能 | — | 确认框写明不可撤销 |
+| 剪切粘贴 / 移动 | 能 | 移回原处 | 移动后的位置没被改、没被占；**查移动腾出的空间还在不在**（跨卷移回要写数据），空间不够不能移回 |
+| 删除——成功进回收站 | 能 | 从回收站还原到原位 | 回收站条目仍在、原位置空着；回收站被清空即失效 |
+| 删除——没进回收站（位置不支持、容量装不下、用户拍板强删、永久删除） | 不能 | — | 确认段写明「将继续就永久删除」 |
+
+- **只撤一步**：只保留最近一次成功文件操作可供撤销；之后再有任何一次成功文件操作，上一次的撤销机会立即作废。最近一次本身就是不可撤销的（覆盖、强删）时，当前没有可撤销项，更早的也不给撤。不做多步撤销栈；界面要明示「只能撤销一步」，让用户从一开始就养成一步一确认的习惯，也避免「中间一步撤不回连累其他步」。
+- **混合批次整批不撤销**：一次操作里既有可撤销项（新增、进回收站）又有不可撤销项（覆盖、强删）时，操作前的确认框分两栏列出 `新增文件数（本可撤销）N：…`、`覆盖文件数（不可撤销）M：…`（删除按「进回收站 / 永久删除」分栏），并写明：**含不可撤销项，继续执行后整批都不提供撤销；若要保住可撤销的那部分，请分批操作**（先做新增，再做覆盖）。不做「部分撤销」。
+- **磁盘空间只卡会写数据的撤销**：改名、同卷移回、回收站还原是同卷改目录项，不查剩余空间；剪切移动回原处要查原卷腾出的空间有没有被占用，不够就不能移回。
+- **撤销前先校验，不硬回滚**：任一项前提不成立就整笔不动，并说清哪几项拦住了；一次用户动作 = 一条撤销记录，批量不拆条。
+- 回收站还原、版本恢复不叫撤销，各有入口。
+- 状态：已实现（2026-12-25）。
+
+**实现落点**：
+
+- 核心 `pc-core::file_undo`（`UndoRecord` / `plan_undo` / `execute_undo`）：改名改回、复制新增删副本（校验副本未改 + 原文件还在）、同卷剪切改名回原处、跨卷剪切搬回并查源卷空间、回收站按凭据还原。报告带事实字段（`CopyReport` / `PasteReport` 的 `created_files` / `created_dirs` / `overwrote_files` / `moved_items`，`DeleteReport.receipts`）；回收站凭据走 `OpFs::recycle_with_receipt` / `recycled_ok` / `restore_recycled`（真盘 = `$I` / `$R` 路径，假盘 = 内部 key）。
+- 界面：`OpReport.undo` 候选由 `finish_rename` / `finish_copy_for` / `finish_paste` / `finish_delete` 只对「干净成功且全可撤销」构造；`FolderController.on_op_report` 按 `changed` **整条替换**单槽（`changed=false` 的失败/拦截不占位、不清上一步）。
+- 命令 `UndoFileOp`（`undo_file_op`）：文件夹比较页主菜单「操作」组首位（第一项）+ `Ctrl+Z`（与文本页 `TextUndo` 同键、页面作用域隔离；改名框/地址栏/查找框聚焦时让位给文本框）；可用性读 `CommandContext.file_undo_ok`，不可用置灰且不挂监听、可用正常色；菜单提示按 `pretty_binding` 显示 `Ctrl+Z`。
+- 操作前提示：复制确认框 `overwritten > 0` 时红字（混合批次：整批不撤销、建议分批），清单分栏 `新增文件数（本可撤销）N：…` / `覆盖文件数（不可撤销）M：…`；粘贴确认框给一步撤销提示；删除确认框按 `has_unavailable` 与档位区分「可还原」/「含永久删除，整批不撤销」。
+- 撤销走同一条回填链：`undo_last_file_op` → `execute_undo` → `OpReport::from_undo` → `deliver_op_report` → 控制器 `AfterOp` 局部刷新（`affected` 记**条目自身 rel**；顶层条目只给父目录 `""` 会被 `refresh_scoped` 折成「没有要刷的」），不可行回退全量。成功/部分成功 `changed=true` 清记录；被计划拦下 `changed=false` 保留记录并弹原因。
+- 写槽与结果窗分派：撤销与复制/粘贴共用 `WriteSlot`；结果窗是独立模态窗口，只认 `Enter`/`Esc` 与不带 Ctrl/Alt 的按钮字母键（`C/Y/N/D/X`），不接收 `Ctrl+Z`；它开着时主窗被系统模态禁用、不接收任何快捷键。结果窗关闭（手动关，或 `ui.hide_result_dialogs = true` 时干净结果自动关）即随 `Drop` 归还票据，回到主窗按 `Ctrl+Z` 由三站分派到 `UndoFileOp`。
+- 判据：`file_undo::tests` 12 项、`folder::ops` 3 项、控制器单步槽 1 项，另有 3 项锁定「撤销是操作组第一项 / 撤销只在文件夹页第二站 / 结果窗按钮键不吃 Ctrl+Z」；真路径 `tools/criteria/file_undo_verify.py` 39 项；`cargo test --workspace` 1523 passed。
