@@ -954,6 +954,10 @@ pub fn run(opts: StartupOptions) -> RunOutcome {
                             pc_platform::modal::attach(main_hwnd_for_modal, hwnd);
                         }
                     }
+                    // 模态窗关掉 = 主窗刚被重新启用：无论刚才关的是哪个子窗（复制/粘贴/删除/精确比较），
+                    // 都补一次重绘通知。局部刷新可能发生在主窗被禁用的那段时间里，那次 notify
+                    // 未必能落成主窗的一帧；这里兜底，保证屏幕上的树与内存里的新树一致（2026-12-25 实报）。
+                    cx.notify();
                 });
 
                 if main_alive {

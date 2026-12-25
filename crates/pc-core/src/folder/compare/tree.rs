@@ -1294,9 +1294,11 @@ fn sync_level(
         if is_dir {
             let old = old_map.get(&(rel_path.clone(), row.kind));
             let need_rebuild = rebuild.contains(&rel_path);
+            // 和上面的下钻条件同一把尺子：`p == rel_path` 表示**本目录自己**就是受影响
+            // 那一层的父段（它的孩子变了），漏了等号就会把整棵子树原样克隆成旧结论。
             let has_deep = parents
                 .keys()
-                .any(|p| p.starts_with(&format!("{rel_path}/")));
+                .any(|p| p == &rel_path || p.starts_with(&format!("{rel_path}/")));
             if need_rebuild || old.is_none() {
                 node.children = build_level(
                     fs, &sub_left, &sub_right, &rel_path, opts, hashes, stats, run,
@@ -5626,6 +5628,54 @@ mod scoped_tests {
         let node = find_node(&scoped, "deep/nest/x.txt").expect("x.txt 仍在树里");
         assert!(node.right.is_some(), "复制后右侧必须出现 x.txt");
         assert_eq!(node.kind, RowKind::Both);
+        let full = build_tree(&fs, "L", "R", &o, &NoHash).root;
+        assert_equivalent(&scoped, &full);
+    }
+
+    #[test]
+    fn scoped_rescan_descends_into_sibling_branch_whose_child_changed() {
+        // 同批里既有根层目录（d3）又有更深目录（d0/d1）的复制新增：根层被重扫时，
+        // d0 的孩子变了（parents 的键就是 d0 自己），必须继续往下钻，不能克隆旧子树。
+        let fs = CountingFs::new();
+        {
+            let mut m = fs.dirs.lock().unwrap();
+            m.entry("L".to_string()).or_default();
+            m.entry("R".to_string()).or_default();
+        }
+        fs.dir("L/d0");
+        fs.dir("L/d0/d1");
+        fs.file("L/d0/d1/same.txt", 4, 100);
+        fs.dir("R/d0");
+        fs.dir("R/d0/d1");
+        fs.file("R/d0/d1/same.txt", 4, 100);
+        fs.file("R/d0/d1/root.txt", 3, 100);
+        fs.dir("R/d3");
+        fs.file("R/d3/root.txt", 3, 100);
+        let o = opts();
+        let base = build_tree(&fs, "L", "R", &o, &NoHash).root;
+        assert_eq!(find_node(&base, "d0/d1/root.txt").map(|n| n.kind), Some(RowKind::RightOnly));
+        assert_eq!(find_node(&base, "d3/root.txt").map(|n| n.kind), Some(RowKind::RightOnly));
+
+        // 模拟复制到左侧：d0/d1 与 d3 都新长出文件。
+        fs.dir("L/d3");
+        fs.file("L/d0/d1/root.txt", 3, 100);
+        fs.file("L/d3/root.txt", 3, 100);
+        let mut scoped = base.clone();
+        let r = refresh_scoped(
+            &mut scoped,
+            &fs,
+            "L",
+            "R",
+            &o,
+            &NoHash,
+            &["d3".into(), "d0/d1".into()],
+            None,
+        );
+        assert!(r.changed && !r.fallback && !r.cancelled);
+        let deep = find_node(&scoped, "d0/d1/root.txt").expect("d0/d1/root.txt 必须在树里");
+        assert_eq!(deep.kind, RowKind::Both, "深一层分支的新增文件也要刷新");
+        let root = find_node(&scoped, "d3/root.txt").expect("d3/root.txt 必须在树里");
+        assert_eq!(root.kind, RowKind::Both);
         let full = build_tree(&fs, "L", "R", &o, &NoHash).root;
         assert_equivalent(&scoped, &full);
     }

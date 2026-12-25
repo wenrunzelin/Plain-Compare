@@ -1854,6 +1854,14 @@ dump 里的 sec 与配置一致 / 两档都能写盘）。这条判据**必须�
    （`sub_dir_for_descent`）：旧条目 `None` 只代表操作前没有，不代表操作后还没有；给空串会让
    `scan_side` 当这一侧没有，重扫后仍是旧结论。
 
+**多层同批（2026-12-25 晚补）**：`affected` 里同时有根层父目录与更深目录时，根层被整层重扫（`sync_level` 的
+rescan 分支）。重扫出来的节点若自己就是某个 `parents` 键（`p == rel_path`，表示它的孩子变了），
+同样要沿 `has_deep` 下钻——判断条件必须带上等号（与非 rescan 分支同一把尺子）；少了等号会把整棵子树
+按旧结论克隆，表现是「独有项只剩一个目录/一个分支没刷新」。另外 `OpReport::from_copy` 的 `affected`
+必须合并 `report.planned`：`dirty_pairs` 记的是父目录，根层文件的父目录是空串会被滤掉，同批有子目录
+条目时根层文件就进不了 `affected`。判据：`scoped_rescan_descends_into_sibling_branch_whose_child_changed`、
+`copy_root_level_files_reach_affected_alongside_nested_ones`。
+
 判据：`scoped_deep_single_sided_ancestor_picks_up_new_other_side`。
 
 ## 操作成功后的撤销（2026-12-25 定）
@@ -1886,4 +1894,4 @@ dump 里的 sec 与配置一致 / 两档都能写盘）。这条判据**必须�
 - 操作前提示：复制确认框 `overwritten > 0` 时红字（混合批次：整批不撤销、建议分批），清单分栏 `新增文件数（本可撤销）N：…` / `覆盖文件数（不可撤销）M：…`；粘贴确认框给一步撤销提示；删除确认框按 `has_unavailable` 与档位区分「可还原」/「含永久删除，整批不撤销」。
 - 撤销走同一条回填链：`undo_last_file_op` → `execute_undo` → `OpReport::from_undo` → `deliver_op_report` → 控制器 `AfterOp` 局部刷新（`affected` 记**条目自身 rel**；顶层条目只给父目录 `""` 会被 `refresh_scoped` 折成「没有要刷的」），不可行回退全量。成功/部分成功 `changed=true` 清记录；被计划拦下 `changed=false` 保留记录并弹原因。
 - 写槽与结果窗分派：撤销与复制/粘贴共用 `WriteSlot`；结果窗是独立模态窗口，只认 `Enter`/`Esc` 与不带 Ctrl/Alt 的按钮字母键（`C/Y/N/D/X`），不接收 `Ctrl+Z`；它开着时主窗被系统模态禁用、不接收任何快捷键。结果窗关闭（手动关，或 `ui.hide_result_dialogs = true` 时干净结果自动关）即随 `Drop` 归还票据，回到主窗按 `Ctrl+Z` 由三站分派到 `UndoFileOp`。
-- 判据：`file_undo::tests` 12 项、`folder::ops` 3 项、控制器单步槽 1 项，另有 3 项锁定「撤销是操作组第一项 / 撤销只在文件夹页第二站 / 结果窗按钮键不吃 Ctrl+Z」；真路径 `tools/criteria/file_undo_verify.py` 39 项；`cargo test --workspace` 1523 passed。
+- 判据：`file_undo::tests` 12 项、`folder::ops` 3 项、控制器单步槽 1 项，另有 3 项锁定「撤销是操作组第一项 / 撤销只在文件夹页第二站 / 结果窗按钮键不吃 Ctrl+Z」；真路径 `tools/criteria/file_undo_verify.py` 39 项；`cargo test --workspace` 1525 passed。

@@ -176,12 +176,12 @@ impl Shell {
             return;
         };
         if !out.changed {
-            if !out.fallback && !out.cancelled {
-                if active {
-                    cx.notify();
-                }
-            } else if active {
+            // 没给出变化时不能当成“不用刷”：只有明确取消才静默收尾；
+            // 其余（含 affected 归一化后为空导致的无变化）一律全量兜底，宁可多扫一遍也不留旧树。
+            if active && !out.cancelled {
                 self.refresh_now(cx);
+            } else if active {
+                cx.notify();
             }
             return;
         }

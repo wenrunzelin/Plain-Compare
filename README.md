@@ -14,7 +14,7 @@
 > - **系统集成与发布**：按用户安装（免 UAC）；Win10 右键菜单已实测，Win11 已适配待真机验证；安装包按架构分为 `PlainCompare-Setup-0.1.2-Windows-x64.exe` 与 `PlainCompare-Setup-0.1.2-Windows-arm64.exe`
 > - **文档**：随包提供帮助手册、技术手册、许可声明、第三方组件许可（在关于页一键打开）
 >
-> 文件读写已全部异步化，慢操作不卡界面；`cargo test --workspace` 1523 项全绿（2026-12-25 实测）。
+> 文件读写已全部异步化，慢操作不卡界面；`cargo test --workspace` 1525 项全绿（2026-12-25 实测）。
 >
 > **已知边界**：文本比较目前只有整篇一条路（整篇载入后比较与编辑）；超大文件分块模式尚未落地。
 > **下一步**：超大文件只读；**再下一步**：超大文件可写（详见「下一步」）。
@@ -116,7 +116,7 @@ crates/pc-core/assets 默认配置模板、语言包（用户可直接编辑）
 以下命令都能独立跑，不需要人工看界面：
 
 ```bash
-cargo test --workspace          # 1523 个测试（2026-12-25 实测）
+cargo test --workspace          # 1525 个测试（2026-12-25 实测）
 cargo build -p pc-app           # 编译出 target/debug/plaincompare.exe
 python tools/check_ui_rules.py  # 界面/分层护栏（G-1~G-11，0 违规）
 bash scripts/check_layers.sh    # 模块分层检查（35 条）

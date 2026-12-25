@@ -126,15 +126,22 @@ impl OpReport {
     pub(crate) fn from_copy(report: &CopyReport) -> Self {
         let changed = report.counts.writes() > 0 || report.counts.dirs > 0;
         let mut affected: Vec<String> = Vec::new();
-        for (l, r) in &report.dirty_pairs {
-            for p in [l, r] {
-                if !p.is_empty() && !affected.iter().any(|x| x == p) {
-                    affected.push(p.clone());
-                }
+        let mut push = |p: &str| {
+            if !p.is_empty() && !affected.iter().any(|x| x == p) {
+                affected.push(p.to_string());
             }
+        };
+        // `dirty_pairs` 记的是顶层条目所在的**父目录**；根层条目的父目录是空串，
+        // 在这里会被滤掉。只用它，同批里既有根层文件又有子目录文件时，根层那些
+        // 文件不会进 affected，局部刷新后仍停在旧结论（2026-12-25 实报）。
+        // 所以再把 `planned`（每个真正写过/覆盖过的条目）补进来：子目录条目会被
+        // 父目录路径合并，根层条目正好作为"根层要重扫"的落点。
+        for (l, r) in &report.dirty_pairs {
+            push(l);
+            push(r);
         }
-        if affected.is_empty() {
-            affected = report.planned.clone();
+        for rel in &report.planned {
+            push(rel);
         }
         Self {
             outcome: Self::outcome_of(report.ok, report.cancelled, changed, report.failures.len()),
@@ -350,6 +357,29 @@ mod tests {
         assert!(!op.changed);
         assert_eq!(op.outcome, OpOutcome::Failed);
         assert_eq!(op.failures.len(), 1);
+    }
+
+    #[test]
+    fn copy_root_level_files_reach_affected_alongside_nested_ones() {
+        // 根层文件的 dirty parent 是空串（会被滤掉）：必须靠 planned 补回，
+        // 否则同批有子目录条目时根层文件永远不刷新。
+        let mut r = CopyReport::default();
+        r.ok = true;
+        r.counts.new = 2;
+        r.dirty_pairs = vec![("".into(), "".into()), ("sub".into(), "sub".into())];
+        r.planned = vec!["root.txt".into(), "sub/a.txt".into()];
+        let op = OpReport::from_copy(&r);
+        assert!(op.affected.contains(&"root.txt".to_string()), "{:?}", op.affected);
+        assert!(op.affected.contains(&"sub".to_string()), "{:?}", op.affected);
+        assert_eq!(op.affected.iter().filter(|x| x.as_str() == "root.txt").count(), 1);
+
+        let mut only_root = CopyReport::default();
+        only_root.ok = true;
+        only_root.counts.new = 1;
+        only_root.dirty_pairs = vec![("".into(), "".into())];
+        only_root.planned = vec!["root.txt".into()];
+        let op = OpReport::from_copy(&only_root);
+        assert_eq!(op.affected, vec!["root.txt".to_string()]);
     }
 
     #[test]
