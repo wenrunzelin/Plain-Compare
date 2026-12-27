@@ -422,7 +422,7 @@ opt.pending.rebind = Rebind keys (current bindings are read-only)
 opt.pending.import = Import config from JSON
 opt.pending.export = Export config to JSON
 opt.pending.reset_all = Reset everything to defaults
-opt.pending.version = Version 0.1.3
+opt.pending.version = Version 0.1.4
 opt.pending.license = License and third-party notices
 opt.pending.links = Help / home page / feedback
 
