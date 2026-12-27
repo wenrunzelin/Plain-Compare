@@ -177,14 +177,17 @@ pc-app → pc-ui → pc-platform → pc-core
 「编辑改动占用的内存上限（`text.dirty_budget_mb`）」= 编辑时改过的行必须留在内存里（块被逐出后靠它把改动盖回去），
 占用随改动量涨、与文件大小无关；两侧池化共享，8..=1024 MB 默认 128，撞线提示保存（可继续编辑并在本次后自动保存）。
 
-**TAB 宽度与差异段间距（2026-12-20 实现）**：两项都是**显示层**口径，不改对齐/编辑/文件——
-`text.tab_width`（1..=16 默认 4，旧层 OPT-E-11）与 `text.diff_gap`（0..=10 默认 2，旧层 OPT-E-12/TD-048），
-既在全局 `TextSettings`（选项页「文本比较」两行，步进）也在会话 `TextRules`（会话编辑窗文本比较页两行，步进）；
-`TextPage::set_text_rules` 经 `ViewManager::set_display_rules` 写入视图，不触发对齐重建。
+**TAB 宽度与差异段间距（2026-12-20 实现；2026-12-27 差异段间距固定 0）**：两项都是**显示层**口径，不改对齐/编辑/文件——
+`text.tab_width`（1..=16 默认 4，旧层 OPT-E-11）在全局 `TextSettings`（选项页「文本比较」一行，步进）与会话 `TextRules`
+（会话编辑窗文本比较页一行，步进）；`TextPage::set_text_rules` 经 `ViewManager::set_display_rules` 写入视图，不触发对齐重建。
 TAB 宽度：`display_row(line, tab_width)` 展开 TAB（画行 / 列映射 / IME / 高亮）、`wrap_text(..., tab_width)` 软换行、
-`outdent` 反缩进单位，折行缓存键含 tab 宽。差异段间距：`gap_before_row(kind, prev_kind, display_first)` 判定
-段首（差异行且上一对齐行是 Same、非显示首行），渲染循环在该行前插 `diff_gap × line_h` 的整行宽空白块，
-不占行号、不进对齐表、不参与点击命中；0 = 不留。`PAGE_TEXT` 欠项清空（`opt.pending.tab_width` 文案键保留不用）。
+`outdent` 反缩进单位，折行缓存键含 tab 宽。
+差异段间距（`diff_gap`）：**2026-12-27 搭档定：配置里不再暴露、代码硬编码 0**——`text.diff_gap` 从
+`TextSettings`/`flatten`/`option_spec`/选项页/模板/语言包移除（旧配置残留行解析时忽略、`to_toml` 写回时删掉）；
+`TextRules::DEFAULT_DIFF_GAP = 0`、`clamp_diff_gap(_) -> 0`。字段 `TextRules.diff_gap`、`ViewManager.diff_gap`、
+`gap_before_row(kind, prev_kind, display_first)` 与渲染循环在该行前插 `diff_gap × line_h` 整行宽空白块的机制**保留不删**
+（不占行号、不进对齐表、不参与点击命中），将来要开回来只改常量并恢复配置项。0 = 不留间距。
+`PAGE_TEXT` 欠项清空（`opt.pending.tab_width` 文案键保留不用）。
 
 **删除键位口径（2026-12-20 定）**：文件夹页删除条目与文本页删除统一为「主键 `Ctrl+D` + 固定附加键 `Delete`」
 （`CommandId::hidden_bindings()` 声明，不可改；二站/`hit_for`/gpui 全收，菜单与右键提示只显示主键 `Ctrl+D`）；
@@ -1912,3 +1915,19 @@ rescan 分支）。重扫出来的节点若自己就是某个 `parents` 键（`p
 **判据**：`edited_doc_marks_blocks_with_removed_original_rows`（单侧置缺、双缺删行、全删光、恢复原行回净）、
 `pure_null_row_is_dirty_and_saves_deletion`（页面级：置缺即脏，保存落盘确实少那行、另一栏不动）。
 本次只修发布线；V2 新路（`SideEdit.deleted` + `SaveOp::Drop` + `plan_side` 判脏）本来就正确，未动 V2。
+
+## 文本比较页：跨行编辑语义与渲染细节（2026-12-27，照 V2 同步）
+
+- **跨行选区删除/剪切 = 合并**：`ctx.rs::delete_selection_into_tx` 跨行时把「首行前缀 + 尾行后缀」合成一行落首行（`SetRow`），
+  其余被覆盖本侧置缺（`null_side_row_in_tx`，双缺删对齐行）；前后缀皆空（整段/整行覆盖）时覆盖行全置缺。
+  Ctrl+X / 右键剪切 / Backspace / Delete 删选区 / 粘贴有选区共用这一条。
+- **关组重配后光标按身份锚找回**：`close_group` 的 `mark_version` 段重配可能把合并行挪到别的下标，删除/合并/并行/
+  单行粘贴的落点给 `AfterCaret::Anchor{addr, text}`，不能 `Fixed(row)`。
+- **行首 Backspace / 行尾 Delete = 并行**：`caret.rs::backspace_join_prev` 把当前格（含行内缓冲文本）接到本侧上一
+  「有格」对齐行行尾；`delete_join_next` 把本侧下一「有格」对齐行接到当前行行尾、那一行本侧置缺；跳过缺行格与
+  双缺空占位行；各一组、可撤销、落点锚定接缝。
+- **渲染**：主窗光标 `main_caret_bar` 宽 2px、高 `size*1.55`（行高 `size*1.6`）；单行框 `inspect_caret_bar` 宽 2px、
+  高铺满 `line_h`；过滤（差异/相同/上下文）下相邻显示行对齐号不连续时插 1px `Role::TextSecondary` 分隔线
+  （全部模式连续、不插）。
+- 判据：`pc-ui` view 测试含 `backspace_at_line_start_and_delete_at_line_end_join_lines`、`ctx_menu_actions_on_selection_and_rows`
+  按重配后布局断言；`cargo test --workspace` 全绿（`pc-core` 851 / `pc-platform` 209 / `pc-ui` 418）。

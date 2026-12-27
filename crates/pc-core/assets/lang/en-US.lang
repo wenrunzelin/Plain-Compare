@@ -346,7 +346,6 @@ opt.note.text_huge = Read-only by default above this (switchable); fixed at 128 
 opt.note.text_chunk = Block size is also "how much is loaded at once": fixed at 128 MB in this version — files up to one block compare whole (full report at once), larger ones stream by block and open read-only by default. It also sets address granularity and the residency budget.
 opt.note.text_whole_load = Files up to this size are loaded in one piece: a complete diff report and full-text search. Larger files are read in blocks (still editable). Default 128; the actual limit is capped by available memory.
 opt.note.text_ignore = All three are off by default: they change whether something counts as a difference
-opt.note.text_diff_gap = Consecutive changed rows form one block; blank lines left between blocks (display only; no line numbers, no content change). 0 = no gap
 opt.note.text_dirty_budget = Edited lines stay in memory so changes survive block eviction; usage grows with what you edited, not file size. When the cap is hit, the app asks to save (you may keep editing and auto-save after this action). 8-1024 MB, shared by both sides
 opt.note.text_pair_min = 0-1000: lower pairs more similar lines together, higher is stricter (unlike lines become delete + add); default 300
 opt.note.text_exts = One per line (semicolons, commas and spaces also work); case-insensitive; a leading dot is added; empty = built-in list
@@ -1011,7 +1010,6 @@ log.text.dirty_dropped = Text compare: unsaved changes were discarded on close
 opt.text.show_ws = Show whitespace (· space, → tab)
 opt.text.wrap_cols = Max characters per line (0 = fit window)
 opt.text.tab_width = Tab width (columns)
-opt.text.diff_gap = Gap between change blocks (lines)
 opt.text.dirty_budget_mb = Memory cap for edited lines (MB)
 edemo.title = Editor playground (step 1: edit core)
 edemo.hint = Click: caret   Drag: select   Double-click: word   Triple-click: line   Shift+click: extend   Ctrl+A all   Ctrl+C/X/V   Ctrl+Z/Y   Ctrl+F find   Ctrl+G go to line

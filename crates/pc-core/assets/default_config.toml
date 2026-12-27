@@ -111,8 +111,6 @@ show_ws = true
 wrap_cols = 0
 # TAB 显示宽度（1..=16，默认 4）：只管显示——展开列数、软换行宽度、反缩进单位。
 tab_width = 4
-# 差异段之间的间距行数（0..=10，默认 2）：连续差异行算一段，段首上方留空白，只管显示。
-diff_gap = 2
 # 可比较的文本类型：分号分隔（换行、逗号、空格也认），不区分大小写，带点的会自动补。
 # 留空 = 用内置默认表（.txt/.html/... 共 33 项）。
 exts = ".txt;.log;.md;.ini;.cfg;.conf;.json;.xml;.html;.htm;.css;.js;.ts;.pas;.c;.h;.cpp;.hpp;.cs;.java;.py;.sh;.bat;.ps1;.sql;.csv;.yaml;.yml;.toml;.properties;.reg;.diff;.patch"

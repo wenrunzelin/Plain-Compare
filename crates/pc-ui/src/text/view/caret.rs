@@ -518,7 +518,7 @@ impl ViewManager {
     }
 
     /// **退格键**：有选区先删选区（与 Delete 键 / 右键「删除」同一条路，删后光标落选区首）；
-    /// 无选区时焦点格未在行内编辑先 `begin_edit`，再退一个字素簇；行首 → `false`。
+    /// 无选区时焦点格未在行内编辑先 `begin_edit`，再退一个字素簇；行首 → 并行（并入本侧上一行）。
     pub fn backspace_key(&mut self, a: &mut Aligner) -> bool {
         if self.selection.is_some() {
             let (row, side) = self.focus.map(|f| (f.row, f.side)).unwrap_or((0, 0));
@@ -526,6 +526,10 @@ impl ViewManager {
         }
         if self.inline().is_none() && !self.begin_edit(a) {
             return false;
+        }
+        // 行首退格 = 并行：把本行（含缓冲里已改的文本）接到本侧上一行行尾。
+        if self.inline().is_some_and(|b| b.col == 0) {
+            return self.backspace_join_prev(a);
         }
         let ok = self.backspace();
         if ok {
@@ -536,8 +540,70 @@ impl ViewManager {
         ok
     }
 
+    /// **行首退格（并行）**：把当前格（含行内缓冲文本）接到本侧上一行行尾，当前行本侧置缺
+    /// （双缺删对齐行）。上一行 = 本侧往前最近一个**有格的**对齐行（跳过缺行格与空占位行）。
+    fn backspace_join_prev(&mut self, a: &mut Aligner) -> bool {
+        let Some(b) = self.inline() else {
+            return false;
+        };
+        let (row, side, cur_text) = (b.row, b.side, b.text.clone());
+        let has_cell = crate::view::history::cell_at(a, row, side).is_some();
+        if !has_cell && cur_text.is_empty() {
+            self.edit.cancel();
+            return false;
+        }
+        let mut prev: Option<(usize, CellOut)> = None;
+        let mut r = row;
+        while r > 0 {
+            r -= 1;
+            if let Some(c) = crate::view::history::cell_at(a, r, side) {
+                prev = Some((r, c));
+                break;
+            }
+        }
+        let Some((prow, pcell)) = prev else {
+            return false; // 本侧第一行：没有上一行可并
+        };
+        let ptext = pcell.text;
+        let paddr = pcell.addr;
+        self.edit.cancel();
+        let line = self.addr_range(a, prow, row, side);
+        self.note_edit_line(TextEditKind::Text, side, line);
+        let merged = format!("{ptext}{cur_text}");
+        let col = ptext.len();
+        if self
+            .apply_prim(
+                a,
+                Prim::SetRow {
+                    row: prow,
+                    side,
+                    text: merged.clone(),
+                },
+            )
+            .is_err()
+        {
+            self.close_group(a);
+            return false;
+        }
+        self.null_side_row_in_tx(a, row, side);
+        let at = Focus {
+            row: prow,
+            side,
+            col,
+        };
+        // 关组段重配可能把合并后的行挪到别的下标：按原行地址/合并文本锚找回。
+        self.pending_caret = Some(AfterCaret::Anchor(CaretAnchor {
+            focus: at,
+            addr: paddr,
+            text: Some(merged),
+            blank: false,
+        }));
+        self.close_group(a);
+        true
+    }
+
     /// **Delete 键**：有选区先删选区（与退格 / 右键「删除」同一条路，删后光标落选区首）；
-    /// 没选区删光标后一个字（行中）；到行尾暂不并行（`false`）。
+    /// 没选区删光标后一个字（行中）；光标在行尾 → 并行（并入本侧下一行）。
     pub fn delete_forward(&mut self, a: &mut Aligner) -> bool {
         if self.selection.is_some() {
             let (row, side) = self.focus.map(|f| (f.row, f.side)).unwrap_or((0, 0));
@@ -547,12 +613,14 @@ impl ViewManager {
         let Some(f) = self.focus else {
             return false;
         };
-        let Some(c) = self.window.cell(f.row, f.side) else {
+        let Some(cur) = crate::view::history::cell_at(a, f.row, f.side) else {
             return false;
         };
-        let text = c.text.clone();
+        let cur_addr = cur.addr;
+        let text = cur.text;
         if f.col >= text.len() {
-            return false;
+            // 行尾 Delete = 并行：把本侧下一行接到本行行尾；本侧没有下一行 → 不动。
+            return self.delete_join_next(a, f, cur_addr, &text);
         }
         let end = next_char_boundary(&text, f.col);
         let new = format!("{}{}", &text[..f.col], &text[end..]);
@@ -569,6 +637,64 @@ impl ViewManager {
         } else {
             false
         }
+    }
+
+    /// **行尾 Delete（并行）**：把本侧下一行（本行之后最近一个**有格的**对齐行；跳过缺行格
+    /// 与空占位行）接到本行行尾，那一行本侧置缺（双缺删对齐行）。光标留在原行尾。
+    fn delete_join_next(
+        &mut self,
+        a: &mut Aligner,
+        f: Focus,
+        cur_addr: Option<Addr>,
+        cur: &str,
+    ) -> bool {
+        let side = f.side.min(1);
+        let total = a.count_rows();
+        let mut next: Option<(usize, String)> = None;
+        let mut r = f.row.saturating_add(1);
+        while r < total {
+            if let Some(c) = crate::view::history::cell_at(a, r, side) {
+                next = Some((r, c.text));
+                break;
+            }
+            r += 1;
+        }
+        let Some((nrow, ntext)) = next else {
+            return false;
+        };
+        let line = self.addr_range(a, f.row, nrow, side);
+        self.note_edit_line(TextEditKind::Text, side, line);
+        let merged = format!("{cur}{ntext}");
+        let col = cur.len();
+        if self
+            .apply_prim(
+                a,
+                Prim::SetRow {
+                    row: f.row,
+                    side,
+                    text: merged.clone(),
+                },
+            )
+            .is_err()
+        {
+            self.close_group(a);
+            return false;
+        }
+        self.null_side_row_in_tx(a, nrow, side);
+        let at = Focus {
+            row: f.row,
+            side,
+            col,
+        };
+        // 关组段重配可能把合并后的行挪到别的下标：按原行地址/合并文本锚找回。
+        self.pending_caret = Some(AfterCaret::Anchor(CaretAnchor {
+            focus: at,
+            addr: cur_addr,
+            text: Some(merged),
+            blank: false,
+        }));
+        self.close_group(a);
+        true
     }
 
     /// 导航条点击/查找定位：把目标行带进窗并把光标放它行首（上下留 3 行）。

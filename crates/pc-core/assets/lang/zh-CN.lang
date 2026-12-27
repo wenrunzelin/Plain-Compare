@@ -347,7 +347,6 @@ opt.note.text_huge = 超过即默认只读（可切「编辑」）；本版固�
 opt.note.text_chunk = 块大小就是“一次载入多少”：本版固定 128 MB，不可改——文件不超过一块时整篇比较（一次给全），超过则按块读且默认只读；它同时决定地址粒度与驻留预算。
 opt.note.text_whole_load = 不超过它的文件一次读进内存：比较一次给全、全文搜索可用。比它大就分块读（也还能编辑，只是报告按块到齐）。默认 128；实际载入量按可用内存自动收，不会超过这个值。
 opt.note.text_ignore = 三项默认全关：它们会改变"有没有差异"的结论，需要时才打开
-opt.note.text_diff_gap = 连续差异行算一段：段与段之间留出的空白行数（只管显示，不占行号、不改内容）；0 = 不留间距
 opt.note.text_dirty_budget = 编辑时改过的行要留在内存里（块被逐出后靠它把改动盖回去），占用随改动量涨、与文件多大无关；撞线时提示先保存（也可选继续编辑并在本次操作后自动保存）。8~1024 MB，两侧共享
 opt.note.text_pair_min = 0~1000：越小越容易把相似的两行配成一对，越大越保守（不像的两行宁可拆成删 + 加）；默认 300
 opt.note.text_exts = 一行一个（分号、逗号、空格也认）；不区分大小写；没写点的会自动补；留空 = 用内置默认表
@@ -1013,7 +1012,6 @@ log.text.dirty_dropped = 文本比较：关闭时丢弃了未保存的修改
 opt.text.show_ws = 显示空白字符（· 空格，→ TAB）
 opt.text.wrap_cols = 每行最多字符数（0 = 跟随窗口宽度）
 opt.text.tab_width = TAB 宽度（字符）
-opt.text.diff_gap = 差异段之间的间距（行）
 opt.text.dirty_budget_mb = 编辑改动占用的内存上限（MB）
 edemo.title = 编辑器试用窗（第一步：编辑内核）
 edemo.hint = 点：定位　拖动：选　双击：选词　三击：选行　Shift+点：扩选　Ctrl+A 全选　Ctrl+C/X/V　Ctrl+Z/Y　Ctrl+F 查找　Ctrl+G 跳行

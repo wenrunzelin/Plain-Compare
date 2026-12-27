@@ -316,8 +316,6 @@ pub struct TextSettings {
     pub wrap_cols: u32,
     /// TAB 显示宽度（1..=16，出厂 4）：只管显示——展开列数、软换行宽度、反缩进单位。
     pub tab_width: u32,
-    /// 差异段之间的间距行数（0..=10，出厂 2）：段首上方留白，只管显示（不占行号）。
-    pub diff_gap: u32,
     /// **脏行临时区**的上限（MB，默认 128，范围 8..=1024，两侧池化共享）。
     ///
     /// 管的是"编辑过程中改过的那些行占多少内存"：它们必须留在游标里（块被驱逐后
@@ -366,7 +364,6 @@ impl Default for TextSettings {
             // 锁死一个数必然有一半人遇到"右边一大片空白"或者"放不下"。
             wrap_cols: 0,
             tab_width: crate::text_rules::DEFAULT_TAB_WIDTH,
-            diff_gap: crate::text_rules::DEFAULT_DIFF_GAP,
             dirty_budget_mb: crate::text_rules::DEFAULT_DIRTY_BUDGET_MB,
         }
     }
@@ -742,18 +739,12 @@ impl Settings {
             });
             self.text.whole_load_mb = self.text.chunk_mb;
         }
-        // 显示两项：TAB 显示宽度（1..=16）与差异段间距（0..=10），只管显示。
+        // 显示项：TAB 显示宽度（1..=16），只管显示（差异段间距已从配置移除，代码里固定 0）。
         rec.extend(clamp_u32(
             "text.tab_width",
             &mut self.text.tab_width,
             crate::text_rules::TAB_WIDTH_MIN,
             crate::text_rules::TAB_WIDTH_MAX,
-        ));
-        rec.extend(clamp_u32(
-            "text.diff_gap",
-            &mut self.text.diff_gap,
-            0,
-            crate::text_rules::DIFF_GAP_MAX,
         ));
         for (key, field, fallback) in [
             ("text.encoding", &mut self.text.encoding, &d.text.encoding),
@@ -1066,7 +1057,6 @@ impl Settings {
             ("text.show_ws", self.text.show_ws.to_string()),
             ("text.wrap_cols", self.text.wrap_cols.to_string()),
             ("text.tab_width", self.text.tab_width.to_string()),
-            ("text.diff_gap", self.text.diff_gap.to_string()),
             ("text.dirty_budget_mb", self.text.dirty_budget_mb.to_string()),
             ("text.exts", self.text.exts.clone()),
             ("window.width", self.window.width.to_string()),
@@ -1191,27 +1181,23 @@ mod tests {
         assert_eq!(s.text.chunk_mb, s.text.huge_file_mb, "块大小与超大文件阈值同线");
     }
 
-    /// 显示两项（TAB 宽度 1..=16 默认 4 / 差异段间距 0..=10 默认 2）：可调、越界被拒或被夹。
+    /// TAB 显示宽度（1..=16 默认 4）：可调、越界被拒或被夹（差异段间距已从配置移除）。
     #[test]
     fn display_options_default_and_bounds() {
         let mut s = Settings::default();
         assert_eq!(s.text.tab_width, 4);
-        assert_eq!(s.text.diff_gap, 2);
         assert!(crate::option_spec::apply(&mut s, "text.tab_width", "8").is_ok());
         assert_eq!(s.text.tab_width, 8);
         assert!(crate::option_spec::apply(&mut s, "text.tab_width", "0").is_err());
         assert!(crate::option_spec::apply(&mut s, "text.tab_width", "17").is_err());
-        assert!(crate::option_spec::apply(&mut s, "text.diff_gap", "0").is_ok());
-        assert_eq!(s.text.diff_gap, 0);
-        assert!(crate::option_spec::apply(&mut s, "text.diff_gap", "11").is_err());
+        // 差异段间距不再是配置项：没有 setter，也不进 flatten
+        assert!(crate::option_spec::apply(&mut s, "text.diff_gap", "0").is_err());
+        assert!(!s.flatten().iter().any(|(k, _)| *k == "text.diff_gap"));
         // 手改越界 → clamp 拉回并留痕
         s.text.tab_width = 99;
-        s.text.diff_gap = 99;
         let recs = s.clamp();
         assert_eq!(s.text.tab_width, 16);
-        assert_eq!(s.text.diff_gap, 10);
         assert!(recs.iter().any(|r| r.key == "text.tab_width"));
-        assert!(recs.iter().any(|r| r.key == "text.diff_gap"));
     }
 
     /// **整篇上限 ≡ 块大小**（2026-12-08 合并）：整篇就是一块，不再有第二个量。
@@ -1523,10 +1509,10 @@ theme = ""
     #[test]
     fn flatten_covers_every_documented_key() {
         let flat = Settings::default().flatten();
-        // 49 项：format + ui×12（含 datetime_format / theme_autosave_on_apply）+ file_ops×3
-        // + diff×8 + text×17（含 chunk_mb / whole_load_mb / dirty_budget_mb / pair_min /
-        // tab_width / diff_gap）+ window×3 + session×2 + log×3。主题表 `themes` 不进 flatten（同 keymap）。
-        assert_eq!(flat.len(), 49, "登记项数变了就同步文档");
+        // 48 项：format + ui×12（含 datetime_format / theme_autosave_on_apply）+ file_ops×3
+        // + diff×8 + text×16（含 chunk_mb / whole_load_mb / dirty_budget_mb / pair_min /
+        // tab_width；差异段间距已从配置移除）+ window×3 + session×2 + log×3。主题表 `themes` 不进 flatten（同 keymap）。
+        assert_eq!(flat.len(), 48, "登记项数变了就同步文档");
         for (k, _) in &flat {
             assert!(!k.is_empty());
         }

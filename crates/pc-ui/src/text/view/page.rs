@@ -1408,12 +1408,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// 显示层两项（TAB 宽度 / 差异段间距）随会话文本规则写入视图，且不改对齐（返回 false）。
+    /// 显示层两项（TAB 宽度随会话规则 / 差异段间距固定 0）写入视图，且不改对齐（返回 false）。
     #[test]
     fn display_rules_follow_session_text_rules() {
         let mut page = TextPage::new();
         assert_eq!(page.view().tab_width(), 4);
-        assert_eq!(page.view().diff_gap(), 2);
+        assert_eq!(page.view().diff_gap(), 0, "差异段间距本版固定 0");
         let rules = pc_core::TextRules {
             tab_width: 8,
             diff_gap: 0,
@@ -1424,7 +1424,7 @@ mod tests {
         assert_eq!(page.view().tab_width(), 8);
         assert_eq!(page.view().diff_gap(), 0);
         assert!(!page.set_text_rules(&rules), "规则没变不重建对齐");
-        // 越界值经 clamp 落进视图
+        // 越界值经 clamp 落进视图：TAB 夹到上限；diff_gap 不管传什么都回 0
         let dirty = pc_core::TextRules {
             tab_width: 99,
             diff_gap: 99,
@@ -1432,7 +1432,7 @@ mod tests {
         };
         let _ = page.set_text_rules(&dirty);
         assert_eq!(page.view().tab_width(), 16);
-        assert_eq!(page.view().diff_gap(), 10);
+        assert_eq!(page.view().diff_gap(), 0);
     }
 
     /// 工具栏过滤器状态与地址框跳转：过滤器真的过滤显示行（差异档只剩改过行）；行号按那一侧的显示行号反查对齐行。

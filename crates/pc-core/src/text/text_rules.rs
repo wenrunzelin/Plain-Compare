@@ -74,7 +74,11 @@ pub const TAB_WIDTH_MAX: u32 = 16;
 ///
 /// **只管显示**：连续非 `Same` 行构成一个差异段，段首上方留出 `diff_gap` 行高的空白，
 /// 让相邻差异段一眼能分清；不占行号、不改对齐、不改编辑坐标。0 = 不留间距。
-pub const DEFAULT_DIFF_GAP: u32 = 2;
+///
+/// **本版固定为 0（2026-12-27 搭档定）**：空白带不要了，配置里不再暴露这一项；
+/// 字段、`clamp_diff_gap`、渲染留白与 `gap_before_row` 都原样保留，将来要开回来只改这里。
+pub const DEFAULT_DIFF_GAP: u32 = 0;
+/// 间距行数的上限（留白机制保留，当前[`clamp_diff_gap`]恒返回 0，不生效）。
 pub const DIFF_GAP_MAX: u32 = 10;
 
 /// 一次性载入允许的范围（MB）。
@@ -307,7 +311,8 @@ pub struct TextRules {
     pub huge_warn: bool,
     /// TAB 显示宽度（1..=16，出厂 4）：只管显示（展开列数 / 软换行 / 反缩进单位）。
     pub tab_width: u32,
-    /// 差异段之间的间距行数（0..=10，出厂 2）：段首上方留白的行数，只管显示。
+    /// 差异段之间的间距行数（本版固定 0，见 [`DEFAULT_DIFF_GAP`]）：段首上方留白的行数，
+    /// 只管显示；字段保留是为了将来可以重新放开。
     pub diff_gap: u32,
 }
 
@@ -363,9 +368,10 @@ impl TextRules {
         v.clamp(TAB_WIDTH_MIN, TAB_WIDTH_MAX)
     }
 
-    /// 把差异段间距夹进 0..=[`DIFF_GAP_MAX`]。
-    pub fn clamp_diff_gap(v: u32) -> u32 {
-        v.min(DIFF_GAP_MAX)
+    /// 差异段间距**本版硬编码 0**（2026-12-27 搭档定）：不管传进来什么一律回到 0；
+    /// 上限 [`DIFF_GAP_MAX`] 与渲染留白保留，将来要放开只改这里。
+    pub fn clamp_diff_gap(_v: u32) -> u32 {
+        DEFAULT_DIFF_GAP
     }
 
     /// 从**全局默认配置**造一份文本规则（新建文本会话时的起点）。
@@ -403,7 +409,7 @@ impl TextRules {
             show_ws: t.show_ws,
             huge_warn: t.huge_warn,
             tab_width: Self::clamp_tab_width(t.tab_width),
-            diff_gap: Self::clamp_diff_gap(t.diff_gap),
+            diff_gap: Self::clamp_diff_gap(DEFAULT_DIFF_GAP),
         }
         // 配置是手改的，什么都可能有：走一遍与记录同一条收窄路径。
         .normalize()
@@ -568,20 +574,19 @@ mod tests {
     #[test]
     fn tab_width_and_diff_gap_map_from_settings_and_clamp() {
         assert_eq!(DEFAULT_TAB_WIDTH, 4);
-        assert_eq!(DEFAULT_DIFF_GAP, 2);
+        assert_eq!(DEFAULT_DIFF_GAP, 0, "差异段间距本版固定 0");
         let mut s = crate::Settings::default();
         assert_eq!(s.text.tab_width, 4);
-        assert_eq!(s.text.diff_gap, 2);
-        // 全局默认 → 会话规则照抄（两个方向都认：改大 TAB 宽、关掉段间距）
+        // 全局默认 → 会话规则照抄（TAB 宽可改；diff_gap 一律钉死 0）
         s.text.tab_width = 8;
-        s.text.diff_gap = 0;
         let r = TextRules::from_settings(&s);
         assert_eq!(r.tab_width, 8);
         assert_eq!(r.diff_gap, 0);
-        // 越界收窄：TAB 宽 1..=16、间距 0..=10
+        // 越界收窄：TAB 宽 1..=16；diff_gap 不管传什么都回 0（留白机制保留但当前不生效）
         assert_eq!(TextRules::clamp_tab_width(0), 1);
         assert_eq!(TextRules::clamp_tab_width(99), 16);
-        assert_eq!(TextRules::clamp_diff_gap(99), 10);
+        assert_eq!(TextRules::clamp_diff_gap(3), 0);
+        assert_eq!(TextRules::clamp_diff_gap(99), 0);
         let dirty = TextRules {
             tab_width: 0,
             diff_gap: 99,
@@ -589,7 +594,7 @@ mod tests {
         }
         .normalize();
         assert_eq!(dirty.tab_width, 1);
-        assert_eq!(dirty.diff_gap, 10);
+        assert_eq!(dirty.diff_gap, 0);
     }
 
     #[test]
@@ -621,7 +626,7 @@ mod tests {
             show_ws: false,
             huge_warn: false,
             tab_width: 8,
-            diff_gap: 3,
+            diff_gap: 0,
         };
         let text = serde_json::to_string(&r).unwrap();
         // 落盘用可读值，不是数字下标：手改 state.json 的人能看懂。

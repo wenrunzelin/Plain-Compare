@@ -514,17 +514,35 @@
         assert!(vm.undo(&mut a));
         assert_eq!(vm.cell(1, 0).unwrap().text, "beta");
 
-        // 同侧选区可点中保留（右键落选区）；跨行：首行删尾、尾行删头，
-        // 中间整行内容全在选区里的行 → 该侧**置缺行**（不是留空行）。
+        // 同侧选区可点中保留（右键落选区）；跨行：首行前缀 + 尾行后缀**合并成一行**，
+        // 中间被覆盖的行本侧**置缺行**（不是留空行）。
         assert!(vm.set_selection_range(&mut a, 0, (0, 2), (2, 2)));
         assert_eq!(vm.ctx_rows(1, 0), (0, 2));
         assert_eq!(vm.ctx_rows(3, 0), (3, 3), "选区外的行只作用自己");
         assert!(vm.ctx_delete_selection_or_row(&mut a, 1, 0));
-        assert_eq!(vm.cell(0, 0).unwrap().text, "al");
-        assert!(vm.cell(1, 0).is_none(), "整行覆盖：该侧置缺行，不是空行");
-        assert_eq!(vm.cell(1, 1).unwrap().text, "beta", "对侧那行还在");
-        assert_eq!(vm.cell(2, 0).unwrap().text, "mma");
-        assert_eq!(vm.cell(3, 0).unwrap().text, "delta", "选区外不受影响");
+        // 段重配会把合并后的行配到别的下标：按文本找它（原先第 0 行 alpha 的地址仍在）。
+        let rows: Vec<(Option<String>, Option<String>)> = (0..a.count_rows())
+            .map(|r| {
+                (
+                    vm.cell(r, 0).map(|c| c.text.clone()),
+                    vm.cell(r, 1).map(|c| c.text.clone()),
+                )
+            })
+            .collect();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            rows[2],
+            (Some("almma".into()), Some("gamma".into())),
+            "首行前缀 + 尾行后缀合并为一行"
+        );
+        assert_eq!(rows[0], (None, Some("alpha".into())), "被覆盖行本侧置缺行，对侧还在");
+        assert_eq!(rows[1], (None, Some("beta".into())), "被覆盖行本侧置缺行，不是空行");
+        assert_eq!(
+            rows[3],
+            (Some("delta".into()), Some("delta".into())),
+            "选区外不受影响"
+        );
+        assert_eq!(vm.focus().map(|f| (f.row, f.col)), Some((2, 2)), "光标锚在合并行上");
         assert!(vm.undo(&mut a));
         assert_eq!(vm.cell(0, 0).unwrap().text, "alpha");
         assert_eq!(vm.cell(1, 0).unwrap().text, "beta");
@@ -1215,12 +1233,19 @@
         assert_eq!(vm.cell(0, 0).unwrap().text, "abc", "整组一次撤销");
         assert!(!vm.can_undo());
 
-        // Delete 键：删光标后一个字；行尾 → false
+        // Delete 键：删光标后一个字；行尾 → 并入本侧下一行（并行）
         vm.set_focus(Some(Focus { row: 0, side: 0, col: 1 }));
         assert!(vm.delete_forward(&mut a));
         assert_eq!(vm.cell(0, 0).unwrap().text, "ac");
         vm.set_caret_at(&mut a, 0, 0, 2, false);
-        assert!(!vm.delete_forward(&mut a), "行尾暂不并行");
+        assert!(vm.delete_forward(&mut a), "行尾 Delete 把本侧下一行接上来");
+        assert_eq!(vm.cell(0, 0).unwrap().text, "acd");
+        assert!(vm.cell(1, 0).is_none(), "下一行本侧置缺（对侧 d 还在）");
+        assert_eq!(vm.cell(1, 1).unwrap().text, "d");
+        assert_eq!(vm.focus().map(|f| (f.row, f.col)), Some((0, 2)), "光标留在原行尾");
+        assert!(vm.undo(&mut a));
+        assert_eq!(vm.cell(0, 0).unwrap().text, "ac");
+        assert_eq!(vm.cell(1, 0).unwrap().text, "d");
 
         // 全选：选区覆盖整栏；选区文本整栏拼接
         let mut b = build(&["ab", "cd"], &["ab", "cd"]);
@@ -1402,11 +1427,11 @@
         assert!(vm.undo(&mut a), "删选区是一步可撤销");
         assert_eq!(vm.cell(0, 0).unwrap().text, "abcd");
 
-        // Delete 键 + 跨行选区：与右键「删除」同一口径（首行删尾、中间清空、尾行删头）。
+        // Delete 键 + 跨行选区：首行前缀 + 尾行后缀**合并成一行**，其余被覆盖行本侧置缺。
         assert!(vm.set_selection_range(&mut a, 0, (0, 2), (1, 2)));
         assert!(vm.delete_forward(&mut a));
-        assert_eq!(vm.cell(0, 0).unwrap().text, "ab");
-        assert_eq!(vm.cell(1, 0).unwrap().text, "gh");
+        assert_eq!(vm.cell(0, 0).unwrap().text, "abgh", "首行前缀 ab + 尾行后缀 gh 合并");
+        assert!(vm.cell(1, 0).is_none(), "尾行本侧置缺（对侧 efgh 还在）");
         assert!(vm.selection().is_none());
         assert_eq!(vm.focus().map(|f| (f.row, f.col)), Some((0, 2)));
 
@@ -1437,6 +1462,59 @@
         assert_eq!(vm4.inline().unwrap().text, "acd", "退格先进行内缓冲");
         vm4.flush(&mut d);
         assert_eq!(vm4.cell(0, 0).unwrap().text, "acd");
+    }
+
+    /// 2026-12-27：行首 Backspace 并入本侧上一行行尾；行尾 Delete 并入本侧下一行行首；
+    /// 中间隔着缺行格（本侧没有那行）时跳过，只并本侧自己的上下行；整步可撤销。
+    #[test]
+    fn backspace_at_line_start_and_delete_at_line_end_join_lines() {
+        // 行首退格：把第 1 行接到第 0 行行尾，光标落在接缝处；整步撤销。
+        let mut a = build(&["ab", "cd", "ef"], &["ab", "cd", "ef"]);
+        let mut vm = ViewManager::new();
+        vm.refresh(&a, [None, None]);
+        assert!(vm.set_caret_at(&mut a, 1, 0, 0, false));
+        assert!(vm.backspace_key(&mut a));
+        assert_eq!(vm.cell(0, 0).map(|c| c.text.as_str()), Some("abcd"));
+        assert!(vm.cell(1, 0).is_none(), "被并进来的第 1 行本侧置缺");
+        assert_eq!(
+            vm.focus().map(|f| (f.row, f.col)),
+            Some((0, 2)),
+            "光标落在接缝（原上一行行尾）"
+        );
+        assert!(vm.undo(&mut a));
+        assert_eq!(vm.cell(1, 0).unwrap().text, "cd");
+
+        // 行内缓冲有改动时行首退格：先退掉行内字，回到行首再并行（缓冲文本随行并入上一行）。
+        assert!(vm.set_caret_at(&mut a, 1, 0, 0, false));
+        assert!(vm.type_text(&mut a, "X"));
+        assert!(vm.backspace_key(&mut a), "X 后光标在 1，先退掉 X");
+        assert!(vm.backspace_key(&mut a), "光标回到行首 → 并行");
+        assert_eq!(vm.cell(0, 0).map(|c| c.text.as_str()), Some("abcd"));
+        assert!(vm.undo(&mut a), "并行一步可撤销");
+        assert_eq!(vm.cell(1, 0).unwrap().text, "cd");
+
+        // 行尾 Delete：把第 1 行接到第 0 行行尾，光标留在原行尾。
+        assert!(vm.set_caret_at(&mut a, 0, 0, 2, false));
+        assert!(vm.delete_forward(&mut a));
+        assert_eq!(vm.cell(0, 0).map(|c| c.text.as_str()), Some("abcd"));
+        assert_eq!(vm.focus().map(|f| (f.row, f.col)), Some((0, 2)));
+        assert!(vm.undo(&mut a));
+        assert_eq!(vm.cell(1, 0).unwrap().text, "cd");
+
+        // 本侧缺行格隔着（仅对侧独有的行）：跳过它，只并本侧自己的下一行。
+        let mut b = build(&["ab", "ef"], &["ab", "only-b", "ef"]);
+        let mut vm2 = ViewManager::new();
+        vm2.refresh(&b, [None, None]);
+        assert_eq!(b.count_rows(), 3);
+        assert!(vm2.set_caret_at(&mut b, 0, 0, 2, false));
+        assert!(vm2.delete_forward(&mut b));
+        let side0: Vec<String> = (0..b.count_rows())
+            .filter_map(|r| vm2.cell(r, 0).map(|c| c.text.clone()))
+            .collect();
+        assert_eq!(side0, vec!["abef".to_string()], "跳过缺行格，接到本侧下一行");
+        assert!(vm2.undo(&mut b));
+        assert_eq!(vm2.cell(0, 0).unwrap().text, "ab");
+        assert!(vm2.cell(2, 0).is_some(), "撤销后下一行回来");
     }
 
     /// E1b：输入法组字/上屏状态机（先替换旧组字区，再上屏替换；unmark 只清标记）。

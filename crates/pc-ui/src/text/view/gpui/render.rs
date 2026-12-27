@@ -300,6 +300,9 @@ impl Render for TextView {
             let base = vm.base();
             let nrows = vm.rows().len();
             let start_i = vm.view_top().saturating_sub(base).min(nrows);
+            // 过滤（差异/相同/上下文）下显示行在对齐表里是跳着的：相邻两段之间画一条
+            // 反色分隔线（`全部` 过滤下相邻对齐行号连续，不会出现）。
+            let mut prev_row: Option<usize> = None;
             for i in start_i..nrows {
                 if used_h >= vp_h + line_h {
                     break;
@@ -308,6 +311,20 @@ impl Render for TextView {
                 let Some(row) = vm.row_id_at(i) else {
                     continue;
                 };
+                if let Some(p) = prev_row {
+                    if row != p + 1 {
+                        used_h += 1.0;
+                        row_els.push(
+                            div()
+                                .flex_none()
+                                .w_full()
+                                .h(px(1.0)) // g8-ok: 跳行分隔线 1px
+                                .bg(rgb(theme.color(Role::TextSecondary)))
+                                .into_any_element(),
+                        );
+                    }
+                }
+                prev_row = Some(row);
                 let pair = &vm.rows()[i];
                 let kind = pair.kind;
                 // 差异段之间的间距（`text.diff_gap`，只管显示）：
@@ -1592,15 +1609,15 @@ fn e_is_empty(a: usize, b: usize, len: usize) -> bool {
     b <= a || a >= len
 }
 
-/// 单行框光标：纵向铺满自己那一行（上下都顶格），宽度沿用细线 1.5px。
+/// 单行框光标：纵向铺满自己那一行（上下都顶格），宽度 2.0px（与主窗一致）。
 fn inspect_caret_bar(row_h: f32, color: u32) -> AnyElement {
-    caret_bar_px(1.5, row_h, color)
+    caret_bar_px(2.0, row_h, color)
 }
 
 /// 主窗口正文光标：宽度 2.0px（1.5px 在某些缩放比例下被系统当 1px 画；3.0px 过粗），
-/// 高度按字号（1.15 倍）。
+/// 高度几乎顶天立地（行高 = 字号 × 1.6，这里取字号的 1.55 倍，上下各留一点）。
 fn main_caret_bar(size: f32, color: u32) -> AnyElement {
-    caret_bar_px(2.0, size * 1.15, color)
+    caret_bar_px(2.0, size * 1.55, color)
 }
 
 fn caret_bar_px(w: f32, h: f32, color: u32) -> AnyElement {

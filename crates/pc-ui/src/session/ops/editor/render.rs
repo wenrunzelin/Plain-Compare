@@ -730,8 +730,8 @@ impl Render for SessionEditWindow {
                     huge_warn_toggle,
                 ));
 
-            // TAB 显示宽度（1..=16，出厂 4）与差异段间距（0..=10，出厂 2）：只管显示。
-            // 用 ± 步进（步长 1）：都只需微调，点一下最直接。
+            // TAB 显示宽度（1..=16，出厂 4）：只管显示，用 ± 步进（步长 1）。
+            // （差异段间距已在代码里固定 0、配置项移除，编辑窗不再列这一行。）
             let tab_dec = cx.listener(
                 |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
                     let v = this.rules.text.tab_width.saturating_sub(1);
@@ -743,20 +743,6 @@ impl Render for SessionEditWindow {
                 |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
                     let v = this.rules.text.tab_width.saturating_add(1);
                     this.rules.text.tab_width = pc_core::TextRules::clamp_tab_width(v);
-                    cx.notify();
-                },
-            );
-            let gap_dec = cx.listener(
-                |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
-                    let v = this.rules.text.diff_gap.saturating_sub(1);
-                    this.rules.text.diff_gap = pc_core::TextRules::clamp_diff_gap(v);
-                    cx.notify();
-                },
-            );
-            let gap_inc = cx.listener(
-                |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
-                    let v = this.rules.text.diff_gap.saturating_add(1);
-                    this.rules.text.diff_gap = pc_core::TextRules::clamp_diff_gap(v);
                     cx.notify();
                 },
             );
@@ -784,30 +770,6 @@ impl Render for SessionEditWindow {
                                 .child(self.rules.text.tab_width.to_string()),
                         )
                         .child(step_button("+", theme, small, tab_inc)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(gap / 2.0))
-                        .child(field_label(
-                            self.i18n.t("opt.text.diff_gap").to_string(),
-                            theme,
-                            small,
-                            label_w,
-                        ))
-                        .child(step_button("−", theme, small, gap_dec))
-                        .child(
-                            div()
-                                .w(px(num_w))
-                                .flex()
-                                .justify_center()
-                                .text_size(px(small))
-                                .text_color(rgb(theme.color(Role::TextPrimary)))
-                                .child(self.rules.text.diff_gap.to_string()),
-                        )
-                        .child(step_button("+", theme, small, gap_inc)),
                 );
             col.into_any()
         };

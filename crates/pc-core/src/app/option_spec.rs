@@ -438,15 +438,7 @@ pub const SPECS: &[OptionSpec] = &[
         },
         owner: OWNER_TEXT,
     },
-    // 差异段之间的间距行数（旧层 OPT-E-12，0..=10，默认 2）：段首上方留白，只管显示。
-    OptionSpec {
-        key: "text.diff_gap",
-        kind: ValueKind::Int {
-            min: 0,
-            max: crate::text_rules::DIFF_GAP_MAX as i64,
-        },
-        owner: OWNER_TEXT,
-    },
+    // （差异段间距 `text.diff_gap` 已从配置移除：代码里固定 0，留白机制保留，将来要开再加回这里）
     // 配对相似度门槛（0..=1000 的 Dice 分）。低于它的两行不配成"改过"，
     // 落成"这一侧独有"。0 = 关（一律按顺序配）。
     //
@@ -610,9 +602,6 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
                 "text.tab_width" => {
                     settings.text.tab_width = crate::text_rules::TextRules::clamp_tab_width(n as u32)
                 }
-                "text.diff_gap" => {
-                    settings.text.diff_gap = crate::text_rules::TextRules::clamp_diff_gap(n as u32)
-                }
                 "text.pair_min" => settings.text.pair_min = n as u32,
                 "log.keep_days" => settings.log.keep_days = n as u32,
                 "log.session_keep_days" => settings.log.session_keep_days = n as u32,
@@ -759,6 +748,21 @@ pub fn to_toml(settings: &Settings, template: &str) -> String {
         }
         if skipping_themes {
             continue;
+        }
+        // 已退役的配置项（差异段间距已从配置移除）：旧模板/旧配置里残留的行写回时删掉
+        //（解析本来也会忽略未知键）。
+        if !trimmed.starts_with('#') {
+            if let Some(eq) = trimmed.find('=') {
+                let raw_key = trimmed[..eq].trim().trim_matches('"');
+                let full = if section.is_empty() {
+                    raw_key.to_string()
+                } else {
+                    format!("{section}.{raw_key}")
+                };
+                if full == "text.diff_gap" {
+                    continue;
+                }
+            }
         }
 
         let replaced = if !trimmed.starts_with('#') {

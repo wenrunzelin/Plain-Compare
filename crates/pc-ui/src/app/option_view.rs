@@ -412,13 +412,7 @@ pub const VIEWS: &[OptionView] = &[
         page: PAGE_TEXT,
         widget: Widget::Stepper,
     },
-    // 差异段之间的间距行数（0..=10，默认 2）：段首上方留白，只管显示（不占行号）。
-    OptionView {
-        key: "text.diff_gap",
-        label_key: "opt.text.diff_gap",
-        page: PAGE_TEXT,
-        widget: Widget::Stepper,
-    },
+    // （差异段间距 text.diff_gap 已从配置移除：代码固定 0，不再出现在选项页）
     // 脏行临时区的上限（MB，两侧池化共享）。
     //
     // 用步进：它是"内存安全阀"，用户多半只在老机器上往下调一档；
@@ -463,7 +457,6 @@ pub fn note_key(key: &str) -> Option<&'static str> {
         "text.ignore_eol" => Some("opt.note.text_ignore"),
         "text.pair_min" => Some("opt.note.text_pair_min"),
         "text.dirty_budget_mb" => Some("opt.note.text_dirty_budget"),
-        "text.diff_gap" => Some("opt.note.text_diff_gap"),
         "text.exts" => Some("opt.note.text_exts"),
         "diff.tolerance_sec" => Some("opt.note.tolerance_sec"),
         "log.keep_days" => Some("opt.note.log_keep"),
@@ -882,10 +875,13 @@ mod tests {
             "常用页的待做项已全部接消费者，不该再挂占位"
         );
 
-        // 文本比较页：默认值全接上了，TAB 宽度与差异段间距也已实现，本页不再挂欠项。
+        // 文本比较页：默认值全接上了，TAB 宽度已实现，本页不再挂欠项（差异段间距已从配置移除）。
         let text_keys: Vec<&str> = views_of(PAGE_TEXT).iter().map(|v| v.key).collect();
         assert!(text_keys.contains(&"text.tab_width"), "TAB 宽度要能改");
-        assert!(text_keys.contains(&"text.diff_gap"), "差异段间距要能改");
+        assert!(
+            !text_keys.contains(&"text.diff_gap"),
+            "差异段间距已从配置移除，不再出现在选项页"
+        );
         assert!(
             pending_of(PAGE_TEXT).is_empty(),
             "TAB 宽度与差异段间距已做，别再挂欠项"

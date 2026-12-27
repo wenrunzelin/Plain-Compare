@@ -60,7 +60,7 @@ impl ViewManager {
 
     /// 选区里**整行覆盖**的那一行：该侧置缺行（`NullRow`，不是设为空行）；双侧都缺时
     /// 同组追加 `DeleteRow` 删掉对齐行。该侧本来就没这行（缺行）则不动。
-    fn null_side_row_in_tx(&mut self, a: &mut Aligner, row: usize, side: usize) {
+    pub(super) fn null_side_row_in_tx(&mut self, a: &mut Aligner, row: usize, side: usize) {
         if crate::view::history::cell_at(a, row, side).is_none() {
             return;
         }
@@ -72,11 +72,14 @@ impl ViewManager {
         }
     }
 
-    /// 把当前选区的内容删掉（记进当前组，**不关组**）；返回光标应落的 `(行, 栏, 列)`。
-    /// 口径：同一行 → 行内删这一段（选中整行内容 → 置缺行）；跨行 → 首行删段尾、
-    /// 尾行删段头，首/中/尾凡**整行内容都在选区里**的行按整行删——该侧置缺行
-    /// （双缺同组删对齐行）；只有保留前后缀的行才 `SetRow`（与「设为空行」不同）。
-    fn delete_selection_into_tx(&mut self, a: &mut Aligner) -> Option<(usize, usize, usize)> {
+    /// 把当前选区的内容删掉（记进当前组，**不关组**）；返回 `(关组前落点, 关组后光标恢复法)`。
+    /// 口径：同一行 → 行内删这一段（选中整行内容 → 置缺行）；跨行 → 首行前缀 + 尾行后缀
+    /// **合并成一行**（与编辑器里跨行删/剪切把两个半行并成整行的口径一致），其余被覆盖的行
+    /// 本侧置缺（双缺同组删对齐行）；前后缀皆空（整行覆盖）时覆盖行全置缺。
+    ///
+    /// 关组 `mark_version` 会做段重配，合并后的行可能被配到别的下标：有格的行一律按
+    /// 地址/文本锚找回（`AfterCaret::Anchor`），不能按旧行下标硬落。
+    fn delete_selection_into_tx(&mut self, a: &mut Aligner) -> Option<(Focus, AfterCaret)> {
         let sel = self.selection?;
         let side = sel.side.min(1);
         let ((r0, c0), (r1, c1)) = if sel.anchor <= sel.head {
@@ -97,15 +100,17 @@ impl ViewManager {
             let old = crate::view::history::cell_at(a, r0, side)?;
             let s = floor_byte(&old.text, c0);
             let e = floor_byte(&old.text, c1.max(s));
+            let at = Focus { row: r0, side, col: s };
             if e <= s {
                 self.selection = None;
-                return Some((r0, side, s));
+                return Some((at, AfterCaret::Fixed(at)));
             }
             if s == 0 && e >= old.text.len() {
                 // 整行内容都被选中删掉：该侧置缺行（不是留一条空行）。
                 self.null_side_row_in_tx(a, r0, side);
                 self.selection = None;
-                return Some((r0, side, 0));
+                let at0 = Focus { row: r0, side, col: 0 };
+                return Some((at0, AfterCaret::Fixed(at0)));
             }
             let new = format!("{}{}", &old.text[..s], &old.text[e..]);
             if new != old.text {
@@ -114,65 +119,76 @@ impl ViewManager {
                     Prim::SetRow {
                         row: r0,
                         side,
-                        text: new,
+                        text: new.clone(),
                     },
                 );
             }
             self.selection = None;
-            return Some((r0, side, s));
+            return Some((
+                at,
+                AfterCaret::Anchor(CaretAnchor {
+                    focus: at,
+                    addr: old.addr,
+                    text: Some(new),
+                    blank: false,
+                }),
+            ));
         }
 
-        // 跨行：先做首/尾行保留前后缀的部分删除（不改行数），再把整行覆盖的行
-        // **从下往上**置缺（双缺删行），行下标不漂移。
-        let mut full_rows: Vec<usize> = Vec::new();
-        let mut head_col = 0usize;
-        if c0 == 0 {
-            full_rows.push(r0);
-        } else if let Some(old) = crate::view::history::cell_at(a, r0, side) {
-            let s = floor_byte(&old.text, c0);
-            if s == 0 {
-                full_rows.push(r0);
-            } else {
-                if s < old.text.len() {
-                    let new = old.text[..s].to_string();
-                    let _ = self.apply_prim(
-                        a,
-                        Prim::SetRow {
-                            row: r0,
-                            side,
-                            text: new,
-                        },
-                    );
-                }
-                head_col = s;
+        // 跨行：剩在选区两侧的两个半行（首行前缀 + 尾行后缀）**合并成一行**落在首行 r0，
+        // 其余被覆盖的行（r0+1..=r1）本侧置缺（双缺同组删对齐行）；前后缀皆空（整段覆盖）
+        // 时覆盖行全置缺（与单行整格选中的口径一致）。行下标不漂移：先写首行，再从下往上置缺。
+        let head = crate::view::history::cell_at(a, r0, side);
+        let tail = crate::view::history::cell_at(a, r1, side);
+        let prefix: String = match &head {
+            Some(c) if c0 > 0 => {
+                let s = floor_byte(&c.text, c0);
+                c.text[..s].to_string()
             }
-        }
-        for r in (r0 + 1)..r1 {
-            full_rows.push(r);
-        }
-        if c1 > 0 {
-            if let Some(old) = crate::view::history::cell_at(a, r1, side) {
-                let e = floor_byte(&old.text, c1);
-                if e >= old.text.len() {
-                    full_rows.push(r1);
-                } else if e > 0 {
-                    let new = old.text[e..].to_string();
-                    let _ = self.apply_prim(
-                        a,
-                        Prim::SetRow {
-                            row: r1,
-                            side,
-                            text: new,
-                        },
-                    );
-                }
+            _ => String::new(),
+        };
+        let suffix: String = match &tail {
+            Some(c) => {
+                let e = floor_byte(&c.text, c1);
+                c.text[e..].to_string()
             }
+            None => String::new(),
+        };
+        let head_col = prefix.len();
+        if prefix.is_empty() && suffix.is_empty() {
+            for r in (r0..=r1).rev() {
+                self.null_side_row_in_tx(a, r, side);
+            }
+            self.selection = None;
+            let at0 = Focus { row: r0, side, col: 0 };
+            return Some((at0, AfterCaret::Fixed(at0)));
         }
-        for r in full_rows.into_iter().rev() {
+        let merged = format!("{prefix}{suffix}");
+        let old = head.as_ref().map(|c| c.text.as_str()).unwrap_or("");
+        if merged != old {
+            let _ = self.apply_prim(
+                a,
+                Prim::SetRow {
+                    row: r0,
+                    side,
+                    text: merged.clone(),
+                },
+            );
+        }
+        for r in ((r0 + 1)..=r1).rev() {
             self.null_side_row_in_tx(a, r, side);
         }
         self.selection = None;
-        Some((r0, side, head_col))
+        let at = Focus { row: r0, side, col: head_col };
+        Some((
+            at,
+            AfterCaret::Anchor(CaretAnchor {
+                focus: at,
+                addr: head.and_then(|c| c.addr),
+                text: Some(merged),
+                blank: false,
+            }),
+        ))
     }
 
     /// 菜单「剪切 / 删除」共用：有选区删选区；没选区把落点那一行清成空行（行还在、号还在）。
@@ -224,8 +240,8 @@ impl ViewManager {
         self.note_edit_line(kind, side, line);
         let mut any = false;
         if self.selection.is_some() {
-            if let Some((r, s, c)) = self.delete_selection_into_tx(a) {
-                self.pending_caret = Some(AfterCaret::Fixed(Focus { row: r, side: s, col: c }));
+            if let Some((_, after)) = self.delete_selection_into_tx(a) {
+                self.pending_caret = Some(after);
                 any = true;
             }
             self.selection = None;
@@ -292,8 +308,10 @@ impl ViewManager {
             self.note_edit_line(TextEditKind::DeleteSelection, side, line.clone());
         }
         let mut target = self.focus;
-        if let Some((r, s, c)) = self.delete_selection_into_tx(a) {
-            target = Some(Focus { row: r, side: s, col: c });
+        let mut after_delete: Option<AfterCaret> = None;
+        if let Some((f, after)) = self.delete_selection_into_tx(a) {
+            target = Some(f);
+            after_delete = Some(after);
         }
         self.selection = None;
         self.set_focus(target);
@@ -306,6 +324,7 @@ impl ViewManager {
                 self.close_group(a);
                 return had_sel;
             };
+            let old_addr = cell.addr;
             let c = floor_byte(&cell.text, f.col);
             let new = format!("{}{}{}", &cell.text[..c], text, &cell.text[c..]);
             self.note_edit_line(TextEditKind::Paste, f.side, line);
@@ -315,22 +334,28 @@ impl ViewManager {
                     Prim::SetRow {
                         row: f.row,
                         side: f.side,
-                        text: new,
+                        text: new.clone(),
                     },
                 )
                 .is_ok();
             if ok {
-                self.pending_caret = Some(AfterCaret::Fixed(Focus {
+                let at = Focus {
                     row: f.row,
                     side: f.side,
                     col: c + text.len(),
+                };
+                self.pending_caret = Some(AfterCaret::Anchor(CaretAnchor {
+                    focus: at,
+                    addr: old_addr,
+                    text: Some(new),
+                    blank: false,
                 }));
             }
             self.close_group(a);
             return ok || had_sel;
         }
         // 多行：先把选区删除关组（重取窗口），再走结构化的多行输入。
-        self.pending_caret = Some(AfterCaret::Fixed(f));
+        self.pending_caret = Some(after_delete.unwrap_or(AfterCaret::Fixed(f)));
         self.close_group(a);
         self.note_edit_line(TextEditKind::Paste, side, line);
         let ok = self.type_text(a, text);
