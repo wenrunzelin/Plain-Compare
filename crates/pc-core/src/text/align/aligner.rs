@@ -1127,7 +1127,8 @@ impl Aligner {
 
     /// **B1 `getEditedDoc(side)`**：编辑过的块序列 `[(块号, content)]`。
     ///
-    /// - **只列编辑过的块**（没编辑的块不出现，所以块号不连续）；
+    /// - **只列编辑过的块**（没编辑的块不出现，所以块号不连续）；「编辑过」既包括改字/插行
+    ///   的例外槽，也包括丢掉过原行的块（`null_row` / 删行记在 `gone`，哪怕没有改过一个字）；
     /// - 常规文件（< 128 MB）只有一块：`[(1, content)]`；
     /// - `content` = 该块这一栏**编辑后的完整文本**：各行文本 + 行尾（`\n` / `\r\n` / `\r`），
     ///   缺行**不出现**（这一栏没有这一行），空行只留行尾；
@@ -1138,12 +1139,23 @@ impl Aligner {
         if side > 1 {
             return Vec::new();
         }
-        let dirty_blocks = self.slot_blocks(side);
+        let mut dirty_blocks = self.slot_blocks(side);
+        // 置缺/删行不建槽位：没有改字的槽位时，靠 `gone`（离开原文件的行）认出这一侧脏，
+        // 否则纯置缺既不算脏、也不会被保存。当前写回只支持整篇块 1（`write_blocks`），
+        // `gone` 也只记块 1 的原行。
+        if !self.gone[side].is_empty() {
+            dirty_blocks.insert(1);
+        }
         if dirty_blocks.is_empty() {
             return Vec::new();
         }
         let n = self.table.len();
         let mut by_block: BTreeMap<u32, String> = BTreeMap::new();
+        // 先把脏块建出来：把整份文件的每一行都删光时，下面循环没有"仍存在的行"，
+        // 不预置就会返回空表，`is_dirty` 仍为假、空文件写不出去。
+        for b in &dirty_blocks {
+            by_block.entry(*b).or_default();
+        }
         // 插入行没有地址：归到"上一个有地址的行"的块；开头则归第 1 块。
         let mut last_block = 1u32;
         for row in 0..n {
@@ -1594,6 +1606,42 @@ mod tests {
         a.set_row(0, 1, "A").unwrap();
         let c1 = a.get_edited_doc(1);
         assert_eq!(c1[0].1, "A\nb", "缺行不写；两行");
+    }
+
+
+    /// **B1**：纯置缺/删行（没有任何改字槽位）也要把那一侧的块算成脏：
+    /// 否则 `get_edited_doc` 为空 → `is_dirty` 为假 → 保存直接跳过，原行漏删。
+    #[test]
+    fn edited_doc_marks_blocks_with_removed_original_rows() {
+        let mut a = build(&["a", "b", "c"], &["a", "b", "c"]);
+        a.null_row(1, 0).unwrap();
+        assert_eq!(a.get_edited_doc(0), vec![(1, "a\nc".to_string())]);
+        assert!(a.get_edited_doc(1).is_empty(), "另一侧没动，不脏");
+
+        // 两侧置缺后删对齐行：两侧都脏，文本都不含被删行。
+        let mut b = build(&["a", "b", "c"], &["a", "b", "c"]);
+        b.null_row(1, 0).unwrap();
+        b.null_row(1, 1).unwrap();
+        b.delete_row(1).unwrap();
+        assert_eq!(b.get_edited_doc(0), vec![(1, "a\nc".to_string())]);
+        assert_eq!(b.get_edited_doc(1), vec![(1, "a\nc".to_string())]);
+
+        // 全删光：脏块仍要出现在返回里（空串），否则空文件保存会被当成没编辑。
+        let mut d = build(&["a", "b"], &["a", "b"]);
+        for r in (0..2).rev() {
+            d.null_row(r, 0).unwrap();
+            d.null_row(r, 1).unwrap();
+            d.delete_row(r).unwrap();
+        }
+        assert_eq!(d.get_edited_doc(0), vec![(1, String::new())]);
+        assert_eq!(d.get_edited_doc(1), vec![(1, String::new())]);
+
+        // 恢复原行（地址 + 原文）→ 不再丢行，回净。
+        let mut e = build(&["a", "b"], &["a", "b"]);
+        e.null_row(0, 0).unwrap();
+        assert!(!e.get_edited_doc(0).is_empty());
+        e.restore_row(0, 0, Some(Addr { y: 1, z: 1 }), Some("a")).unwrap();
+        assert!(e.get_edited_doc(0).is_empty(), "恢复原行后不脏");
     }
 
     /// **B1**：插入行/删行都体现在内容里。

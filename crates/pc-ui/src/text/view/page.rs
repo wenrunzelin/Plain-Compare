@@ -1157,6 +1157,33 @@ mod tests {
         page.apply_settings(&s);
         assert_eq!(page.view().nav_roles(), pc_core::theme::NavRoles::builtin());
     }
+
+    /// 纯置缺（没改过任何字）也报脏，并能保存把那一行删掉：
+    /// 防止「无例外槽 → 不脏 → 保存跳过 → 漏删」。
+    #[test]
+    fn pure_null_row_is_dirty_and_saves_deletion() {
+        let d = tmp_dir("nullsave");
+        let a = write(&d, "a.txt", "a\nb\nc");
+        let b = write(&d, "b.txt", "a\nb\nc");
+        let mut page = TextPage::new();
+        page.open(0, &a).unwrap();
+        page.open(1, &b).unwrap();
+        assert!(!page.is_dirty(0) && !page.is_dirty(1));
+
+        page.edit(|vm, al| {
+            assert!(vm.null_row_at(al, 1, 0), "第 1 行第 0 栏置缺");
+        });
+        assert!(page.is_dirty(0), "纯置缺也必须报脏");
+        assert!(!page.is_dirty(1), "另一栏没动");
+
+        assert_eq!(page.save(0), SaveNote::Saved { bytes: 3 }, "a\\nc = 3 字节");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\nc", "落盘删掉了缺行");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "a\nb\nc", "另一栏盘上不变");
+        assert!(!page.is_dirty(0), "保存后回净");
+        assert_eq!(page.save(0), SaveNote::Nothing, "再保存不写盘");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// 壳层窄问句：脏判定跟对齐侧例外行走（编辑后真脏、保存后回净）；只读/事实/显示顺序可读。
     #[test]
     fn page_reports_dirty_readonly_facts_and_shown() {

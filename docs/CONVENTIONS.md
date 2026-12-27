@@ -1894,4 +1894,21 @@ rescan 分支）。重扫出来的节点若自己就是某个 `parents` 键（`p
 - 操作前提示：复制确认框 `overwritten > 0` 时红字（混合批次：整批不撤销、建议分批），清单分栏 `新增文件数（本可撤销）N：…` / `覆盖文件数（不可撤销）M：…`；粘贴确认框给一步撤销提示；删除确认框按 `has_unavailable` 与档位区分「可还原」/「含永久删除，整批不撤销」。
 - 撤销走同一条回填链：`undo_last_file_op` → `execute_undo` → `OpReport::from_undo` → `deliver_op_report` → 控制器 `AfterOp` 局部刷新（`affected` 记**条目自身 rel**；顶层条目只给父目录 `""` 会被 `refresh_scoped` 折成「没有要刷的」），不可行回退全量。成功/部分成功 `changed=true` 清记录；被计划拦下 `changed=false` 保留记录并弹原因。
 - 写槽与结果窗分派：撤销与复制/粘贴共用 `WriteSlot`；结果窗是独立模态窗口，只认 `Enter`/`Esc` 与不带 Ctrl/Alt 的按钮字母键（`C/Y/N/D/X`），不接收 `Ctrl+Z`；它开着时主窗被系统模态禁用、不接收任何快捷键。结果窗关闭（手动关，或 `ui.hide_result_dialogs = true` 时干净结果自动关）即随 `Drop` 归还票据，回到主窗按 `Ctrl+Z` 由三站分派到 `UndoFileOp`。
-- 判据：`file_undo::tests` 12 项、`folder::ops` 3 项、控制器单步槽 1 项，另有 3 项锁定「撤销是操作组第一项 / 撤销只在文件夹页第二站 / 结果窗按钮键不吃 Ctrl+Z」；真路径 `tools/criteria/file_undo_verify.py` 39 项；`cargo test --workspace` 1525 passed。
+- 判据：`file_undo::tests` 12 项、`folder::ops` 3 项、控制器单步槽 1 项，另有 3 项锁定「撤销是操作组第一项 / 撤销只在文件夹页第二站 / 结果窗按钮键不吃 Ctrl+Z」；真路径 `tools/criteria/file_undo_verify.py` 39 项；`cargo test --workspace` 1527 passed。
+
+## 文本页：纯置缺 / 删行也算脏，保存必须删掉原行（2026-12-27）
+
+**问题**：发布版 `Aligner` 的「编辑后文本」`get_edited_doc(side)` 原先只从**例外槽**反推脏块（`slot_blocks`）。
+`null_row` / `delete_row` 只清格、记 `gone`，不建槽位；于是一侧没有任何改字槽位、只做了置缺/删行时：
+`get_edited_doc` 返回空 → `page.is_dirty` 为假 → 保存按钮/`Ctrl+S` 不动作，即使进 `PageSession::save` 也因块表空
+返回 `Ok(None)`，原文件那几行**漏删**。同源还会漏掉「整份文件全部删光」（脏块没有仍在表里的行可建条目，空内容
+输出不出来）。
+
+**口径**：`get_edited_doc` 的脏块 = `slot_blocks(side)` ∪（`gone[side]` 非空则块 1）；并先把脏块预置进
+`by_block` 再扫表（全删光时返回 `[(1, "")]`，`is_dirty` 才能为真、空文件写得出去）。`gone` 已在
+`AlignerSnapshot` 里，撤销/重做与恢复原行（`restore_row(Some, ..)` 会划掉 gone）自动回净。
+`gone` 当前只记块 1 的原行，与 `write_blocks` 只支持整篇块 1 一致；将来多块编辑要按块记。
+
+**判据**：`edited_doc_marks_blocks_with_removed_original_rows`（单侧置缺、双缺删行、全删光、恢复原行回净）、
+`pure_null_row_is_dirty_and_saves_deletion`（页面级：置缺即脏，保存落盘确实少那行、另一栏不动）。
+本次只修发布线；V2 新路（`SideEdit.deleted` + `SaveOp::Drop` + `plan_side` 判脏）本来就正确，未动 V2。
