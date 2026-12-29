@@ -110,6 +110,8 @@ pub(crate) fn close_session(shell: &mut Shell, id: SessionId, cx: &mut Context<S
     // 归档：趁 doc 还在，把它的操作历史写成一份文件，再丢。
     // 最后补一行「关闭会话」——让归档文件读起来是一段完整的过程，不是半截。
     if let Some(mut doc) = doc_opt {
+        let is_text = doc.kind() == ModuleKind::Text;
+        let (p0, p1) = (doc.path0().clone(), doc.path1().clone());
         // 文档页门面一次完成页内清理（含归还剪贴板引用/取消作业/改名/操作窗/页控制器）。
         doc.session_teardown(shell, cx);
         let hms = pc_platform::clock::now().hms();
@@ -122,7 +124,12 @@ pub(crate) fn close_session(shell: &mut Shell, id: SessionId, cx: &mut Context<S
         };
         doc.log_line(&hms, line);
         archive_session_log(shell, &doc, cx);
+        // 会话页关闭成功：清掉该文本会话的 `.pcbak_` 并销「退出前清备份」号。
+        if is_text {
+            super::finish_text_backup_work(shell, id, &p0, &p1);
+        }
     }
+    super::release_pending_saves_for_doc(shell, id);
     if shell.session.host.at_home() {
         shell.session.set_viewing_home(true);
     }
@@ -136,9 +143,15 @@ pub(crate) fn close_ids(shell: &mut Shell, ids: Vec<SessionId>, cx: &mut Context
         if let Some((doc_opt, change)) = shell.session.host.take(id) {
             crate::apply_session_change(cx, &change);
             if let Some(mut doc) = doc_opt {
+                let is_text = doc.kind() == ModuleKind::Text;
+                let (p0, p1) = (doc.path0().clone(), doc.path1().clone());
                 // 文档页门面一次完成页内清理（含归还剪贴板引用）。
                 doc.session_teardown(shell, cx);
+                if is_text {
+                    super::finish_text_backup_work(shell, id, &p0, &p1);
+                }
             }
+            super::release_pending_saves_for_doc(shell, id);
         }
     }
     if shell.session.host.at_home() {
@@ -174,7 +187,7 @@ pub(crate) fn close_all_sessions(shell: &mut Shell, cx: &mut Context<Shell>) {
     if ids.is_empty() {
         return;
     }
-    close_ids(shell, ids, cx);
+    super::request_close_ids(shell, ids, cx);
 }
 
 /// 把一条会话分离到新窗口。
@@ -236,6 +249,10 @@ fn finish_detach(shell: &mut Shell, id: SessionId, cx: &mut Context<Shell>) {
     if let Some(doc) = doc_opt {
         // 分离走的文件夹比较页同样要还剪贴板引用（只还引用，页内清理归新窗口）。
         doc.release_clip_ref(shell);
+        if doc.kind() == ModuleKind::Text {
+            super::release_text_backup_work(shell, id);
+        }
+        super::release_pending_saves_for_doc(shell, id);
     }
     if shell.session.host.at_home() {
         shell.session.set_viewing_home(true);

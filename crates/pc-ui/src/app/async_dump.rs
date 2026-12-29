@@ -160,6 +160,8 @@ impl Shell {
                 let b = match a {
                     0 => PromptButton::SaveReload,
                     1 => PromptButton::DiscardReload,
+                    3 => PromptButton::Yes,
+                    4 => PromptButton::No,
                     _ => PromptButton::Cancel,
                 };
                 let r = req.resolve(b);
@@ -403,6 +405,7 @@ impl Shell {
                 | CommandId::FindText
                 | CommandId::CloseSession
                 | CommandId::TextSave
+                | CommandId::TextSaveEdited
                 | CommandId::TextCopyToRight
                 | CommandId::TextCopyToLeft
                 | CommandId::TextCut

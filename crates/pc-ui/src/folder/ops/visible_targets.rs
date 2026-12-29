@@ -1,16 +1,20 @@
-//! **当前视图可见项解析**：对齐类（删除 / 剪切 / 复制 / 同步复制）只对当前视图
-//! 过滤规则下可见的文件动手。
+//! **当前视图可见项解析**：对齐类（删除 / 剪切 / 复制 / 同步复制）的操作对象。
 //!
-//! 口径（2026-12-23 搭档定，按纠正修订）：
-//! - **折叠只是展开态，不算过滤**：选中文件夹展开为它下面**符合当前过滤器**的文件，
-//!   哪怕子项在界面上折叠着、没有出现在 `doc.rows` 里；视图无过滤（`All`）就是该文件夹内
-//!   所有本侧存在的文件。因此用完整树快照 + `ViewFilter` 遍历，不能用展平后的 `rows`。
-//! - 直接选中的文件行同样纳入（必须在本侧存在，并被当前过滤放行）。
-//! - 选中的文件夹行**不**作为递归目录条目交给执行层；只产出文件条目
-//!   （`is_dir = false`）。
-//! - 同时收集"可能因此变空"的目录链（文件父目录一路到最近的选中目录，含选中目录自己），
-//!   交给执行收尾时用 `remove_dir` 清理（非空自然失败，不会误删含隐藏文件的目录）；
-//! - 解析后没有文件就是空对象：调用方提示「没有文件被选中」。
+//! 口径（2026-12-30 修正：补上「选中的文件夹本身」是操作对象这一条；12-23 的
+//! 「视图过滤器隐藏的文件不动」保持不变）：
+//! - 过滤判定按**完整树**（`doc.tree.root()`）+ 当前 `ViewFilter` 来，不拿展平的
+//!   `doc.rows` 当候选；折叠只是展开态、不算过滤（折叠子项里命中过滤器的文件照样算）。
+//! - **选中的文件夹本身是操作对象**：
+//!   - 文件夹之下本侧存在的文件**全部命中当前过滤器**（含空文件夹：没有任何文件被过滤掉）
+//!     → 产出**目录条目** `RowRef { rel, is_dir: true }`，整棵目录交给执行层：
+//!     删除会统计并删掉目录本身与其中的文件/子目录，同步复制会建出目录并计入「目录数」，
+//!     剪切/复制进剪贴板也以目录为单位（空文件夹同样可删、可复制）；
+//!   - 里面还有被当前过滤器隐藏的文件 → **不能**整棵删/搬（会连隐藏文件一起动），退回逐文件：
+//!     只产出命中过滤器的文件，并收集目录清理候选链（`prune_dirs`）；执行后按深到浅
+//!     `remove_dir` 清理真正变空的目录（里面还有隐藏文件时自然失败，不会误删）。
+//! - 直接选中的文件行照常纳入（本侧存在且被过滤器放行）；已被目录条目覆盖的子项不重复产出。
+//! - 嵌套选中的目录：祖先已是目录条目时子目录不再单列；祖先只按可见文件展开时，
+//!   完全可见的选中子目录仍可单独作为目录条目（两者覆盖的文件集合互不重叠）。
 
 use std::collections::BTreeSet;
 
@@ -19,7 +23,8 @@ use pc_core::{dir_prefix_of, parent_rel, Node, RowRef, ViewFilter};
 use crate::folder::selection::{SelSide, Selection};
 use crate::folder::table::RowVM;
 
-/// 解析结果：文件条目（全部 `is_dir = false`）+ 可以尝试清理的空目录候选。
+/// 解析结果：操作对象条目（可见文件，以及「全部内容都可见」的选中目录——`is_dir = true`）
+/// + 逐文件展开时可能变空的目录清理候选。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct VisibleTargets {
     pub items: Vec<RowRef>,
@@ -38,63 +43,134 @@ pub(crate) fn resolve(
     filter: ViewFilter,
 ) -> VisibleTargets {
     let left = side.is_left();
-    let selected_dirs: Vec<&str> = rows
+    // 选中的文件夹行（本侧有这一项），浅的在前：祖先先决定「整棵 / 逐文件」。
+    let mut selected_dirs: Vec<&str> = rows
         .iter()
-        .filter(|r| r.is_dir && !r.rel_path.is_empty() && sel.side_of(r) == Some(side))
+        .filter(|r| {
+            r.is_dir
+                && !r.rel_path.is_empty()
+                && r.present(left)
+                && sel.side_of(r) == Some(side)
+        })
         .map(|r| r.rel_path.as_str())
         .collect();
+    selected_dirs.sort_by(|a, b| depth_of(a).cmp(&depth_of(b)).then_with(|| a.cmp(b)));
 
     let mut items: Vec<RowRef> = Vec::new();
     let mut prune: BTreeSet<String> = BTreeSet::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
+    // 以目录条目（is_dir=true）整棵操作的选择目录；其子树不再逐文件产出。
+    let mut dir_targets: Vec<String> = Vec::new();
 
-    // 1) 直接选中的文件行（必然在当前可见行里）。
-    for r in rows {
-        if r.is_dir || !r.present(left) || sel.side_of(r) != Some(side) {
-            continue;
-        }
-        if !seen.insert(r.rel_path.clone()) {
-            continue;
-        }
-        if let Some(owner) = owner_of(&selected_dirs, &r.rel_path) {
-            add_prune_chain(&mut prune, &r.rel_path, owner);
-        }
-        items.push(RowRef {
-            rel: r.rel_path.clone(),
-            is_dir: false,
-        });
-    }
-
-    // 2) 选中文件夹：从完整树按当前过滤器展开（折叠子项也要算）。
-    if let Some(root) = root {
-        if !selected_dirs.is_empty() {
-            walk_tree(
-                root,
-                left,
-                filter,
-                &selected_dirs,
-                &mut seen,
-                &mut prune,
-                &mut items,
-            );
-        }
-    } else {
-        // 无树快照（测试/占位）：只能退回展平行；目录归属与空目录候选照常。
-        for r in rows {
-            if r.is_dir || !r.present(left) {
-                continue;
+    match root {
+        Some(root) => {
+            // 1) 选中的目录：内容全可见 → 目录条目；有隐藏文件 → 留给下面逐文件展开。
+            for d in &selected_dirs {
+                if dir_targets.iter().any(|t| is_under_or_eq(d, t)) {
+                    continue;
+                }
+                let covered = find_dir_node(root, d)
+                    .map(|n| !has_hidden_files(n, left, filter))
+                    .unwrap_or(false);
+                if covered {
+                    dir_targets.push((*d).to_string());
+                    items.push(RowRef {
+                        rel: (*d).to_string(),
+                        is_dir: true,
+                    });
+                }
             }
-            let Some(owner) = owner_of(&selected_dirs, &r.rel_path) else {
-                continue;
-            };
-            if !seen.insert(r.rel_path.clone()) {
-                continue;
+            // 2) 直接选中的文件行（在可见行里，且不在目录条目的子树里）。
+            for r in rows {
+                if r.is_dir || !r.present(left) || sel.side_of(r) != Some(side) {
+                    continue;
+                }
+                if dir_targets.iter().any(|t| is_under_or_eq(&r.rel_path, t)) {
+                    continue;
+                }
+                if !seen.insert(r.rel_path.clone()) {
+                    continue;
+                }
+                if let Some(owner) = owner_of(&selected_dirs, &r.rel_path) {
+                    add_prune_chain(&mut prune, &r.rel_path, owner);
+                }
+                items.push(RowRef {
+                    rel: r.rel_path.clone(),
+                    is_dir: false,
+                });
             }
-            add_prune_chain(&mut prune, &r.rel_path, owner);
-            items.push(RowRef {
-                rel: r.rel_path.clone(),
-                is_dir: false,
-            });
+            // 3) 没被整棵选中的目录：按过滤器展开可见文件（仍是逐文件语义）。
+            if !selected_dirs.is_empty() {
+                walk_tree(
+                    root,
+                    left,
+                    filter,
+                    &selected_dirs,
+                    &dir_targets,
+                    &mut seen,
+                    &mut prune,
+                    &mut items,
+                );
+            }
+        }
+        None => {
+            // 无树快照（测试/占位）：只能看展平行。
+            // 选中文件夹下没有任何本侧文件行（空文件夹）→ 以目录条目为操作对象；
+            // 有文件行则照旧逐文件展开并附清理链。
+            for d in &selected_dirs {
+                if dir_targets.iter().any(|t| is_under_or_eq(d, t)) {
+                    continue;
+                }
+                let has_file_row = rows
+                    .iter()
+                    .any(|r| !r.is_dir && r.present(left) && dir_prefix_of(d, &r.rel_path));
+                if !has_file_row {
+                    dir_targets.push((*d).to_string());
+                    items.push(RowRef {
+                        rel: (*d).to_string(),
+                        is_dir: true,
+                    });
+                }
+            }
+            // 直接选中的文件行。
+            for r in rows {
+                if r.is_dir || !r.present(left) || sel.side_of(r) != Some(side) {
+                    continue;
+                }
+                if dir_targets.iter().any(|t| is_under_or_eq(&r.rel_path, t)) {
+                    continue;
+                }
+                if !seen.insert(r.rel_path.clone()) {
+                    continue;
+                }
+                if let Some(owner) = owner_of(&selected_dirs, &r.rel_path) {
+                    add_prune_chain(&mut prune, &r.rel_path, owner);
+                }
+                items.push(RowRef {
+                    rel: r.rel_path.clone(),
+                    is_dir: false,
+                });
+            }
+            // 选中文件夹下的其余本侧文件行（展平行）。
+            for r in rows {
+                if r.is_dir || !r.present(left) {
+                    continue;
+                }
+                if dir_targets.iter().any(|t| is_under_or_eq(&r.rel_path, t)) {
+                    continue;
+                }
+                let Some(owner) = owner_of(&selected_dirs, &r.rel_path) else {
+                    continue;
+                };
+                if !seen.insert(r.rel_path.clone()) {
+                    continue;
+                }
+                add_prune_chain(&mut prune, &r.rel_path, owner);
+                items.push(RowRef {
+                    rel: r.rel_path.clone(),
+                    is_dir: false,
+                });
+            }
         }
     }
 
@@ -153,11 +229,13 @@ fn dir_relevant(rel: &str, selected_dirs: &[&str]) -> bool {
 ///
 /// 目录节点按 [`Node::passes_filter`] 判断"这棵子树里是否有符合当前过滤器的项"，
 /// 文件节点按自身是否命中过滤器 + 选中侧是否存在收集。
+/// `dir_targets` 里已作为目录条目整棵操作的子树整个跳过（不重复产出文件）。
 fn walk_tree(
     root: &Node,
     left: bool,
     filter: ViewFilter,
     selected_dirs: &[&str],
+    dir_targets: &[String],
     seen: &mut BTreeSet<String>,
     prune: &mut BTreeSet<String>,
     items: &mut Vec<RowRef>,
@@ -168,12 +246,24 @@ fn walk_tree(
             if child.is_dir != want_dir {
                 continue;
             }
+            if dir_targets.iter().any(|t| is_under_or_eq(&child.rel_path, t)) {
+                continue;
+            }
             if !child.passes_filter(filter) {
                 continue;
             }
             if child.is_dir {
                 if dir_relevant(&child.rel_path, selected_dirs) {
-                    walk_tree(child, left, filter, selected_dirs, seen, prune, items);
+                    walk_tree(
+                        child,
+                        left,
+                        filter,
+                        selected_dirs,
+                        dir_targets,
+                        seen,
+                        prune,
+                        items,
+                    );
                 }
                 continue;
             }
@@ -195,6 +285,51 @@ fn walk_tree(
             });
         }
     }
+}
+
+fn depth_of(rel: &str) -> usize {
+    rel.matches('/').count()
+}
+
+/// `rel` 是否就是 `dir` 或在 `dir` 之下。
+fn is_under_or_eq(rel: &str, dir: &str) -> bool {
+    rel == dir || dir_prefix_of(dir, rel)
+}
+
+/// 按相对路径在完整树里找目录节点（`rel` 形如 `sub` / `sub/deep`）。
+fn find_dir_node<'a>(node: &'a Node, rel: &str) -> Option<&'a Node> {
+    for c in &node.children {
+        if !c.is_dir {
+            continue;
+        }
+        if c.rel_path == rel {
+            return Some(c);
+        }
+        if dir_prefix_of(&c.rel_path, rel) {
+            if let Some(n) = find_dir_node(c, rel) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// 该目录之下本侧存在的文件里，有没有被当前 `filter` 隐藏的（不在视图里显示）。
+/// 递归不按过滤器剪枝：目录本身被过滤掉不代表里面没有被隐藏的文件。
+fn has_hidden_files(node: &Node, left: bool, filter: ViewFilter) -> bool {
+    for child in &node.children {
+        if child.is_dir {
+            if has_hidden_files(child, left, filter) {
+                return true;
+            }
+        } else {
+            let present = if left { child.has_left } else { child.has_right };
+            if present && !child.passes_filter(filter) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -303,9 +438,10 @@ mod tests {
         );
     }
 
-    /// 折叠只是展开态：子项不在 `rows` 里，按完整树 + 当前过滤器仍要算可见文件。
+    /// 折叠只是展开态：子项不在 `rows` 里，但按完整树全部内容都可见 → 选中文件夹
+    /// 整棵作为目录条目（不是展开成一串文件）。
     #[test]
-    fn collapsed_folder_still_expands_matching_files_from_tree() {
+    fn collapsed_folder_with_all_content_visible_is_dir_target() {
         // 界面上 sub 处于折叠态：rows 只有这一行。
         let rows = vec![row("sub", true)];
         let sel = select(&rows, &["sub"], SelSide::Left);
@@ -335,15 +471,184 @@ mod tests {
             ],
         )]);
         let got = resolve(&rows, &sel, SelSide::Left, Some(&tree), ViewFilter::All);
-        assert_eq!(
-            rels(&got),
-            vec!["sub/a.txt", "sub/deep/b.txt"],
-            "折叠子文件夹里的文件同样算当前视图可见项"
+        assert_eq!(rels(&got), vec!["sub"], "内容全部可见：整棵目录作为目录条目");
+        assert!(got.items[0].is_dir, "目录条目 is_dir=true（交给执行层整棵处理）");
+        assert!(
+            got.prune_dirs.is_empty(),
+            "整棵删/搬不需要再逐条清理目录"
+        );
+    }
+
+    /// 折叠目录里有被过滤器隐藏的文件时，不整棵交付，只展开可见文件并带清理链。
+    #[test]
+    fn collapsed_folder_with_hidden_file_expands_only_visible_files() {
+        let rows = vec![row("sub", true)];
+        let sel = select(&rows, &["sub"], SelSide::Left);
+        let tree = root(vec![node(
+            "sub",
+            true,
+            RowStatus::LeftNewer,
+            true,
+            true,
+            vec![
+                node(
+                    "sub/same.txt",
+                    false,
+                    RowStatus::Same(Resolution::Meta),
+                    true,
+                    true,
+                    vec![],
+                ),
+                node(
+                    "sub/diff.txt",
+                    false,
+                    RowStatus::LeftNewer,
+                    true,
+                    true,
+                    vec![],
+                ),
+            ],
+        )]);
+        let got = resolve(
+            &rows,
+            &sel,
+            SelSide::Left,
+            Some(&tree),
+            ViewFilter::Differences,
+        );
+        assert_eq!(rels(&got), vec!["sub/diff.txt"], "隐藏的相同文件不动");
+        assert!(got.items.iter().all(|i| !i.is_dir));
+        assert_eq!(got.prune_dirs, vec!["sub".to_string()]);
+    }
+
+    /// 空文件夹本身就是操作对象：选中它删除/复制要产出目录条目，而不是「没有文件被选中」。
+    #[test]
+    fn empty_folder_with_tree_is_dir_target() {
+        let rows = vec![row("empty", true)];
+        let sel = select(&rows, &["empty"], SelSide::Left);
+        let tree = root(vec![node(
+            "empty",
+            true,
+            RowStatus::Same(Resolution::Meta),
+            true,
+            true,
+            vec![],
+        )]);
+        for filter in [ViewFilter::All, ViewFilter::Differences] {
+            let got = resolve(&rows, &sel, SelSide::Left, Some(&tree), filter);
+            assert_eq!(
+                got.items,
+                vec![RowRef {
+                    rel: "empty".to_string(),
+                    is_dir: true
+                }],
+                "{filter:?} 下空文件夹都有目录条目"
+            );
+            assert!(got.prune_dirs.is_empty());
+        }
+    }
+
+    /// 差异过滤器下选中文件夹，里面每个文件都仍可见（没有文件被过滤掉）→ 目录条目，
+    /// 删除统计才有「目录」可报（实测：曾报 0 个目录）。
+    #[test]
+    fn folder_without_filtered_files_is_dir_target_under_differences_filter() {
+        let rows = vec![row("sub", true), row("sub/diff.txt", false)];
+        let sel = select(&rows, &["sub"], SelSide::Left);
+        let tree = root(vec![node(
+            "sub",
+            true,
+            RowStatus::LeftNewer,
+            true,
+            true,
+            vec![node(
+                "sub/diff.txt",
+                false,
+                RowStatus::LeftNewer,
+                true,
+                true,
+                vec![],
+            )],
+        )]);
+        let got = resolve(
+            &rows,
+            &sel,
+            SelSide::Left,
+            Some(&tree),
+            ViewFilter::Differences,
         );
         assert_eq!(
-            got.prune_dirs,
-            vec!["sub".to_string(), "sub/deep".to_string()]
+            got.items,
+            vec![RowRef {
+                rel: "sub".to_string(),
+                is_dir: true
+            }],
+            "没有文件被过滤掉 → 选中文件夹整棵作为目录条目"
         );
+        assert!(got.prune_dirs.is_empty());
+    }
+
+    /// 父目录有隐藏文件（逐文件展开），但被选中的子目录内容全可见 → 子目录仍作为
+    /// 目录条目，且父目录展开不重复收它下面的文件。
+    #[test]
+    fn nested_fully_visible_dir_target_is_not_duplicated_by_parent_expansion() {
+        let rows = vec![row("sub", true), row("sub/deep", true)];
+        let sel = select(&rows, &["sub", "sub/deep"], SelSide::Left);
+        let tree = root(vec![node(
+            "sub",
+            true,
+            RowStatus::LeftNewer,
+            true,
+            true,
+            vec![
+                node(
+                    "sub/same.txt",
+                    false,
+                    RowStatus::Same(Resolution::Meta),
+                    true,
+                    true,
+                    vec![],
+                ),
+                node(
+                    "sub/diff.txt",
+                    false,
+                    RowStatus::LeftNewer,
+                    true,
+                    true,
+                    vec![],
+                ),
+                node(
+                    "sub/deep",
+                    true,
+                    RowStatus::LeftNewer,
+                    true,
+                    true,
+                    vec![node(
+                        "sub/deep/d2.txt",
+                        false,
+                        RowStatus::LeftNewer,
+                        true,
+                        true,
+                        vec![],
+                    )],
+                ),
+            ],
+        )]);
+        let got = resolve(
+            &rows,
+            &sel,
+            SelSide::Left,
+            Some(&tree),
+            ViewFilter::Differences,
+        );
+        let mut rels: Vec<(&str, bool)> =
+            got.items.iter().map(|i| (i.rel.as_str(), i.is_dir)).collect();
+        rels.sort_unstable();
+        assert_eq!(
+            rels,
+            vec![("sub/deep", true), ("sub/diff.txt", false)],
+            "deep 整棵为目录条目；sub 只补可见文件，不重复 deep 下文件"
+        );
+        assert_eq!(got.prune_dirs, vec!["sub".to_string()]);
     }
 
     /// 当前过滤器隐藏的相同文件不参与；文件夹里没有命中过滤器的文件时目标为空。
@@ -392,10 +697,8 @@ mod tests {
             ],
         )]);
         let all = resolve(&rows, &sel, SelSide::Left, Some(&tree), ViewFilter::All);
-        assert_eq!(
-            rels(&all),
-            vec!["sub/deep/hidden_same.txt", "sub/diff.txt", "sub/same.txt"]
-        );
+        assert_eq!(rels(&all), vec!["sub"], "全部内容可见 → 目录条目");
+        assert!(all.items[0].is_dir);
         let diff = resolve(
             &rows,
             &sel,
@@ -404,10 +707,12 @@ mod tests {
             ViewFilter::Differences,
         );
         assert_eq!(rels(&diff), vec!["sub/diff.txt"]);
+        assert!(diff.items.iter().all(|i| !i.is_dir), "有隐藏文件 → 逐文件");
         assert!(
             !diff.items.iter().any(|i| i.rel.contains("same")),
             "相同文件被过滤器隐藏，不能删/搬"
         );
+        assert_eq!(diff.prune_dirs, vec!["sub".to_string()]);
         let unique = resolve(
             &rows,
             &sel,
@@ -419,11 +724,12 @@ mod tests {
     }
 
     #[test]
-    fn folder_with_no_visible_files_is_empty_target() {
+    fn empty_selected_folder_without_tree_is_dir_target() {
         let rows = vec![row("sub", true), row("sub/deep", true)];
         let sel = select(&rows, &["sub"], SelSide::Left);
         let got = resolve(&rows, &sel, SelSide::Left, None, ViewFilter::All);
-        assert!(got.items.is_empty());
+        assert_eq!(rels(&got), vec!["sub"], "空文件夹仍是操作对象（目录条目）");
+        assert!(got.items[0].is_dir);
         assert!(got.prune_dirs.is_empty());
     }
 
@@ -475,10 +781,15 @@ mod tests {
         let rows = vec![row("sub", true), absent];
         let sel = select(&rows, &["sub"], SelSide::Left);
         let got = resolve(&rows, &sel, SelSide::Left, None, ViewFilter::All);
-        assert!(got.items.is_empty(), "该侧不存在的占位行不算可操作文件");
+        assert!(
+            got.items.iter().all(|i| i.rel != "sub/x.txt"),
+            "该侧不存在的占位行不算可操作文件"
+        );
+        assert_eq!(rels(&got), vec!["sub"], "该侧存在的空文件夹作为目录条目");
+        assert!(got.items[0].is_dir);
     }
 
-    /// 全独有目录：不论选中是点选、框选还是算法落选，目标集都是同一批文件。
+    /// 全独有目录：不论选中是点选、框选还是算法落选，目标集都是同一个目录条目（整棵）。
     ///
     /// 模型只有一套：会话规则在建树时已过滤 → 视图过滤器在展开选中目录时按同一
     /// `ViewFilter` 判定 → 折叠只是展开态。各入口只负责造选中集，不各自判断一次。
@@ -524,9 +835,12 @@ mod tests {
         ] {
             let got = resolve(rws, sel, SelSide::Left, Some(&tree), ViewFilter::All);
             assert_eq!(
-                rels(&got),
-                vec!["onlydir/a.txt", "onlydir/b.txt"],
-                "{name} 入口应落到同一批文件"
+                got.items,
+                vec![RowRef {
+                    rel: "onlydir".to_string(),
+                    is_dir: true
+                }],
+                "{name} 入口应落到同一个目录条目"
             );
         }
     }

@@ -29,3 +29,5 @@ pub(crate) mod shell_render;
 pub(crate) mod shell_shortcuts;
 pub(crate) mod status;
 pub(crate) mod theme_roles;
+pub(crate) mod work_desk;
+pub(crate) mod quit;

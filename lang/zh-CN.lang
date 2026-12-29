@@ -252,7 +252,7 @@ opt.pending.rebind = 改键（当前键位只读显示）
 opt.pending.import = 从 JSON 导入配置
 opt.pending.export = 导出配置到 JSON
 opt.pending.reset_all = 恢复全部默认
-opt.pending.version = 版本 0.1.4
+opt.pending.version = 版本 0.1.5
 opt.pending.license = 许可与第三方声明
 opt.pending.links = 帮助 / 主页 / 反馈
 
@@ -310,6 +310,7 @@ cmp.problem.missing = 这个路径不存在
 cmp.problem.want_dir = 这里要一个文件夹
 cmp.problem.not_text = 这个文件看着不像文本
 cmp.problem.want_file = 这里要一个文件
+cmp.problem.too_large = 文件超过 128 MB，已停止比较。
 cmp.ready = 两侧就绪
 cmp.browse = 浏览…
 cmp.edit.hint = 先选好两侧，再点打开

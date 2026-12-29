@@ -27,20 +27,22 @@ fn save_confirm_step(config_confirm: bool, diag: Option<bool>) -> SaveConfirmSte
 }
 
 impl Shell {
-    /// 当前光标落点的文本栏（0/1）；未选中任何一栏（视图无焦点）→ `None`。
+    /// 鼠标落点所在文本栏（0/1）；没进过正文退回光标焦点栏；都没有 → `None`。
     pub(crate) fn text_focus_side(&self, cx: &App) -> Option<usize> {
         let doc = self.active_doc()?;
         if doc.kind() != pc_core::command::ModuleKind::Text {
             return None;
         }
         let v = doc.text_view_ref()?;
-        v.read(cx).page().focus_side()
+        let tv = v.read(cx);
+        tv.hover_row_side()
+            .map(|(_, side)| side.min(1))
+            .or_else(|| tv.page().focus_side())
     }
 
-    /// 「文件 → 保存 / Ctrl+S」：
-    /// - 光标落在某一栏 → 只保存该栏，等同点击地址栏该栏的保存按钮
-    ///   （不脏/按钮灰时 `save_text_side` 直接返回、不起作用）；
-    /// - 未选中任何一栏 → 保存两栏所有未保存侧。
+    /// `Ctrl+S`（不进菜单）：保存**鼠标落点所在那一栏**；无落点退到光标焦点侧；
+    /// 都没有 → 保存两栏所有未保存侧。
+    /// 主菜单「文件 → 保存编辑过的文件」走 [`Self::save_dirty_text_sides`]（两栏哪栏脏存哪栏）。
     pub(crate) fn text_save_command(&mut self, cx: &mut Context<Self>) {
         match self.text_focus_side(cx) {
             Some(side) => {

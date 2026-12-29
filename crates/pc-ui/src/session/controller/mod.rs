@@ -22,13 +22,21 @@ use crate::session::ops::{
     CatalogWrite, CommitReject, EditTarget, OpenRequest, SessionIntent, SessionOps, SessionWrite,
 };
 use crate::session::RecordRef;
+use work::WorkLedger;
 
 mod flows;
+mod work;
 
 pub(crate) use flows::{
     activate_session, close_all_sessions, close_ids, close_session, detach_session,
     dispatch_ui_flow, edit_target_session, open_history_entry, save_active_session,
     save_as_target_session, selected_history_entry,
+};
+pub(crate) use work::{
+    abandon_pending_saves_for_doc, begin_text_save_work, cancel_close_queue, continue_close_queue,
+    finish_text_backup_work, finish_text_save_work, prompt_pending_save_for_quit,
+    register_text_backup_work, release_pending_saves_for_doc, release_text_backup_work,
+    request_close_ids, request_close_session, restore_docs, sync_pending_saves,
 };
 
 /// 一条标签的显示数据（渲染与 dump 同源）。
@@ -66,6 +74,8 @@ pub(crate) struct SessionController {
     view: HomeView,
     /// 主页第二站快捷键管理器（首次成为活动页时建立并交第一站槽）。
     shortcuts: Option<Rc<HomeShortcuts>>,
+    /// 控制器在顶层登记管理处替各会话/页面挂的号（保存 / 备份收尾 / 待保存事务）。
+    work: WorkLedger,
 }
 
 impl SessionController {
@@ -79,6 +89,7 @@ impl SessionController {
             host,
             view,
             shortcuts: None,
+            work: WorkLedger::default(),
         }
     }
 

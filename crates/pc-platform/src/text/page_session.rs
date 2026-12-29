@@ -14,11 +14,12 @@ use std::sync::Arc;
 
 use pc_core::config::Settings;
 use pc_core::IoCause;
-use pc_core::text::align::{align, AlignOptions, Aligner};
+use pc_core::text::align::{align, AlignOptions, Aligner, SideEditCarry};
 use pc_core::text::contract::{Changed, NotReady, ReloadReason, SaveErr};
 use pc_core::theme::NavRoles;
 
 use crate::file_manager::{FileManager, ReloadOutcome, Written};
+use crate::SaveBytesSink;
 use crate::format::OpenError;
 
 /// 装配失败。
@@ -99,6 +100,12 @@ pub struct PageSession {
     /// **视图要的配色角色**：页级初始化时由控制器从软件配置取出（见 [`Self::nav_roles`]）。
     /// 视图不自己读配置/主题表，也不发明颜色；具体色值由渲染层按主题取值表解析。
     nav_roles: NavRoles,
+    /// 本会话的单侧载入上限（字节）：`PageSession::open` 交给 `FileManager::open_with_cap`。
+    ///
+    /// 默认 = [`pc_core::text_rules::TEXT_LOAD_MAX_BYTES`]（128 MB）；`with_settings` 按配置的
+    /// `text.chunk_mb` 换算（本版固定 128 MB）。PlainCompare 的文本比较页只有整篇一条路，
+    /// 超过上限直接 `TooLarge` 拒绝，不读盘——**PlainCompare 独有**（V2 有分块，没有这条限制）。
+    load_cap: u64,
 }
 
 impl Default for PageSession {
@@ -117,6 +124,7 @@ impl PageSession {
             align_options: AlignOptions::default(),
             events: Vec::new(),
             nav_roles: NavRoles::builtin(),
+            load_cap: pc_core::text_rules::TEXT_LOAD_MAX_BYTES,
         }
     }
 
@@ -129,6 +137,8 @@ impl PageSession {
         p.align_options = pc_core::SessionRules::from_settings(s)
             .text
             .to_align_options();
+        // 载入上限跟配置的块大小走（本版固定 128 MB，clamp 已把它拉回 128）。
+        p.load_cap = u64::from(s.text.chunk_mb.max(1)) * 1024 * 1024;
         p
     }
 
@@ -176,10 +186,13 @@ impl PageSession {
         Ok(())
     }
 
-    /// 打开：由控制器转交 `FileManager::open → Arc<Lines>` 交给 `Aligner`。
+    /// 打开：由控制器转交 `FileManager::open_with_cap → Arc<Lines>` 交给 `Aligner`。
     /// 两侧都就绪时自动建对齐表（默认规则）；之后可用 [`Self::attach_aligner`] 换成自己的。
+    ///
+    /// 超过本会话 `load_cap`（128 MB）的文件直接 `AttachErr::Open(TooLarge)`：
+    /// PlainCompare 文本比较页只有整篇一条路，超限不读盘、不比较。
     pub fn open(&mut self, side: usize, path: &str) -> Result<(), AttachErr> {
-        let fm = FileManager::open(path).map_err(AttachErr::Open)?;
+        let fm = FileManager::open_with_cap(path, self.load_cap).map_err(AttachErr::Open)?;
         self.attach_file(side, fm)
     }
 
@@ -207,7 +220,7 @@ impl PageSession {
     }
 
     /// 两侧都在 → 按默认规则建一个 `Aligner`（替换旧的）。
-    fn rebuild_aligner_if_ready(&mut self) {
+    fn rebuild_aligner_if_ready_with(&mut self, carry: Option<&SideEditCarry>) {
         let (Some(f0), Some(f1)) = (&self.sides[0], &self.sides[1]) else {
             self.aligner = None;
             return;
@@ -219,7 +232,15 @@ impl PageSession {
         // （`rejudge_segment` / `realign_span`）与行内差异也必须同一份规则；
         // 漏传时 `Aligner::rules` 停在默认（ignore_eol=false 等），同一行文字
         // 两种行尾在重配里会被判成"改过"。
-        self.aligner = Some(Aligner::new([l, r], grid).with_rules(self.align_options));
+        let mut al = Aligner::new([l, r], grid).with_rules(self.align_options);
+        if let Some(c) = carry {
+            al.adopt_side_edits(c);
+        }
+        self.aligner = Some(al);
+    }
+
+    fn rebuild_aligner_if_ready(&mut self) {
+        self.rebuild_aligner_if_ready_with(None);
     }
 
     // ------------------------------------------------------------ 取
@@ -256,10 +277,19 @@ impl PageSession {
     /// **写成功 = 基线前移**：对齐门面按刚写出的快照重建（例外层折进新基线）——
     /// 再保存一次才是"没编辑 → 不写盘"；旧对齐行下标/撤销格随之失效（视图要 `invalidate`）。
     pub fn save(&mut self, side: usize) -> Result<Option<Written>, SaveErr> {
+        self.save_with_policy(side, false)
+    }
+
+    /// 同 [`Self::save`]，并按「编辑过程中是否保留备份」清理备份（`TextRules.keep_backup`）。
+    pub fn save_with_policy(
+        &mut self,
+        side: usize,
+        keep_backup: bool,
+    ) -> Result<Option<Written>, SaveErr> {
         if side > 1 {
             return Err(SaveErr::Io(IoCause::invalid(format!("bad side {side}"))));
         }
-        let blocks = {
+        let (blocks, carry) = {
             let Some(fm) = self.sides[side].as_ref() else {
                 return Err(SaveErr::Io(IoCause::invalid(format!("side {side} is not attached"))));
             };
@@ -269,7 +299,7 @@ impl PageSession {
             let Some(a) = self.aligner.as_ref() else {
                 return Err(SaveErr::Io(IoCause::invalid("aligner is not attached")));
             };
-            a.get_edited_doc(side)
+            (a.get_edited_doc(side), a.export_side_edits(1 - side.min(1)))
         };
         if blocks.is_empty() {
             return Ok(None);
@@ -279,14 +309,15 @@ impl PageSession {
                 return Err(SaveErr::Io(IoCause::invalid(format!("side {side} is not attached"))));
             };
             let written = fm
-                .write_blocks(&blocks)
+                .write_blocks_with(&blocks, keep_backup, None)
                 .map_err(|d| SaveErr::Io(IoCause::other(d.to_string())))?;
             (written, fm.rev(), fm.facts_rev())
         };
         self.rev[side] = rev_now;
         self.facts_rev[side] = facts_now;
         if written.is_some() {
-            self.rebuild_aligner_if_ready();
+            // 另一侧未保存编辑与脏标记经 carry 继承到重建后的新表（不能丢）。
+            self.rebuild_aligner_if_ready_with(carry.as_ref());
             self.events.push((side, Changed::Structure));
         }
         Ok(written)
@@ -501,6 +532,12 @@ pub struct SaveJob {
     other: Option<FileManager>,
     blocks: Vec<(u32, String)>,
     align_options: AlignOptions,
+    /// 写成功后按「编辑过程中是否保留备份」清理备份（`TextRules.keep_backup`）。
+    keep_backup: bool,
+    /// 写盘字节进度回调（冻结条 / 退出进度页读）。
+    on_bytes: Option<SaveBytesSink>,
+    /// 未保存侧的编辑转移包（保存一侧后重建对齐表时继承，不丢另一侧编辑与脏标记）。
+    carry: Option<SideEditCarry>,
     rev: [u64; 2],
     facts_rev: [u64; 2],
 }
@@ -520,6 +557,16 @@ impl PageSession {
     /// 主线程：校验只读/已挂载/取编辑块；无编辑返回 `Ok(None)`（不写盘，与同步 save 同口径）。
     /// `blocks` 取自当前对齐门面（调用方须先 flush 行内缓冲）。
     pub fn begin_save(&self, side: usize) -> Result<Option<SaveJob>, SaveErr> {
+        self.begin_save_with(side, None, false)
+    }
+
+    /// 同 [`Self::begin_save`]，并带写盘字节进度回调与「编辑过程中是否保留备份」。
+    pub fn begin_save_with(
+        &self,
+        side: usize,
+        on_bytes: Option<SaveBytesSink>,
+        keep_backup: bool,
+    ) -> Result<Option<SaveJob>, SaveErr> {
         if side > 1 {
             return Err(SaveErr::Io(IoCause::invalid(format!("bad side {side}"))));
         }
@@ -538,12 +585,16 @@ impl PageSession {
         if blocks.is_empty() {
             return Ok(None);
         }
+        let carry = a.export_side_edits(1 - side.min(1));
         Ok(Some(SaveJob {
             side,
             fm: fm.clone(),
             other: self.sides[1 - side].clone(),
             blocks,
             align_options: self.align_options,
+            keep_backup,
+            on_bytes,
+            carry,
             rev: self.rev,
             facts_rev: self.facts_rev,
         }))
@@ -571,11 +622,14 @@ impl SaveJob {
             other,
             blocks,
             align_options,
+            keep_backup,
+            on_bytes,
+            carry,
             mut rev,
             mut facts_rev,
         } = self;
         let written = fm
-            .write_blocks(&blocks)
+            .write_blocks_with(&blocks, keep_backup, on_bytes.as_ref())
             .map_err(|d| SaveErr::Io(IoCause::other(d.to_string())))?;
         rev[side] = fm.rev();
         facts_rev[side] = fm.facts_rev();
@@ -589,7 +643,11 @@ impl SaveJob {
             match pair {
                 Some((l, r)) => {
                     let grid = align(&l.lines, &r.lines, &align_options);
-                    Some(Aligner::new([l, r], grid).with_rules(align_options))
+                    let mut al = Aligner::new([l, r], grid).with_rules(align_options);
+                    if let Some(c) = carry.as_ref() {
+                        al.adopt_side_edits(c);
+                    }
+                    Some(al)
                 }
                 None => None,
             }

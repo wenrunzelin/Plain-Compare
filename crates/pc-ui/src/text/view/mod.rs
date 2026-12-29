@@ -999,6 +999,67 @@ impl ViewManager {
         self.current_band
     }
 
+    /// **差异/上下文过滤下导航条滑块框的定位**（V2 成熟实现原样移植）：
+    /// 返回 `(中心对齐行, 跨度行)`（对齐行坐标，不是显示行）。
+    ///
+    /// 判断目标位置两种方法：
+    /// 1. 用户鼠标/点击选中的段（`current_band`）仍在镜头内 → 它；
+    /// 2. 否则镜头最上方第 6 行（镜头不足 7 行退回顶行）所在对齐行 → 最近差异段。
+    /// 全部/相同过滤仍按显示比例旧公式（返回 `None`）。
+    pub fn filtered_nav_slider(&self, vp_rows: usize) -> Option<(f32, f32)> {
+        if !matches!(self.filter, TextFilter::Diff | TextFilter::Context) {
+            return None;
+        }
+        let bands = &self.nav()?.bands;
+        if bands.is_empty() {
+            return None;
+        }
+        let view_top = self.window.view_top();
+        let base = self.window.base();
+        let nrows = self.window.rows().len();
+        let start = view_top.saturating_sub(base).min(nrows);
+        let end = start.saturating_add(vp_rows.max(1)).min(nrows);
+        let mut visible: Vec<usize> = Vec::new();
+        for i in start..end {
+            if let Some(r) = self.window.row_id(i) {
+                visible.push(r);
+            }
+        }
+        if visible.is_empty() {
+            return None;
+        }
+        let first = *visible.first()?;
+        let last = *visible.last()?;
+        let span = (last.saturating_sub(first) + 1).max(1) as f32;
+        let band_visible = |b: &pc_core::text::contract::Band| {
+            visible.iter().any(|r| *r >= b.from && *r < b.to)
+        };
+        let chosen = if let Some(b) = self
+            .current_band
+            .and_then(|i| bands.get(i))
+            .filter(|b| band_visible(b))
+        {
+            b
+        } else {
+            // 镜头最上方往下第 6 行（0 基偏移 6；镜头不足 7 行时退回顶行）所在对齐行 → 最近差异段
+            let lead = if visible.len() > 6 { 6 } else { 0 };
+            let ref_row = *visible.get(lead)?;
+            bands.iter().min_by_key(|b| {
+                let d = if ref_row < b.from {
+                    b.from - ref_row
+                } else if ref_row >= b.to {
+                    ref_row + 1 - b.to
+                } else {
+                    0
+                };
+                // 同距优先取后面的段（往下读的直觉）
+                (d, usize::from(b.from <= ref_row))
+            })?
+        };
+        let center = (chosen.from + chosen.to) as f32 / 2.0;
+        Some((center, span))
+    }
+
     /// 工具栏过滤器选中项。
     pub fn filter(&self) -> TextFilter {
         self.filter

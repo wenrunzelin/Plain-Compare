@@ -257,16 +257,38 @@ impl Shell {
                     self.save_text_side_now(side, cx);
                 }
                 (PromptAction::HugeSave(_), _) => {}
+                // 关闭脏页三选一：是 → 保存该会话脏侧，写完再关；否 → 明确放弃并关；取消 → 不关。
                 (PromptAction::CloseDirty(id), R::Confirmed) => {
-                    // 关脏页：保存改异步后，写完再关（全部在途侧落完后由控制器收尾关目标会话）。
+                    if self.session.active() != id {
+                        self.activate_session(id, cx);
+                    }
                     let _ = self.save_dirty_text_sides_then(
                         crate::text::shell_state::AfterSave::CloseSession(id),
                         cx,
                     );
                 }
-                (PromptAction::CloseDirty(id), _) => {
-                    self.close_session_unguarded(id, cx);
+                (PromptAction::CloseDirty(id), R::Declined) => {
+                    self.close_session_now(id, cx);
+                    crate::session::controller::continue_close_queue(self, cx);
                 }
+                (PromptAction::CloseDirty(_), _) => {
+                    crate::session::controller::cancel_close_queue(self);
+                }
+                // 退出脏页三选一：是 → 保存后退出；否 → 明确放弃并退出；取消 → 取消退出。
+                (PromptAction::QuitDirty { doc, flavor }, R::Confirmed) => {
+                    if self.session.active() != doc {
+                        self.activate_session(doc, cx);
+                    }
+                    let _ = self.save_dirty_text_sides_then(
+                        crate::text::shell_state::AfterSave::QuitAfterSave { doc, flavor },
+                        cx,
+                    );
+                }
+                (PromptAction::QuitDirty { doc, flavor }, R::Declined) => {
+                    crate::session::controller::abandon_pending_saves_for_doc(self, doc);
+                    self.resume_quit(flavor, cx);
+                }
+                (PromptAction::QuitDirty { .. }, _) => {}
                 // 答「否」/ 取消 → 什么都不做（改动留着，可以再存一次）。
                 (_, _) => {}
             }

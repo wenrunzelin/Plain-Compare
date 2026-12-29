@@ -28,6 +28,10 @@ pub enum PromptKind {
     /// "放弃"与"取消"必须能区分——都落到 `Dismissed` 的话，代码分不清
     /// 用户是想丢掉改动，还是想什么都不做。
     ReloadDirty,
+    /// 脏页关闭/退出的三选一：**是（保存）/ 否（明确放弃）/ 取消（什么都不做）**。
+    /// 与普通 `Confirm`（是/否二选一）分开：这里「否」必须落到 `Declined`（明确放弃），
+    /// 关窗/取消落到 `Dismissed`——不能把关提示窗当成同意丢改动。
+    ConfirmDiscard,
 }
 
 impl PromptKind {
@@ -37,6 +41,7 @@ impl PromptKind {
             Self::Confirm => "confirm",
             Self::Input => "input",
             Self::ReloadDirty => "reload_dirty",
+            Self::ConfirmDiscard => "confirm_discard",
         }
     }
 }
@@ -142,6 +147,11 @@ impl PromptRequest {
         Self::new(PromptKind::ReloadDirty, title_key, body_key)
     }
 
+    /// 脏页关闭/退出三选一：是（保存）/ 否（明确放弃）/ 取消（不关不退）。
+    pub fn confirm_discard(title_key: &'static str, body_key: &'static str) -> Self {
+        Self::new(PromptKind::ConfirmDiscard, title_key, body_key)
+    }
+
     pub fn input(title_key: &'static str, body_key: &'static str, initial: &str) -> Self {
         let mut r = Self::new(PromptKind::Input, title_key, body_key);
         r.input = initial.to_string();
@@ -177,6 +187,11 @@ impl PromptRequest {
                 PromptButton::DiscardReload,
                 PromptButton::Cancel,
             ],
+            PromptKind::ConfirmDiscard => &[
+                PromptButton::Yes,
+                PromptButton::No,
+                PromptButton::Cancel,
+            ],
         }
     }
 
@@ -193,6 +208,8 @@ impl PromptRequest {
             (PromptKind::Confirm, PromptButton::Yes) => PromptResult::Confirmed,
             (PromptKind::ReloadDirty, PromptButton::SaveReload) => PromptResult::Confirmed,
             (PromptKind::ReloadDirty, PromptButton::DiscardReload) => PromptResult::Declined,
+            (PromptKind::ConfirmDiscard, PromptButton::Yes) => PromptResult::Confirmed,
+            (PromptKind::ConfirmDiscard, PromptButton::No) => PromptResult::Declined,
             (PromptKind::Input, PromptButton::Ok) => {
                 let text = self.input.trim();
                 if text.is_empty() {

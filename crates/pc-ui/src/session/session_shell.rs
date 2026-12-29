@@ -118,6 +118,16 @@ impl Shell {
                     self.dump_mode,
                 );
             }
+            // 编辑会话可能改了路径：文本会话的「退出前清备份」挂号改按新路径重挂。
+            if up.kind == ModuleKind::Text {
+                if let Some((l, r)) = self
+                    .session
+                    .doc(id)
+                    .map(|d| (d.path0().clone(), d.path1().clone()))
+                {
+                    crate::session::controller::register_text_backup_work(self, id, &l, &r);
+                }
+            }
             if self.dump_mode {
                 if id == active {
                     self.refresh_after_paths_changed(cx);

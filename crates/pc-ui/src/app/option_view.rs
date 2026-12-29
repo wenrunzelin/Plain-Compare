@@ -431,6 +431,14 @@ pub const VIEWS: &[OptionView] = &[
         page: PAGE_TEXT,
         widget: Widget::Checkbox,
     },
+    // 编辑过程中是否保留备份：不勾 = 保存成功后删除备份（不留）；勾 = 只保留一个
+    //（会话打开时的原始文件），多于一个时删除更新的备份。
+    OptionView {
+        key: "text.keep_backup",
+        label_key: "opt.text.keep_backup",
+        page: PAGE_TEXT,
+        widget: Widget::Checkbox,
+    },
 ];
 
 /// 某一页里由字段表驱动的项（按 `VIEWS` 的顺序）。
@@ -457,6 +465,7 @@ pub fn note_key(key: &str) -> Option<&'static str> {
         "text.ignore_eol" => Some("opt.note.text_ignore"),
         "text.pair_min" => Some("opt.note.text_pair_min"),
         "text.dirty_budget_mb" => Some("opt.note.text_dirty_budget"),
+        "text.keep_backup" => Some("opt.note.text_keep_backup"),
         "text.exts" => Some("opt.note.text_exts"),
         "diff.tolerance_sec" => Some("opt.note.tolerance_sec"),
         "log.keep_days" => Some("opt.note.log_keep"),

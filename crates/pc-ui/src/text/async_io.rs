@@ -137,6 +137,8 @@ impl Shell {
             tv.install_prepared_open(session);
             cx.notify();
         });
+        // 文本会话进页：向会话控制器挂号「退出前清 `.pcbak_`」（关页/分离/退出销号）。
+        crate::session::controller::register_text_backup_work(self, doc_id, &l, &r);
         if crate::trace::on() {
             crate::trace::took(format!("text:open lines={lines} bytes={bytes}"), started);
         }
@@ -415,7 +417,7 @@ impl Shell {
         let Some(view) = self.session.doc(doc_id).and_then(|d| d.text_view()) else {
             return false;
         };
-        let (dirty, mtime_ns, path) = {
+        let (dirty, mtime_ns, path, keep_backup) = {
             let Some(doc) = self.session.doc(doc_id) else {
                 return false;
             };
@@ -428,6 +430,7 @@ impl Shell {
                 } else {
                     doc.path1().clone()
                 },
+                doc.rules().text.keep_backup,
             )
         };
         if !dirty {
@@ -447,6 +450,20 @@ impl Shell {
         }
         let user_said_ok = std::mem::take(&mut self.text_shell.stale_ok_once)
             || matches!(self.diag_save_confirm, Some(true));
+        // 进度由登记方（文本页）自己建、自己更新（写盘线程调 sink 写原子）。
+        let name = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| path.clone());
+        let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let prog = crate::app::work_desk::WorkProgress::new(name, total);
+        crate::session::controller::begin_text_save_work(
+            self,
+            doc_id,
+            side,
+            std::sync::Arc::clone(&prog),
+        );
         let entry = self
             .text_shell
             .saves
@@ -456,6 +473,13 @@ impl Shell {
         if let Some(a) = after {
             entry.after.push(a);
         }
+        entry.progress[side] = Some(std::sync::Arc::clone(&prog));
+        // 冻结前先把未落笔的行内缓冲提交掉（冻结期间 `interact` 的 flush 便是空操作），
+        // 再冻结编辑为只读态（该侧编码行居中显示「仅浏览」+ 进度条），写盘结束即恢复读写。
+        view.update(cx, |tv, _| tv.flush_inline_for_save());
+        view.update(cx, |tv, cx| {
+            tv.begin_save_freeze(side, std::sync::Arc::clone(&prog), cx);
+        });
         let hms = Self::now_hms();
         let view_id = view.entity_id();
         let path_bg = path.clone();
@@ -504,7 +528,18 @@ impl Shell {
             return;
         }
         // 主线程：flush 行内缓冲 + 取编辑块/只读校验（无盘 IO）
-        let begin = view.update(cx, |tv, _| tv.begin_save(side));
+        let sink = self
+            .text_shell
+            .saves
+            .get(&doc_id)
+            .and_then(|p| p.progress[side.min(1)].as_ref())
+            .map(|p| p.sink());
+        let keep_backup = self
+            .session
+            .doc(doc_id)
+            .map(|d| d.rules().text.keep_backup)
+            .unwrap_or(false);
+        let begin = view.update(cx, |tv, _| tv.begin_save_with(side, sink, keep_backup));
         match begin {
             Ok(Some(job)) => {
                 let started = Instant::now();
@@ -551,7 +586,7 @@ impl Shell {
     ) {
         if self.same_text_view(doc_id, view_id) {
             let note = view.update(cx, |tv, cx| {
-                let n = tv.finish_save(result);
+                let n = tv.finish_save(side, result);
                 cx.notify();
                 n
             });
@@ -604,13 +639,24 @@ impl Shell {
 
     /// 一侧保存结束：清在途标记；该文档没有在途侧了就取走并执行收尾动作。
     fn finish_text_save_track(&mut self, doc_id: SessionId, side: usize, cx: &mut Context<Self>) {
+        // 这一侧写盘结束（成功 / 失败 / 被拦 / 无内容）：解除该侧冻结，恢复读写。
+        if let Some(v) = self.session.doc(doc_id).and_then(|d| d.text_view()) {
+            v.update(cx, |tv, cx| {
+                tv.page_mut().end_save_freeze(side);
+                cx.notify();
+            });
+        }
         let mut take = false;
         if let Some(p) = self.text_shell.saves.get_mut(&doc_id) {
             p.sides[side] = false;
+            p.progress[side.min(1)] = None;
             if !p.any() {
                 take = true;
             }
         }
+        // 这一侧收尾（成功/失败/被拦/取消/无内容）：报告会话控制器销号。
+        crate::session::controller::finish_text_save_work(self, doc_id, side);
+        crate::session::controller::sync_pending_saves(self, cx);
         let mut after = Vec::new();
         if take {
             if let Some(p) = self.text_shell.saves.remove(&doc_id) {
@@ -620,13 +666,59 @@ impl Shell {
         for a in after {
             self.run_after_save(a, cx);
         }
+        // 退出闸：退出请求曾被在途写盘暂缓、这里销号后登记处已无阻塞项 → 续退。
+        self.try_finish_quit(cx);
     }
 
     /// 保存完成后的收尾动作（关脏页 / 保存并重新载入核对）。
     fn run_after_save(&mut self, after: AfterSave, cx: &mut Context<Self>) {
         match after {
             AfterSave::CloseSession(id) => {
-                self.close_session(id, cx);
+                if self.session.doc(id).is_none() {
+                    return;
+                }
+                let still = self
+                    .session
+                    .doc(id)
+                    .and_then(|d| d.text_view_ref())
+                    .map(|v| {
+                        let pg = v.read(cx).page();
+                        pg.is_dirty(0) || pg.is_dirty(1)
+                    })
+                    .unwrap_or(false);
+                if still {
+                    crate::session::controller::cancel_close_queue(self);
+                    let req = pc_core::prompt::PromptRequest::message(
+                        keys::TXT_SAVE_FAILED,
+                        keys::TXT_CLOSE_SAVE_FAILED,
+                    );
+                    self.prompt_action = None;
+                    self.show_prompt(req, cx);
+                } else {
+                    self.close_session_now(id, cx);
+                    crate::session::controller::continue_close_queue(self, cx);
+                }
+            }
+            AfterSave::QuitAfterSave { doc, flavor } => {
+                let still = self
+                    .session
+                    .doc(doc)
+                    .and_then(|d| d.text_view_ref())
+                    .map(|v| {
+                        let pg = v.read(cx).page();
+                        pg.is_dirty(0) || pg.is_dirty(1)
+                    })
+                    .unwrap_or(false);
+                if still {
+                    let req = pc_core::prompt::PromptRequest::message(
+                        keys::TXT_SAVE_FAILED,
+                        keys::TXT_QUIT_SAVE_FAILED,
+                    );
+                    self.prompt_action = None;
+                    self.show_prompt(req, cx);
+                    return;
+                }
+                self.resume_quit(flavor, cx);
             }
             AfterSave::ReloadVerify { doc, sides } => {
                 if self.session.active() != doc {

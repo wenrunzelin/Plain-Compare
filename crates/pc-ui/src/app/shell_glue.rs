@@ -71,6 +71,8 @@ pub(crate) fn apply_diag_prompt_result(cx: &mut App, view: &Entity<Shell>) {
     let b = match a {
         0 => B::SaveReload,
         1 => B::DiscardReload,
+        3 => B::Yes,
+        4 => B::No,
         _ => B::Cancel,
     };
     view.update(cx, |s, cx| {
@@ -165,6 +167,7 @@ pub(crate) fn dispatch_command(cx: &mut App, view: &Entity<Shell>, id: CommandId
         | CommandId::HelpDocs
         | CommandId::CloseSession
         | CommandId::TextSave
+        | CommandId::TextSaveEdited
         | CommandId::TextCopyToRight
         | CommandId::TextCopyToLeft
         | CommandId::TextCut

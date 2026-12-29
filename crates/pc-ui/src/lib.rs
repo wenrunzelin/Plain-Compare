@@ -178,6 +178,11 @@ pub(crate) enum PromptAction {
     ReloadDirty,
     /// 心跳发现磁盘文件被外部改过：确认 → 重新载入这几侧（丢弃本页未保存改动）。
     ExternalChanged(Vec<usize>),
+    /// 退出时脏页三选一：是→保存后退出，否→明确放弃并退出，取消→不退出。
+    QuitDirty {
+        doc: pc_core::command::SessionId,
+        flavor: crate::app::quit::QuitFlavor,
+    },
 }
 
 pub struct Shell {
@@ -233,6 +238,8 @@ pub struct Shell {
     folder_diag: crate::folder::page::FolderDiag,
     /// 文本页壳层守卫状态（Shell 收口：定义归 `text/shell_state.rs`）。
     text_shell: crate::text::shell_state::TextShellState,
+    /// 顶层退出闸与登记管理处（照 V2 成熟实现）：退出前查在途写盘/待保存事务，必要时暂缓退出。
+    quit: crate::app::quit::ExitState,
     /// 表格的滚动状态。`uniform_list` 自己维护偏移，但**它不画滚动条**——
     /// 滚动条仍用 `crate::scroll` 那一份自绘实现，读的是它内部的 `base_handle`。
     /// 表格滚动条的拖动状态。

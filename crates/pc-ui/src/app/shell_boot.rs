@@ -232,6 +232,7 @@ impl Shell {
             session_chrome: crate::session::chrome::SessionChrome::new(tree_width),
             folder_diag: crate::folder::page::FolderDiag::default(),
             text_shell: crate::text::shell_state::TextShellState::default(),
+            quit: crate::app::quit::ExitState::default(),
             auto_refresh_gen: 0,
             heartbeat: Default::default(),
             heartbeat_task: None,
@@ -306,6 +307,17 @@ impl Shell {
     /// 挂上尺寸观察。开窗时调一次。
     pub(crate) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.main_hwnd = hwnd_of(window);
+        // 退出闸（软件全局）：主窗关闭前问一句「还有没有未销号的阻塞项（写盘等）」——有就挡下
+        // 这次关闭并记下退出意图（窗口留着），等写盘收尾后由 `try_finish_quit` 真正关窗。
+        // 子窗不挂这道闸。
+        let shell = cx.entity();
+        window.on_window_should_close(cx, move |_window, cx| {
+            let mut allow = true;
+            let _ = shell.update(cx, |shell, cx| {
+                allow = shell.allow_quit_now(crate::app::quit::QuitFlavor::CloseWindow, cx);
+            });
+            allow
+        });
         self.capture_bounds(window);
         cx.observe_window_bounds(window, |this, window, _cx| {
             this.capture_bounds(window);

@@ -1245,18 +1245,21 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
                 let r: usize = r.parse().map_err(|e| format!("行号不是数字：{e}"))?;
                 diag_text_edit_right = Some((r, t.to_string()));
             }
-            // 诊断：替用户按重载提示上的按钮（save_reload|discard_reload|cancel）。
+            // 诊断：替用户按提示上的按钮（重载三选一 save_reload|discard_reload|cancel；
+            // 是/否确认框与脏页三选一用 yes|no|cancel）。
             "--diag-prompt-button" => {
                 let v = it
                     .next()
-                    .ok_or("--diag-prompt-button 需要 save_reload|discard_reload|cancel")?;
+                    .ok_or("--diag-prompt-button 需要 save_reload|discard_reload|yes|no|cancel")?;
                 diag_prompt_button = Some(match v.as_str() {
                     "save_reload" => 0,
                     "discard_reload" => 1,
                     "cancel" => 2,
+                    "yes" => 3,
+                    "no" => 4,
                     other => {
                         return Err(format!(
-                            "--diag-prompt-button 只认 save_reload|discard_reload|cancel：{other}"
+                            "--diag-prompt-button 只认 save_reload|discard_reload|yes|no|cancel：{other}"
                         ))
                     }
                 });

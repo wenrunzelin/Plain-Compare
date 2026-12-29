@@ -38,6 +38,10 @@ impl Shell {
     }
 
     pub(crate) fn dispatch(&mut self, id: CommandId, cx: &mut Context<Self>) {
+        // 退出暂缓的全窗口保存进度页：没有任何按钮/快捷键——一切命令一律不执行（等写盘收尾续退）。
+        if self.quit.guard.pending().is_some() {
+            return;
+        }
         // **兜底**：模态没建立时，主窗的命令一律不执行。
         //
         // 正常情况下模态由系统做（`pc_platform::modal`：主窗被 `EnableWindow(FALSE)`），
@@ -79,7 +83,12 @@ impl Shell {
             CommandId::ShowPrompt => self.open_prompt_demo(cx),
             CommandId::OpenOptions => self.open_options_window(cx),
             CommandId::BackHome => self.back_home(),
-            CommandId::QuitApp => cx.quit(),
+            // 退出闸（软件全局）：还有异步写盘/待保存事务 → 暂缓退出（进度页/确认框），收尾后再退出。
+            CommandId::QuitApp => {
+                if self.allow_quit_now(crate::app::quit::QuitFlavor::QuitApp, cx) {
+                    cx.quit();
+                }
+            }
             // 「关于」直接落到选项窗的「关于」页（搭档 2026-11-05 定）。
             // 原来弹一个只有两行字的框：版本号在这儿、许可与致谢在那儿，
             // 用户看完还得自己再找一次。选项窗本来就是"关于程序本身"的地方。
@@ -157,16 +166,19 @@ impl Shell {
             // 右键菜单只在安装时由安装器注册，便携版不提供界面入口；
             // 这条命令已不进菜单（保留枚举只为编号稳定）。
             CommandId::RegisterShellMenu => {}
-            // 保存：存**所有脏的侧**（工具栏那颗 / Ctrl+S / 诊断入口都走这里）。
-            // 地址栏每侧那颗按钮只存这一侧，见 `save_text_side`。
-            //
-            // 没有 window 也能跑：保存不需要问焦点——脏的侧就是要存的那几侧。
+            // 保存分两个入口、语义各不混淆：
+            // - `Ctrl+S`（`TextSave`）：保存鼠标落点所在那一栏（无落点退到焦点侧）；
+            // - 文件菜单「保存编辑过的文件」（`TextSaveEdited`）：两栏哪栏脏存哪栏；
+            // - 地址栏每侧按钮：只存那一侧，见 `save_text_side`。
             // 撤销：**会话级**（一步换两栏行表 + 对齐表），由页面做。
             CommandId::TextUndo => self.text_history(true, cx),
             // 重做走同一条路（`back = false`）：栈在会话，栏内没有第二套。
             CommandId::TextRedo => self.text_history(false, cx),
             CommandId::TextSave => {
                 self.text_save_command(cx);
+            }
+            CommandId::TextSaveEdited => {
+                let _ = self.save_dirty_text_sides(cx);
             }
             CommandId::SwapSides => self.swap_sides(cx),
             // 同步类四条（P7a-2）。前两条的方向写在命令上（用户按的是方向），

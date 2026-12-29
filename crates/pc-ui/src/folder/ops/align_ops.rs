@@ -88,8 +88,9 @@ impl Shell {
         } else {
             path1.clone()
         };
-        // 只对当前视图里可见的文件动手：选中的文件夹展开为它下面可见的文件，
-        // 隐藏的相同文件不跟着搬；同时带出剪切成功后要清理的空目录候选。
+        // 操作对象由 `visible_targets::resolve` 统一给出：内容全部可见的选中文件夹
+        // 整棵作为目录条目；里面有被视图过滤器隐藏的文件时退回逐文件（隐藏文件不跟着搬），
+        // 同时带出剪切成功后要清理的空目录候选。
         let VisibleTargets { items, prune_dirs } =
             visible_targets::resolve(
                 &doc.rows,

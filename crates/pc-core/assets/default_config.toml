@@ -103,6 +103,9 @@ ignore_eol = true
 pair_min = 300
 # 打开超过 huge_file_mb 的文件时先问一句。勾了「不再提示」就变 false。
 huge_warn = true
+# 编辑过程中是否保留备份：false = 保存成功后删除备份（不留任何备份）；
+# true = 只保留一个备份文件（会话打开时的原始文件），多于一个时删除更新的备份。
+keep_backup = false
 # 把空格显示成 ·、TAB 显示成 →（只管显示，不改内容）。
 show_ws = true
 # 软换行：每行最多几个字符。0 = 跟随窗口宽度（默认）。

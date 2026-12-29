@@ -660,6 +660,14 @@ impl Render for SessionEditWindow {
                     cx.notify();
                 },
             );
+            // 编辑过程中是否保留备份：不勾 = 保存成功后删备份（不留）；勾 = 只保留一个
+            //（会话打开时的原始文件），多于一个时删除更新的备份。
+            let keep_backup_toggle = cx.listener(
+                |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
+                    this.rules.text.keep_backup = !this.rules.text.keep_backup;
+                    cx.notify();
+                },
+            );
             col = col.child(check_item(
                 self.rules.text.show_ws,
                 self.i18n.t("opt.text.show_ws").to_string(),
@@ -728,7 +736,20 @@ impl Render for SessionEditWindow {
                     theme,
                     small,
                     huge_warn_toggle,
-                ));
+                ))
+                .child(check_item(
+                    self.rules.text.keep_backup,
+                    self.i18n.t("cmp.text.keep_backup").to_string(),
+                    theme,
+                    small,
+                    keep_backup_toggle,
+                ))
+                .child(
+                    div()
+                        .text_size(px(small))
+                        .text_color(rgb(theme.color(Role::TextSecondary)))
+                        .child(self.i18n.t("cmp.text.keep_backup.hint").to_string()),
+                );
 
             // TAB 显示宽度（1..=16，出厂 4）：只管显示，用 ± 步进（步长 1）。
             // （差异段间距已在代码里固定 0、配置项移除，编辑窗不再列这一行。）

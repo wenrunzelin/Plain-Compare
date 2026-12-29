@@ -32,7 +32,10 @@ pub mod paths {
 }
 pub use folder::{exact, file_hash};
 pub use session::session_log;
-pub use text::{file_manager, format, text_load, text_probe, text_read, two_side};
+pub use text::{
+    backup_policy, file_manager, format, text_load, text_probe, text_read, two_side, SaveBytesFn,
+    SaveBytesSink,
+};
 // 文本比较页页内运行时（原 `session::session`；FND-02 迁回文本域）。
 pub use text::page_session;
 

@@ -202,12 +202,18 @@ impl Shell {
         if doc.problem0().is_some() || doc.problem1().is_some() {
             return;
         }
-        let (l, r) = (doc.path0().clone(), doc.path1().clone());
+        let (l, r, rules) = (
+            doc.path0().clone(),
+            doc.path1().clone(),
+            doc.rules().text.clone(),
+        );
         if doc.has_text_view() {
             return; // 已开：切回已有会话不重建
         }
+        let doc_id = self.session.active();
+        // 文本会话进页：向会话控制器挂号「退出前清 `.pcbak_`」（关页/分离/退出销号）。
+        crate::session::controller::register_text_backup_work(self, doc_id, &l, &r);
         let settings = self.config.effective().clone();
-        let rules = doc.rules().text.clone();
         let theme = self.theme;
         let metrics = self.metrics;
         let family = self.content_family.clone();
@@ -472,8 +478,12 @@ impl Shell {
             // 只读仍允许走 save 拿到 SaveNote::ReadOnly（提示另存为）——这里只记日志不拦。
         }
         let t_save = crate::trace::on().then(std::time::Instant::now);
+        let keep_backup = self
+            .active_doc()
+            .map(|d| d.rules().text.keep_backup)
+            .unwrap_or(false);
         let note = v.update(cx, |tv, cx| {
-            let n = tv.save(side);
+            let n = tv.save_with_policy(side, keep_backup);
             cx.notify();
             n
         });

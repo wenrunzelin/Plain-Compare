@@ -467,8 +467,9 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
     }
 
     /// 薄壳转发：批量关闭（一次通知一次）。
+    /// 批量关闭入口：逐个过脏页闸门（一次只弹一个确认框）。
     pub(crate) fn close_ids(&mut self, ids: Vec<SessionId>, cx: &mut Context<Self>) {
-        crate::session::controller::close_ids(self, ids, cx);
+        crate::session::controller::request_close_ids(self, ids, cx);
         cx.notify();
     }
 
@@ -478,8 +479,14 @@ pub fn drop_target(bounds: &[(f32, f32)], from: usize, start: f32, x: f32) -> us
         cx.notify();
     }
 
-    /// 薄壳转发：关闭指定会话（控制器流程）。
+    /// 用户入口关闭指定会话（标签 × / 关闭命令）：先过脏页闸门，有未保存修改时弹三选一。
     pub(crate) fn close_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        crate::session::controller::request_close_session(self, id, cx);
+        cx.notify();
+    }
+
+    /// **立即关闭**指定会话（不过脏页闸门）：给已确认保存/放弃与内部收尾用。
+    pub(crate) fn close_session_now(&mut self, id: SessionId, cx: &mut Context<Self>) {
         crate::session::controller::close_session(self, id, cx);
         cx.notify();
     }

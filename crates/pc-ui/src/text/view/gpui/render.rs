@@ -219,7 +219,7 @@ impl Render for TextView {
 
         // 告诉视图「镜头一次能显示多少行」：查找/光标定位据此决定是滚镜头还是换窗。
         let visible_rows = ((vp_h / line_h.max(1.0)).floor() as usize).max(1);
-        let _ = self.page.edit(|vm, _a| vm.set_viewport_rows(visible_rows));
+        let _ = self.page.interact(|vm, _a| vm.set_viewport_rows(visible_rows));
 
         let inspect = self.page.view_with(|vm, a| vm.inspect(a)).flatten();
         let status: Option<StatusBar> = self.page.view().status().cloned();
@@ -260,6 +260,24 @@ impl Render for TextView {
             }
             s
         };
+        // 编码行（每侧表头）：保存冻结的一侧居中显示「仅浏览」+ 进度条（条过之处文字反色），
+        // 其余照常显示 编码 · 行尾 · 行数 · 字节。
+        let view_only = self.lang.t(pc_core::lang::keys::TXT_VIEW_ONLY).to_string();
+        let header_font = size * 0.85;
+        let cell_w = ((vp_w - 2.0 * pad_w - mw) / 2.0).max(1.0);
+        let header_cell = |slot: usize| -> AnyElement {
+            let side = shown[slot];
+            if let Some(frac) = self.page.freeze_fraction(side) {
+                return frozen_header_cell(theme, cell_w, frac, &view_only);
+            }
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(file_caption(slot))
+                .into_any_element()
+        };
         let header = div()
             .flex_none()
             .w_full()
@@ -271,25 +289,11 @@ impl Render for TextView {
             .bg(rgb(theme.color(Role::SurfaceRaised)))
             .px(px(pad_w))
             .py(px(size * 0.2))
-            .text_size(px(size * 0.85))
+            .text_size(px(header_font))
             .text_color(rgb(theme.color(Role::TextSecondary)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(file_caption(0)),
-            )
+            .child(header_cell(0))
             .child(div().flex_none().w(px(mw)).h_full())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(file_caption(1)),
-            );
+            .child(header_cell(1));
 
         // ---- 两栏正文：从镜头首行起只画视口装得下的几行 ----
         let mut row_els: Vec<AnyElement> = Vec::new();
@@ -692,7 +696,7 @@ impl Render for TextView {
                                     .unwrap_or_else(|| click_text.chars().count());
                                 let cb = char_bytes(&click_text);
                                 let col = cb.get(src_char).copied().unwrap_or(click_text.len());
-                                this.page.edit(|vm, a| {
+                                this.page.interact(|vm, a| {
                                     vm.set_caret_at(
                                         a,
                                         click_row,
@@ -736,7 +740,7 @@ impl Render for TextView {
                                     .unwrap_or_else(|| drag_text.chars().count());
                                 let cb = char_bytes(&drag_text);
                                 let col = cb.get(src_char).copied().unwrap_or(drag_text.len());
-                                this.page.edit(|vm, a| {
+                                this.page.interact(|vm, a| {
                                     vm.set_caret_at(a, drag_row, drag_side, col, true);
                                 });
                                 this.note_addr_side(drag_side);
@@ -826,6 +830,7 @@ impl Render for TextView {
                 .w_full()
                 .flex()
                 .flex_col()
+                .mt(px(4.0))
                 .border_t_1()
                 .border_color(rgb(theme.color(Role::Divider)))
                 .bg(rgb(theme.color(Role::SurfaceAlt)))
@@ -870,7 +875,7 @@ impl Render for TextView {
                         if this.ctx_menu.is_some() {
                             this.ctx_menu = None;
                         } else if this.page.view().selection().is_some() {
-                            this.page.edit(|vm, _a| {
+                            this.page.interact(|vm, _a| {
                                 vm.set_selection(None);
                             });
                         } else {
@@ -878,7 +883,7 @@ impl Render for TextView {
                         }
                     }
                     "a" if ctrl => {
-                        this.page.edit(|vm, a| {
+                        this.page.interact(|vm, a| {
                             vm.select_all(a);
                         });
                     }
@@ -1291,7 +1296,7 @@ impl TextView {
                         .unwrap_or_else(|| info_click.text.chars().count());
                     let cb = char_bytes(&info_click.text);
                     let col = cb.get(src_char).copied().unwrap_or(info_click.text.len());
-                    this.page.edit(|vm, al| {
+                    this.page.interact(|vm, al| {
                         vm.set_caret_at(al, row, side, col, ev.modifiers.shift);
                     });
                     this.note_addr_side(side);
@@ -1347,7 +1352,7 @@ impl TextView {
                         .unwrap_or_else(|| info_drag.text.chars().count());
                     let cb = char_bytes(&info_drag.text);
                     let col = cb.get(src_char).copied().unwrap_or(info_drag.text.len());
-                    this.page.edit(|vm, al| {
+                    this.page.interact(|vm, al| {
                         vm.set_caret_at(al, row, side, col, true);
                     });
                     this.note_addr_side(side);
@@ -1390,7 +1395,7 @@ impl TextView {
                     // 落在选区里就别把选区打散（先选好再右键）；否则先落光标再开菜单。
                     let keep_sel = this.page.view().selection_has(row, side, col);
                     if !keep_sel {
-                        this.page.edit(|vm, al| {
+                        this.page.interact(|vm, al| {
                             vm.set_caret_at(al, row, side, col, false);
                         });
                         this.note_addr_side(side);
@@ -1629,3 +1634,60 @@ fn caret_bar_px(w: f32, h: f32, color: u32) -> AnyElement {
         .into_any_element()
 }
 
+/// 保存冻结的编码行：居中「仅浏览」+ 写盘进度条（条过之处文字反色；V2 成熟实现原样移植）。
+fn frozen_header_cell(theme: Theme, cell_w: f32, frac: f32, label: &str) -> AnyElement {
+    let frac = if frac.is_finite() { frac.clamp(0.0, 1.0) } else { 0.0 };
+    let normal = theme.color(Role::TextSecondary);
+    let inv = theme.color(Role::TextOnAccent);
+    let accent = theme.color(Role::Accent);
+    let fill_w = cell_w * frac;
+    let mut cell = div()
+        .relative()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .child(
+            div()
+                .w(px(cell_w))
+                .flex()
+                .justify_center()
+                .text_color(rgb(normal))
+                .child(label.to_string()),
+        );
+    if frac > 0.0 && frac < 1.0 {
+        cell = cell
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .h_full()
+                    .w(px(fill_w))
+                    .bg(rgb(accent)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .h_full()
+                    .w(px(fill_w))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .w(px(cell_w))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(inv))
+                            .child(label.to_string()),
+                    ),
+            );
+    }
+    cell.into_any_element()
+}

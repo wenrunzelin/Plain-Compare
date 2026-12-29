@@ -118,6 +118,8 @@ pub struct TextView {
     ctx_menu: Option<TextCtxMenu>,
     /// 本视图内容区在窗口里的原点（右键菜单从窗口坐标换到本地坐标）。
     ctx_origin: Rc<Cell<(f32, f32)>>,
+    /// 保存冻结重绘泵是否在跑（80 ms 一拍读进度重画冻结条）。
+    freeze_pump: bool,
 }
 
 impl DumpState for TextView {
@@ -200,6 +202,7 @@ impl TextView {
             lang,
             ctx_menu: None,
             ctx_origin: Rc::new(Cell::new((0.0, 0.0))),
+            freeze_pump: false,
         }
     }
 
@@ -240,14 +243,19 @@ impl TextView {
         let current_band = vm.current_band();
         let view_top = vm.view_top();
         let vp_rows = vm.viewport_rows();
+        // 滑块框位置（对齐行坐标）：全部/相同过滤按显示比例（旧公式）；
+        // 差异/上下文过滤按**当前差异段**定位（`ViewManager::filtered_nav_slider`）。
+        let (slider_center, slider_span) = vm
+            .filtered_nav_slider(vp_rows)
+            .unwrap_or((view_top as f32 + vp_rows as f32 / 2.0, vp_rows as f32));
         let nav_roles = vm.nav_roles();
         let shown = vm.shown();
         self.nav_col(
             nav_data.as_ref(),
             total_rows,
             current_band,
-            view_top,
-            vp_rows,
+            slider_center,
+            slider_span,
             nav_roles,
             shown,
             self.theme,
@@ -309,6 +317,11 @@ impl TextView {
         self.page.save(side)
     }
 
+    /// 同步保存（带 `TextRules.keep_backup` 备份策略；dump 模式 / 旧调用）。
+    pub fn save_with_policy(&mut self, side: usize, keep_backup: bool) -> SaveNote {
+        self.page.save_with_policy(side, keep_backup)
+    }
+
     /// 重读一侧（旧口径：外部改动原因；变了重建对齐门面并换表）。
     pub fn reload(&mut self, side: usize) -> Result<bool, pc_core::text::contract::SaveErr> {
         self.page.reload(side)
@@ -363,6 +376,44 @@ impl TextView {
         self.page.finish_reload_batch(done)
     }
 
+    pub fn flush_inline_for_save(&mut self) {
+        self.page.flush_inline_for_save();
+    }
+
+    /// 保存开始：登记该侧冻结（编辑冻结为只读态），并起 80 ms 重绘泵把写盘进度画出来。
+    pub fn begin_save_freeze(
+        &mut self,
+        side: usize,
+        progress: std::sync::Arc<crate::app::work_desk::WorkProgress>,
+        cx: &mut Context<Self>,
+    ) {
+        self.page.begin_save_freeze(side, progress);
+        if self.freeze_pump {
+            return;
+        }
+        self.freeze_pump = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(80))
+                .await;
+            let keep = this
+                .update(cx, |tv, cx| {
+                    if tv.page.has_save_freeze() {
+                        cx.notify();
+                        true
+                    } else {
+                        tv.freeze_pump = false;
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
+    }
+
     pub fn begin_save(
         &mut self,
         side: usize,
@@ -370,11 +421,22 @@ impl TextView {
         self.page.begin_save(side)
     }
 
+    /// 同 [`Self::begin_save`]，并带写盘字节进度回调与「编辑过程中是否保留备份」。
+    pub fn begin_save_with(
+        &mut self,
+        side: usize,
+        on_bytes: Option<pc_platform::SaveBytesSink>,
+        keep_backup: bool,
+    ) -> Result<Option<pc_platform::page_session::SaveJob>, pc_core::text::contract::SaveErr> {
+        self.page.begin_save_with(side, on_bytes, keep_backup)
+    }
+
     pub fn finish_save(
         &mut self,
+        side: usize,
         result: Result<pc_platform::page_session::SaveDone, pc_core::text::contract::SaveErr>,
     ) -> SaveNote {
-        self.page.finish_save(result)
+        self.page.finish_save(side, result)
     }
 
     pub fn heartbeat_job(&self) -> pc_platform::page_session::HeartbeatJob {
@@ -468,7 +530,7 @@ impl TextView {
     }
 
     fn move_h(&mut self, dir: i32, by_word: bool, extend: bool) {
-        self.page.edit(|vm, a| {
+        self.page.interact(|vm, a| {
             if by_word {
                 vm.move_h_word(a, dir, extend);
             } else {
@@ -478,13 +540,13 @@ impl TextView {
     }
 
     fn move_v(&mut self, dr: isize, extend: bool) {
-        self.page.edit(|vm, a| {
+        self.page.interact(|vm, a| {
             vm.move_v(a, dr, extend);
         });
     }
 
     fn move_line_edge(&mut self, to_end: bool, ctrl: bool, extend: bool) {
-        self.page.edit(|vm, a| {
+        self.page.interact(|vm, a| {
             if ctrl {
                 vm.move_doc_edge(a, to_end, extend);
             } else {
@@ -554,7 +616,7 @@ impl TextView {
     fn move_page(&mut self, dir: isize, extend: bool, _window: &Window) {
         let rows = (self.viewport.get().1 / self.line_h.max(1.0)).floor() as isize;
         let delta = rows.max(1) * dir;
-        self.page.edit(|vm, a| {
+        self.page.interact(|vm, a| {
             vm.move_v(a, delta, extend);
         });
     }
@@ -570,14 +632,14 @@ impl TextView {
     }
 
     fn cancel(&mut self) {
-        let _ = self.page.edit(|vm, _a| {
+        let _ = self.page.interact(|vm, _a| {
             vm.cancel_edit();
             vm.set_selection(None);
         });
     }
 
     fn scroll_rows(&mut self, delta: isize) {
-        self.page.edit(|vm, a| {
+        self.page.interact(|vm, a| {
             vm.scroll_by(a, delta);
         });
     }
@@ -661,7 +723,7 @@ impl TextView {
         let vp = self.page.view().viewport_rows().max(1);
         let max_top = total.saturating_sub(vp);
         let top = (frac.clamp(0.0, 1.0) * max_top as f32).round() as usize;
-        self.page.edit(|vm, a| vm.scroll_to(a, top));
+        self.page.interact(|vm, a| vm.scroll_to(a, top));
         cx.notify();
     }
 
@@ -697,8 +759,8 @@ impl TextView {
         nav: Option<&crate::view::NavData>,
         total_rows: usize,
         current_band: Option<usize>,
-        view_top: usize,
-        vp_rows: usize,
+        slider_center: f32,
+        slider_span: f32,
         roles: NavRoles,
         shown: [usize; 2],
         theme: Theme,
@@ -789,11 +851,11 @@ impl TextView {
                         quad(bw - 1.0, y, 1.0, hh, palette.cur);
                     }
                 }
-                // 滑块框：镜头的行区间在整表里的比例（行下标口径）。
+                // 滑块框：对齐行坐标里的中心/跨度在整表里的比例（口径见 `filtered_nav_slider`）。
                 if total > 0 {
-                    let rows = vp_rows.max(1).min(total);
-                    let f = rows as f32 / total as f32;
-                    let center = (view_top as f32 + rows as f32 / 2.0) / total as f32;
+                    let rows = slider_span.max(1.0).min(total as f32);
+                    let f = rows / total as f32;
+                    let center = slider_center / total as f32;
                     let th = (f * bh).max(40.0).min(bh);
                     let ty = (center * bh - th / 2.0).clamp(0.0, (bh - th).max(0.0));
                     quad(0.0, ty, bw, 1.0, palette.frame);
@@ -816,7 +878,7 @@ impl TextView {
                     return;
                 }
                 let rel = ((f32::from(ev.position.y) - f32::from(b.origin.y)) / h).clamp(0.0, 1.0);
-                this.page.edit(|vm, a| {
+                this.page.interact(|vm, a| {
                     vm.click_nav(a, rel);
                 });
                 cx.notify();

@@ -160,12 +160,17 @@ pub enum CommandId {
     /// 名字里 `Ws` = 空白，`Diff` = 算不算差异。按钮与菜单文案统一叫「忽略空白」，
     /// 与 `opt.text.ignore_ws` / `cmp.text.ignore.ws` 同一个说法。
     ToggleWsDiff,
-    /// 保存文本页（`文件` 菜单组 / `Ctrl+S`）。
+    /// 保存文本页的鼠标落点所在栏（`Ctrl+S`；不进菜单，避免与「保存编辑过的文件」混淆）。
     ///
-    /// 行为按当前是否有光标落在某一栏分流：未选中任何一栏（视图无焦点）→ 保存两栏
-    /// 所有未保存侧；光标在某一栏 → 只保存该栏（等同地址栏该栏保存按钮，干净时不动）。
+    /// 行为按鼠标落点（没进过正文则退到焦点侧）：落在某一栏 → 只保存该栏
+    /// （等同地址栏该栏保存按钮，干净时不动）；都没有 → 保存两栏所有未保存侧。
     /// 与文件夹页的「保存会话」同键 `Ctrl+S`，靠页面作用域隔离（`shares_page_with`）。
     TextSave,
+    /// 「文件 → 保存编辑过的文件」：检查两栏，**哪栏脏就保存哪栏**（两栏都脏就都保存）。
+    ///
+    /// 与 `Ctrl+S`（保存鼠标落点所在栏）分成两条命令：菜单项没有歧义地保存全部编辑过的栏；
+    /// 不占快捷键（Ctrl+S 归 `TextSave`）。
+    TextSaveEdited,
     /// 撤销上一次行级改动（行级复制 / 插入 / 删除）。
     ///
     /// `Ctrl+Z` 在文件夹页归 `UndoFileOp`（撤销上一步文件操作）；两页作用域不重叠。
@@ -437,7 +442,7 @@ impl CommandId {
     }
 
     /// 全部命令，按声明顺序。菜单与 dump 都遍历它。
-    pub const ALL: [CommandId; 75] = [
+    pub const ALL: [CommandId; 76] = [
         Self::NewFolderCompare,
         Self::NewTextCompare,
         Self::OpenSession,
@@ -511,6 +516,7 @@ impl CommandId {
         Self::ToggleWsDiff,
         Self::TextReload,
         Self::TextSave,
+        Self::TextSaveEdited,
         Self::TextUndo,
         Self::TextRedo,
         Self::FindText,
@@ -578,6 +584,7 @@ impl CommandId {
             Self::ToggleWsDiff => "toggle_ws_diff",
             Self::TextReload => "text_reload",
             Self::TextSave => "text_save",
+            Self::TextSaveEdited => "text_save_edited",
             Self::TextUndo => "text_undo",
             Self::TextRedo => "text_redo",
             Self::FindText => "find_text",
@@ -674,6 +681,7 @@ impl CommandId {
             Self::ToggleWsDiff => "cmd.toggle_ws_diff",
             Self::TextReload => "cmd.text_reload",
             Self::TextSave => "cmd.text_save",
+            Self::TextSaveEdited => "cmd.text_save_edited",
             Self::TextUndo => "cmd.text_undo",
             Self::TextRedo => "cmd.text_redo",
             Self::FindText => "cmd.find_text",
@@ -829,7 +837,8 @@ impl CommandId {
             Self::TextSave => "ctrl-s",
             // 换页过滤器与低频动作：不占键位。
             Self::ToggleWsDiff
-            | Self::TextReload => "",
+            | Self::TextReload
+            | Self::TextSaveEdited => "",
             // 跳到行：`Ctrl+G` 是通用习惯（编辑器 / IDE 都一样），且本程序里没被占。
             Self::TextGoto => "ctrl-g",
             Self::TextUndo => "ctrl-z",
@@ -899,6 +908,7 @@ impl CommandId {
             | Self::ToggleWsDiff
             | Self::TextReload
             | Self::TextSave
+            | Self::TextSaveEdited
             | Self::TextUndo
             | Self::TextRedo
             | Self::TextGoto
@@ -1013,7 +1023,9 @@ impl CommandId {
             // 开关下线、缩略图常开），位置与"看什么"同组。**必须有菜单入口**：
             // 工具栏能被「视图 → 工具栏」整行藏起来，藏了以后这颗按钮就没了。
             Self::ToggleWsDiff => Some(k::MENU_VIEW),
-            Self::TextReload | Self::TextSave => Some(k::MENU_FILE),
+            Self::TextReload | Self::TextSaveEdited => Some(k::MENU_FILE),
+            // `Ctrl+S`（保存鼠标落点所在栏）只走快捷键与地址栏按钮，不再占菜单项。
+            Self::TextSave => None,
             // 「跳转」**不进菜单**（搭档 2026-11-22）：行号地址框能直接跳了，
             // 同一个动作留两个入口只会让人猜"这两个是不是不一样"。
             // `Ctrl+G` 仍然有效——它把焦点送进地址框（那里才是唯一的跳转入口）。
@@ -1253,6 +1265,7 @@ impl CommandId {
             | Self::ToggleWsDiff
             | Self::TextReload
             | Self::TextSave
+            | Self::TextSaveEdited
             | Self::TextUndo
             | Self::TextRedo => matches!(page, MenuPage::TextCompare),
             // 「注销右键菜单」「默认设置」两条：**只给文件夹比较页**。
@@ -1308,6 +1321,7 @@ impl CommandId {
                 | Self::ToggleWsDiff
                 | Self::TextReload
                 | Self::TextSave
+                | Self::TextSaveEdited
                 | Self::TextUndo
                 | Self::TextRedo
                 | Self::FindText
@@ -1736,6 +1750,7 @@ mod tests {
                 // 「重新载入」「保存」「忽略空白」都是工具栏上的开关或低频补救动作，
                 // 不该去挤 F7/F5 这些真要按的键；「查找文本」旧命令只留工具栏按钮。
                 "text_reload",
+                "text_save_edited",
                 "toggle_log_panel",
                 "toggle_toolbar",
                 // 「忽略空白」同理：挂在工具栏与「视图」菜单上，不占键位——

@@ -251,7 +251,7 @@ opt.pending.rebind = Rebind keys (current bindings are read-only)
 opt.pending.import = Import config from JSON
 opt.pending.export = Export config to JSON
 opt.pending.reset_all = Reset everything to defaults
-opt.pending.version = Version 0.1.4
+opt.pending.version = Version 0.1.5
 opt.pending.license = License and third-party notices
 opt.pending.links = Help / home page / feedback
 
@@ -309,6 +309,7 @@ cmp.problem.missing = This path does not exist
 cmp.problem.want_dir = This side needs a folder
 cmp.problem.not_text = This file does not look like text
 cmp.problem.want_file = This side needs a file
+cmp.problem.too_large = File exceeds 128 MB; comparison stopped.
 cmp.ready = Both sides ready
 cmp.browse = Browse...
 cmp.edit.hint = Pick both sides, then open

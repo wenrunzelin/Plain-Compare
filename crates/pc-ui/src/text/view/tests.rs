@@ -1838,3 +1838,56 @@
         assert!(vm.toolbar_flags().3, "有选区 → 剪切/复制可用");
     }
 
+    /// 差异/上下文过滤下导航条滑块框跟当前差异段（V2 成熟实现移植）：
+    /// 1% / 50% / 80% 三处差异，滚到第二段时滑块框中心应在 50 附近，不再停在 1%~2%。
+    #[test]
+    fn filtered_nav_slider_follows_viewed_diff_band() {
+        let la: Vec<String> = (0..100).map(|i| format!("line {i:03}")).collect();
+        let lb: Vec<String> = (0..100)
+            .map(|i| {
+                if matches!(i, 10 | 50 | 80) {
+                    format!("line {i:03} changed")
+                } else {
+                    format!("line {i:03}")
+                }
+            })
+            .collect();
+        let ar: Vec<&str> = la.iter().map(|s| s.as_str()).collect();
+        let br: Vec<&str> = lb.iter().map(|s| s.as_str()).collect();
+        let mut a = build(&ar, &br);
+        let mut vm = ViewManager::new();
+        vm.refresh(&a, [None, None]);
+        let vp = 12usize;
+        vm.set_viewport_rows(vp);
+        assert_eq!(vm.filtered_nav_slider(vp), None, "全部模式按显示比例，不走本函数");
+        assert!(vm.set_filter(&a, TextFilter::Diff));
+        assert_eq!(vm.display_total(), 3, "差异档只剩 3 条改过行");
+        let (c0, _) = vm.filtered_nav_slider(vp).unwrap();
+        assert!((c0 - 10.0).abs() <= 1.5, "第 1 段：center={c0}");
+        vm.scroll_to(&a, 1);
+        let (c1, _) = vm.filtered_nav_slider(vp).unwrap();
+        assert!((c1 - 50.0).abs() <= 1.5, "第 2 段：center={c1}");
+        vm.scroll_to(&a, 2);
+        let (c2, _) = vm.filtered_nav_slider(vp).unwrap();
+        assert!((c2 - 80.0).abs() <= 1.5, "第 3 段：center={c2}");
+        // 上下文过滤：点击导航到中间段 → current_band 在镜头里时滑块对它
+        assert!(vm.set_filter(&a, TextFilter::Context));
+        let hit = vm.click_nav(&a, 0.5).expect("点击定位到行");
+        assert!(hit > 0);
+        if let Some(cb) = vm.current_band() {
+            let band = vm.nav().unwrap().bands[cb].clone();
+            let (c, _) = vm.filtered_nav_slider(vp).unwrap();
+            assert!(
+                (c - (band.from + band.to) as f32 / 2.0).abs() < 1.0,
+                "点击段优先：center={c} band={band:?}"
+            );
+            // 滚远使点击段离开镜头：改按「顶行 + 6 行」所在段
+            let far = vm.display_total().saturating_sub(1);
+            vm.scroll_to(&a, far);
+            let (cf, _) = vm.filtered_nav_slider(vp).unwrap();
+            assert!(
+                (cf - (band.from + band.to) as f32 / 2.0).abs() > 5.0,
+                "点击段滚出镜头后滑块应跟新视野：center={cf}"
+            );
+        }
+    }

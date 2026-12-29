@@ -15,6 +15,11 @@ pub(crate) enum AfterSave {
     ReloadVerify { doc: SessionId, sides: Vec<usize> },
     /// 关脏页：先存再关（与旧同步顺序一致：存完再关目标会话）。
     CloseSession(SessionId),
+    /// 退出脏页：先存该会话再退（写盘完成后核对它已干净，再按 flavor 续退）。
+    QuitAfterSave {
+        doc: SessionId,
+        flavor: crate::app::quit::QuitFlavor,
+    },
 }
 
 /// 一份文档在途的文本保存（按侧记；全部侧结束后取走 `after` 动作）。
@@ -22,6 +27,8 @@ pub(crate) enum AfterSave {
 pub(crate) struct PendingSaves {
     pub(in crate::text) sides: [bool; 2],
     pub(in crate::text) after: Vec<AfterSave>,
+    /// 该侧写盘进度（冻结条与退出进度页读同一份）。
+    pub(in crate::text) progress: [Option<std::sync::Arc<crate::app::work_desk::WorkProgress>>; 2],
 }
 
 impl PendingSaves {

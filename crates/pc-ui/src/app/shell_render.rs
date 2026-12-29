@@ -4,13 +4,19 @@
 use crate::*;
 
 impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // 退出暂缓：整窗只画「正在保存」进度页（无按钮、无快捷键，正常界面这一帧不铺）。
+        if self.quit.guard.pending().is_some() {
+            return self.render_quit_saving(cx);
+        }
         // 这一帧 Shell 自己（菜单栏/标签栏/地址栏/工具栏/状态栏 + 无障碍树）花了多久。
         // 单独计时是为了回答："卡顿是不是这个 Shell 太大"——它每帧都要重建一遍，
         // 而它**不该**随文件大小变（它不碰行数据）。有这两个数就不用猜。
         let t_shell = crate::trace::on().then(std::time::Instant::now);
         // 文本页刚提交的编辑/撤销/重做先写进会话日志（日志面板本帧就能看到）。
         self.sync_text_edit_log(cx);
+        // 栏脏状态 = 待保存事务：每帧同步一次挂号（脏则挂、变净/放弃/关闭则销号）。
+        crate::session::controller::sync_pending_saves(self, cx);
         // 页面活动登记：当前活动页如果变了，由该页自己的代码把页级水槽交到
         // 软件级管理器（槽里只留当前这一页；幂等，不是按键时轮询——见 `common/shortcuts.rs`）。
         self.sync_shortcut_page(cx);
@@ -300,6 +306,6 @@ impl Render for Shell {
         if let Some(t) = t_shell {
             crate::trace::took("shell.render", t);
         }
-        root
+        root.into_any_element()
     }
 }

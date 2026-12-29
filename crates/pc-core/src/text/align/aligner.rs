@@ -72,7 +72,124 @@ struct Slot {
     side: u8,
 }
 
+/// **一侧未保存编辑的转移包**（保存另一侧后重建新对齐表时，把未保存侧的编辑差量
+/// 原样交给新表继承；照 V2 `SideEditCarry` 语义，适配整篇 `Aligner`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SideEditCarry {
+    /// 侧（0/1）。
+    pub side: usize,
+    /// 被替换的原行（0 起原行号 → 新文本）；只含与新盘面不同的行。
+    pub replaced: Vec<(u64, String)>,
+    /// 被置缺/删掉的原行（0 起原行号）。
+    pub deleted: Vec<u64>,
+    /// 在锚点原行（0 起）之前插入的行；锚点 = 原行数表示文件尾。
+    pub inserted_before: Vec<(u64, Vec<String>)>,
+}
+
 impl Aligner {
+    /// **导出一侧未保存编辑**（保存另一侧后重建对齐表时取走并交给新表继承）。
+    /// 无编辑 / 侧非法 → `None`。
+    pub fn export_side_edits(&self, side: usize) -> Option<SideEditCarry> {
+        if side > 1 {
+            return None;
+        }
+        let side = side.min(1);
+        let lc = self.doc_lines[side].lines.len() as u64;
+        let view = self.get_view(0, self.table.len());
+        let mut present = vec![false; lc as usize];
+        let mut replaced: BTreeMap<u64, String> = BTreeMap::new();
+        let mut inserted: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for (idx, pair) in view.rows.iter().enumerate() {
+            let c = if side == 0 { pair.a.as_ref() } else { pair.b.as_ref() };
+            let Some(c) = c else { continue };
+            if let Some(ad) = c.addr {
+                let z0 = u64::from(ad.z.saturating_sub(1));
+                if z0 < lc {
+                    present[z0 as usize] = true;
+                    let orig = &self.doc_lines[side].lines[z0 as usize].text;
+                    if c.text != *orig {
+                        replaced.insert(z0, c.text.clone());
+                    }
+                }
+            } else {
+                // 插入行：找它后面最近的同侧原行地址作为锚点；没有 → 文件尾。
+                let mut anchor = lc;
+                for p2 in &view.rows[idx + 1..] {
+                    let c2 = if side == 0 { p2.a.as_ref() } else { p2.b.as_ref() };
+                    if let Some(c2) = c2 {
+                        if let Some(ad2) = c2.addr {
+                            anchor = u64::from(ad2.z.saturating_sub(1));
+                            break;
+                        }
+                    }
+                }
+                inserted.entry(anchor).or_default().push(c.text.clone());
+            }
+        }
+        let mut deleted: Vec<u64> = Vec::new();
+        for z0 in 0..lc {
+            if !present[z0 as usize] {
+                deleted.push(z0);
+            }
+        }
+        if replaced.is_empty() && deleted.is_empty() && inserted.is_empty() {
+            return None;
+        }
+        Some(SideEditCarry {
+            side,
+            replaced: replaced.into_iter().collect(),
+            deleted,
+            inserted_before: inserted.into_iter().collect(),
+        })
+    }
+
+    /// **继承另一侧未保存编辑**（保存一侧后重建新表时调）：把 `SideEditCarry` 重放到本表
+    /// （插入 / 替换 / 置缺），最后按关组路径做段局部重配。
+    pub fn adopt_side_edits(&mut self, carry: &SideEditCarry) {
+        let side = carry.side.min(1);
+        let lc = self.doc_lines[side].lines.len() as u64;
+        // 1) 插入：锚点从大到小插，低位原行行号保持稳定。
+        let mut ins = carry.inserted_before.clone();
+        ins.sort_by(|a, b| b.0.cmp(&a.0));
+        for (anchor, texts) in ins {
+            let base = if anchor >= lc {
+                self.table.len()
+            } else {
+                match self.row_of_orig_line(side, anchor + 1) {
+                    Some(r) => r,
+                    None => continue,
+                }
+            };
+            for (i, text) in texts.iter().enumerate() {
+                let r = self.insert_row(base + i, InsertWhere::Before);
+                let _ = self.set_row(r, side, text);
+            }
+        }
+        // 2) 替换。
+        for (z0, text) in &carry.replaced {
+            if let Some(r) = self.row_of_orig_line(side, z0 + 1) {
+                let _ = self.set_row(r, side, text);
+            }
+        }
+        // 3) 置缺。
+        for z0 in &carry.deleted {
+            if let Some(r) = self.row_of_orig_line(side, z0 + 1) {
+                let _ = self.null_row(r, side);
+            }
+        }
+        self.mark_version();
+    }
+
+    /// 原行号（1 起）→ 当前对齐行下标（扫表；整篇行数不大）。
+    fn row_of_orig_line(&self, side: usize, z1: u64) -> Option<usize> {
+        for row in 0..self.table.len() {
+            if self.side_addr(row, side).map(|a| u64::from(a.z)) == Some(z1) {
+                return Some(row);
+            }
+        }
+        None
+    }
+
     /// 一页一个（两侧行表 + 对齐表）。
     pub fn new(doc_lines: [Arc<Lines>; 2], table: AlignGrid) -> Self {
         Self {

@@ -34,6 +34,18 @@ pub const DEFAULT_HUGE_MB: u32 = 128;
 /// **本版固定 128 MB，不可修改**（界面只读、配置/导入里的其它值夹回 128）。
 pub const DEFAULT_CHUNK_MB: u32 = 128;
 
+/// 文本比较页的单侧文件上限（字节）：**128 MB**（= 本版固定的块大小）。
+///
+/// PlainCompare 的文本比较页只有整篇一条路（无分块/流式支线）：两侧都要整篇读进内存，
+/// 超过上限的文件**直接拒绝比较**（2026-12-30 搭档定，PlainCompare 独有；V2 有分块、没有这条限制）。
+/// 拒不读盘、不建文本页，只在页面上说一句话：
+/// - 打开前：路径校验给 `PathProblem::TooLarge`（`problems_of`）；
+/// - 文件门面：`FileManager` 的载入上限同取这一条线（`OpenError::TooLarge`），
+///   重载/绕过界面的调用同样守住。
+///
+/// 边界：**`== 128 MB` 仍可比较**（`s195` 的 128 MB 夹具），只有严格大于才拒绝。
+pub const TEXT_LOAD_MAX_BYTES: u64 = DEFAULT_CHUNK_MB as u64 * 1024 * 1024;
+
 /// **一次性完整载入**的上限（MB）：意愿值，默认 128。
 ///
 /// 与 [`DEFAULT_HUGE_MB`] 是两件事，别并：
@@ -78,6 +90,8 @@ pub const TAB_WIDTH_MAX: u32 = 16;
 /// **本版固定为 0（2026-12-27 搭档定）**：空白带不要了，配置里不再暴露这一项；
 /// 字段、`clamp_diff_gap`、渲染留白与 `gap_before_row` 都原样保留，将来要开回来只改这里。
 pub const DEFAULT_DIFF_GAP: u32 = 0;
+/// 编辑过程中是否保留备份（`text.keep_backup`）的出厂值：**false**（保存成功后删备份、不留）。
+pub const DEFAULT_KEEP_BACKUP: bool = false;
 /// 间距行数的上限（留白机制保留，当前[`clamp_diff_gap`]恒返回 0，不生效）。
 pub const DIFF_GAP_MAX: u32 = 10;
 
@@ -314,6 +328,9 @@ pub struct TextRules {
     /// 差异段之间的间距行数（本版固定 0，见 [`DEFAULT_DIFF_GAP`]）：段首上方留白的行数，
     /// 只管显示；字段保留是为了将来可以重新放开。
     pub diff_gap: u32,
+    /// 编辑过程中是否保留备份：false = 保存成功后删除备份（不留任何备份）；
+    /// true = 只保留一个备份文件（会话打开时的原始文件），多于一个时删除更新的。
+    pub keep_backup: bool,
 }
 
 impl Default for TextRules {
@@ -340,6 +357,7 @@ impl Default for TextRules {
             huge_warn: true,
             tab_width: DEFAULT_TAB_WIDTH,
             diff_gap: DEFAULT_DIFF_GAP,
+            keep_backup: DEFAULT_KEEP_BACKUP,
         }
     }
 }
@@ -410,6 +428,7 @@ impl TextRules {
             huge_warn: t.huge_warn,
             tab_width: Self::clamp_tab_width(t.tab_width),
             diff_gap: Self::clamp_diff_gap(DEFAULT_DIFF_GAP),
+            keep_backup: t.keep_backup,
         }
         // 配置是手改的，什么都可能有：走一遍与记录同一条收窄路径。
         .normalize()
@@ -625,6 +644,7 @@ mod tests {
             wrap_cols: 120,
             show_ws: false,
             huge_warn: false,
+            keep_backup: true,
             tab_width: 8,
             diff_gap: 0,
         };

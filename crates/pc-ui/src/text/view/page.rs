@@ -24,6 +24,10 @@ use pc_platform::page_session::{
     AttachErr, HeartbeatJob, PageSession, ReloadBatchDone, ReloadBatchJob, SaveDone, SaveJob,
 };
 use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::app::work_desk::WorkProgress;
+use pc_platform::SaveBytesSink;
 
 use super::shortcuts::TextShortcuts;
 use super::{Focus, ViewManager};
@@ -86,8 +90,15 @@ pub struct TextMenuFlags {
 pub struct TextPage {
     session: PageSession,
     view: ViewManager,
-    /// 后台文件 IO 在途（打开/重载/保存）：为真时编辑门面让位（防写盘/重读撞上编辑）。
+    /// 页级后台 IO 在途（打开/重载）：为真时编辑门面让位（防重读撞上编辑）。
     io_busy: bool,
+    /// 按侧记的保存写盘在途：两栏可以同时各存各的（菜单「保存编辑过的文件」一次存两侧），
+    /// 互不挤占；对外 `is_io_busy` 与编辑让位把任一侧在途都算进去。
+    save_busy: [bool; 2],
+    /// 保存冻结（按侧）：`Some(进度句柄)` = 该侧正在写盘——编辑冻结为只读态，
+    /// 该侧编码行居中显示「仅浏览」+ 进度条；写盘结束即清掉（恢复读写）。
+    /// 冻结期间只禁「改内容」；滚动/选择/定位走 `interact`，照常可用。
+    save_freeze: [Option<Arc<WorkProgress>>; 2],
     /// 文本比较页的页级快捷键管理器（第二站；视图页级控制器持有）。
     pub(super) shortcuts: Rc<TextShortcuts>,
     /// 重载留痕计数（按侧）：本页 `reload_as` 每侧重载次数；`reload_missing` 专计
@@ -112,6 +123,8 @@ impl TextPage {
             session,
             view,
             io_busy: false,
+            save_busy: [false, false],
+            save_freeze: [None, None],
             shortcuts: Rc::new(TextShortcuts::default()),
             reloads: [0; 2],
             reload_missing: [0; 2],
@@ -130,6 +143,8 @@ impl TextPage {
             session,
             view,
             io_busy: false,
+            save_busy: [false, false],
+            save_freeze: [None, None],
             shortcuts: Rc::new(TextShortcuts::default()),
             reloads: [0; 2],
             reload_missing: [0; 2],
@@ -178,6 +193,17 @@ impl TextPage {
     /// 视图 + 可变对齐门面一起借（**编辑动作**：`begin_edit / input_text / flush / undo ...`）。
     /// 后台文件 IO 在途时让位（编辑不落笔，避免与写盘/重读竞争）。
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut ViewManager, &mut Aligner) -> R) -> Option<R> {
+        if self.io_busy || self.save_busy[0] || self.save_busy[1] || self.has_save_freeze() {
+            return None;
+        }
+        let a = self.session.aligner_mut().ok()?;
+        Some(f(&mut self.view, a))
+    }
+
+    /// 视图 + 可变对齐门面（**非改内容动作**：滚动 / 走光标 / 选区 / 定位 / 导航点选）。
+    /// 保存冻结期间读写被禁，但这些「只是看和选」的动作必须照常可用；打开/重载页级 IO
+    /// 在途时仍让位。进入冻结前行内缓冲已被 flush，所以这些路径里的 `flush` 是空操作。
+    pub fn interact<R>(&mut self, f: impl FnOnce(&mut ViewManager, &mut Aligner) -> R) -> Option<R> {
         if self.io_busy {
             return None;
         }
@@ -185,19 +211,60 @@ impl TextPage {
         Some(f(&mut self.view, a))
     }
 
-    /// 后台 IO 在途标记（打开/重载/保存）。为真时 `edit` 让位。
+    /// 保存开始前把未落笔的行内缓冲提交掉（之后冻结期间才允许非改内容的 `interact`）。
+    pub fn flush_inline_for_save(&mut self) {
+        if let Ok(a) = self.session.aligner_mut() {
+            self.view.flush(a);
+        }
+    }
+
+    /// 后台 IO 在途标记（打开/重载）。为真时 `edit` / `interact` 让位。
     pub fn set_io_busy(&mut self, on: bool) {
         self.io_busy = on;
     }
 
     pub fn is_io_busy(&self) -> bool {
-        self.io_busy
+        self.io_busy || self.save_busy[0] || self.save_busy[1]
+    }
+
+    /// 保存开始登记该侧冻结（编辑只读 + 编码行显示「仅浏览」与进度条）。
+    pub fn begin_save_freeze(&mut self, side: usize, progress: Arc<WorkProgress>) {
+        self.save_freeze[side.min(1)] = Some(progress);
+    }
+
+    /// 一侧保存收尾：解除该侧冻结（恢复读写）。
+    pub fn end_save_freeze(&mut self, side: usize) {
+        self.save_freeze[side.min(1)] = None;
+    }
+
+    /// 清掉全部保存冻结（换表重装 / 取消）。
+    pub fn clear_save_freeze(&mut self) {
+        self.save_freeze = [None, None];
+    }
+
+    /// 任一侧冻结中（视图泵据此重绘）。
+    pub fn has_save_freeze(&self) -> bool {
+        self.save_freeze[0].is_some() || self.save_freeze[1].is_some()
+    }
+
+    /// 该侧冻结进度 `0..=1`：只反映写盘（按已处理字节 / 总字节）。该侧没冻结 → `None`。
+    pub fn freeze_fraction(&self, side: usize) -> Option<f32> {
+        let p = self.save_freeze.get(side.min(1))?.as_ref()?;
+        let (done, total) = p.snapshot();
+        if total > 0 {
+            let f = (done.min(total) as f64 / total as f64) as f32;
+            Some(f.clamp(0.0, 1.0))
+        } else {
+            Some(0.0)
+        }
     }
 
     /// 后台打开完成：整份装回准备好的 `PageSession`（换表 → 清历史/缓冲/查找 → 刷新视图）。
     pub fn install_prepared_open(&mut self, session: PageSession) {
         self.session = session;
         self.io_busy = false;
+        self.save_busy = [false, false];
+        self.clear_save_freeze();
         self.view.invalidate();
         self.sync_view();
     }
@@ -218,6 +285,8 @@ impl TextPage {
     ) -> Vec<(usize, Result<ReloadOutcome, SaveErr>)> {
         let outcomes = self.session.finish_reload_batch(done);
         self.io_busy = false;
+        self.save_busy = [false, false];
+        self.clear_save_freeze();
         let mut need_invalidate = false;
         for (side, res) in &outcomes {
             if let Ok(out) = res {
@@ -240,15 +309,31 @@ impl TextPage {
 
     /// 保存准备（主线程）：flush 行内缓冲 → 取编辑块/校验只读；写盘与重建对齐交后台。
     pub fn begin_save(&mut self, side: usize) -> Result<Option<SaveJob>, SaveErr> {
+        self.begin_save_with(side, None, false)
+    }
+
+    /// 同 [`Self::begin_save`]，并带写盘字节进度回调与「编辑过程中是否保留备份」。
+    pub fn begin_save_with(
+        &mut self,
+        side: usize,
+        on_bytes: Option<SaveBytesSink>,
+        keep_backup: bool,
+    ) -> Result<Option<SaveJob>, SaveErr> {
         if self.io_busy {
             return Err(SaveErr::Io(pc_core::IoCause::invalid("text page io busy")));
+        }
+        let s = side.min(1);
+        if self.save_busy[s] {
+            return Err(SaveErr::Io(pc_core::IoCause::invalid(
+                "text side already saving",
+            )));
         }
         if let Ok(a) = self.session.aligner_mut() {
             self.view.flush(a);
         }
-        match self.session.begin_save(side) {
+        match self.session.begin_save_with(side, on_bytes, keep_backup) {
             Ok(Some(job)) => {
-                self.io_busy = true;
+                self.save_busy[s] = true;
                 Ok(Some(job))
             }
             other => other,
@@ -256,8 +341,10 @@ impl TextPage {
     }
 
     /// 保存完成（主线程）：装回结果；成功换表刷新，失败按原口径给 `SaveNote`。
-    pub fn finish_save(&mut self, result: Result<SaveDone, SaveErr>) -> SaveNote {
-        self.io_busy = false;
+    pub fn finish_save(&mut self, side: usize, result: Result<SaveDone, SaveErr>) -> SaveNote {
+        let s = side.min(1);
+        self.save_busy[s] = false;
+        self.save_freeze[s] = None;
         match result {
             Ok(done) => {
                 let written = self.session.finish_save(done);
@@ -795,10 +882,15 @@ impl TextPage {
     /// `ViewManager::flush`（提交未落笔的行内文本；无编辑不动）→ `PageSession::save`
     /// （`getEditedDoc` → `write_blocks`）→ 视图按新事实刷新。
     pub fn save(&mut self, side: usize) -> SaveNote {
+        self.save_with_policy(side, false)
+    }
+
+    /// 同步保存（dump 模式 / 旧调用）：带 `TextRules.keep_backup` 备份策略。
+    pub fn save_with_policy(&mut self, side: usize, keep_backup: bool) -> SaveNote {
         if let Ok(a) = self.session.aligner_mut() {
             self.view.flush(a);
         }
-        let res = self.session.save(side);
+        let res = self.session.save_with_policy(side, keep_backup);
         match res {
             Ok(Some(w)) => {
                 // 写成功 = 基线前移：对齐门面已按新快照重建 → 视图换表（历史/查找清空）再刷新。
@@ -1522,7 +1614,7 @@ mod tests {
         assert!(page.is_io_busy());
         assert!(page.edit(|vm, al| vm.begin_edit(al)).is_none(), "IO 在途编辑让位");
         let done = job.run().expect("后台写盘成功");
-        let note = page.finish_save(Ok(done));
+        let note = page.finish_save(0, Ok(done));
         assert_eq!(note, SaveNote::Saved { bytes: 4 });
         assert!(!page.is_io_busy(), "完成後解锁编辑");
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "Xa\nb");
@@ -1541,4 +1633,101 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+
+    /// 保存冻结：冻结期间编辑被挡、滚动/选区可用；进度从 0 到 1；解冻恢复读写。
+    #[test]
+    fn save_freeze_blocks_edit_and_reports_progress() {
+        let d = tmp_dir("freeze");
+        let a = write(&d, "a.txt", "a\nb\nc");
+        let b = write(&d, "b.txt", "a\nb\nc");
+        let mut page = TextPage::new();
+        page.open(0, &a).unwrap();
+        page.open(1, &b).unwrap();
+        let prog = WorkProgress::new("a.txt", 200);
+        page.begin_save_freeze(0, prog.clone());
+        assert!(page.has_save_freeze());
+        assert_eq!(page.freeze_fraction(0), Some(0.0));
+        assert_eq!(page.freeze_fraction(1), None, "未保存侧不冻结");
+        // 冻结期间编辑被挡（edit 拿不到后端）
+        assert!(page.edit(|vm, al| vm.set_row_text(al, 1, 0, "y")).is_none());
+        // 冻结期间只禁「改内容」；滚动/选区这类非改内容动作走 interact 照常可用。
+        assert!(page.interact(|vm, a| vm.scroll_by(a, 1)).is_some());
+        assert!(page.interact(|vm, _a| vm.set_selection(None)).is_some());
+        let sink = prog.sink();
+        sink(100, 200);
+        let f = page.freeze_fraction(0).unwrap();
+        assert!((f - 0.5).abs() < 1e-6, "写盘一半 → 50%，实际 {f}");
+        sink(200, 200);
+        let f = page.freeze_fraction(0).unwrap();
+        assert!((f - 1.0).abs() < 1e-6, "写完 → 100%，实际 {f}");
+        page.end_save_freeze(0);
+        assert!(!page.has_save_freeze());
+        assert!(page.freeze_fraction(0).is_none());
+        assert!(page.edit(|vm, al| vm.set_row_text(al, 1, 0, "y")).is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 菜单「保存编辑过的文件」两栏都脏 → 同一拍里两侧各起一份保存作业：
+    /// 按侧记保存忙碌（不再一个页面级 io_busy 把第二侧挡成 Err），两份都落盘。
+    #[test]
+    fn both_sides_can_save_in_the_same_round() {
+        let d = tmp_dir("both_save");
+        let a = write(&d, "a.txt", "a\nb\nc\n");
+        let b = write(&d, "b.txt", "a\nb\nc\n");
+        let mut page = TextPage::new();
+        page.open(0, &a).unwrap();
+        page.open(1, &b).unwrap();
+        assert!(page
+            .edit(|vm, al| vm.set_row_text(al, 0, 0, "A"))
+            .is_some());
+        assert!(page
+            .edit(|vm, al| vm.set_row_text(al, 1, 1, "B"))
+            .is_some());
+        assert!(page.is_dirty(0) && page.is_dirty(1));
+        let j0 = page.begin_save(0).unwrap().expect("侧 0 有保存作业");
+        let j1 = page.begin_save(1).unwrap().expect("侧 1 有保存作业");
+        assert!(page.is_io_busy(), "任一侧在途都算 IO 忙");
+        assert!(page.begin_save(0).is_err(), "同侧已在写不得重复起");
+        let done0 = j0.run().expect("侧 0 写盘成功");
+        let done1 = j1.run().expect("侧 1 写盘成功");
+        assert!(matches!(page.finish_save(0, Ok(done0)), SaveNote::Saved { .. }));
+        assert!(matches!(page.finish_save(1, Ok(done1)), SaveNote::Saved { .. }));
+        assert!(!page.is_io_busy());
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "A\nb\nc\n");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "a\nB\nc\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 保存成功后的备份两档策略（默认不留；保留档只留会话打开时最早一份）。
+    #[test]
+    fn save_backup_policy_discard_and_keep() {
+        for keep in [false, true] {
+            let d = tmp_dir(if keep { "bak_keep" } else { "bak_discard" });
+            let a = write(&d, "a.txt", "v0\n");
+            let b = write(&d, "b.txt", "v0\n");
+            let mut page = TextPage::new();
+            page.open(0, &a).unwrap();
+            page.open(1, &b).unwrap();
+            page.edit(|vm, al| vm.set_row_text(al, 0, 0, "v1"))
+                .unwrap();
+            let job = page
+                .begin_save_with(0, None, keep)
+                .unwrap()
+                .expect("有作业");
+            let done = job.run().unwrap();
+            assert!(matches!(page.finish_save(0, Ok(done)), SaveNote::Saved { .. }));
+            let baks: Vec<_> = std::fs::read_dir(&d)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("a.txt.pcbak_"))
+                .collect();
+            if keep {
+                assert_eq!(baks.len(), 1, "保留档只留一份：{baks:?}");
+                assert_eq!(std::fs::read_to_string(baks[0].path()).unwrap(), "v0\n");
+            } else {
+                assert!(baks.is_empty(), "默认档保存成功后不留备份：{baks:?}");
+            }
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
 }

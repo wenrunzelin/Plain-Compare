@@ -32,7 +32,15 @@ impl FileSystem for FakeFs {
         path.starts_with("d:") || path.starts_with("f:")
     }
     fn size(&self, path: &str) -> Option<u64> {
-        path.starts_with("f:").then_some(10)
+        if path.starts_with("f:big") {
+            // 超过文本比较页单侧上限 1 字节 → 应被直接拒绝。
+            Some(pc_core::text_rules::TEXT_LOAD_MAX_BYTES + 1)
+        } else if path.starts_with("f:edge") {
+            // 正好等于上限 → 仍可比较（边界只拒严格大于）。
+            Some(pc_core::text_rules::TEXT_LOAD_MAX_BYTES)
+        } else {
+            path.starts_with("f:").then_some(10)
+        }
     }
     fn list_names(&self, _path: &str) -> Vec<String> {
         Vec::new()
@@ -138,6 +146,43 @@ fn text_page_requires_two_files() {
     // 文本页上给目录就是不合法。
     doc.set_side(&fs, Side::Right, "d:b");
     assert_eq!(doc.problem1, Some(PathProblem::WrongKind));
+}
+
+/// **PlainCompare 独有的 128 MB 上限**（V2 有分块，没有这条）：文本比较页单侧文件
+/// 超过 `TEXT_LOAD_MAX_BYTES` 直接拒绝比较——不建文本页、不读盘；正好等于上限仍可比较。
+#[test]
+fn text_page_rejects_files_over_128mb() {
+    let fs = FakeFs;
+    let mut doc = CompareDoc::new(ModuleKind::Text);
+    // 假探针：`.txt` 都算文本（大小与「像不像文本」是两条独立判断）。
+    doc.text_probe = |p: &str| p.ends_with(".txt");
+    doc.set_side(&fs, Side::Left, "f:big.txt");
+    doc.set_side(&fs, Side::Right, "f:a.txt");
+    assert_eq!(doc.problem0, Some(PathProblem::TooLarge), "超过 128 MB 直接拒绝");
+    assert_eq!(doc.problem1, None, "另一侧正常");
+    assert!(!doc.loaded(), "超限是拦路虎：不建文本页、不读盘");
+    assert_eq!(PathProblem::TooLarge.tag(), "too_large");
+    assert_eq!(
+        PathProblem::TooLarge.key(ModuleKind::Text),
+        "cmp.problem.too_large"
+    );
+
+    // 压线（正好 128 MB）仍可比较。
+    doc.set_side(&fs, Side::Left, "f:edge.txt");
+    assert_eq!(doc.problem0, None, "== 上限不算超");
+    assert!(doc.loaded());
+
+    // 超限的一侧不再被探成「不像文本」（TooLarge 不被 NotText 盖住）。
+    doc.set_side(&fs, Side::Left, "f:big.exe");
+    assert_eq!(doc.problem0, Some(PathProblem::TooLarge));
+}
+
+/// 上限是**文本比较页独有**的：文件夹比较页对同一批大文件照常可用（大文件哈希比较是允许的）。
+#[test]
+fn folder_page_has_no_128mb_limit() {
+    let fs = FakeFs;
+    let (l, r) = CompareDoc::problems_of(&fs, ModuleKind::Folder, "f:big.txt", "f:a.txt", |_| false);
+    assert_eq!((l, r), (None, None));
 }
 
 #[test]

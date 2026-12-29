@@ -18,7 +18,7 @@
 /// **对齐模块门面**（B 组逐个补 A/B/D 能力；唯一对外名字）。
 mod aligner;
 
-pub use aligner::{Aligner, AlignerSnapshot};
+pub use aligner::{Aligner, AlignerSnapshot, SideEditCarry};
 
 mod inline;
 /// 整篇对齐状态（PlainCompare：行表 + 对齐表，只对外给 `ViewData`）。

@@ -55,6 +55,9 @@ pub struct FileManager {
     lines: Arc<Lines>,
     rev: u64,
     facts_rev: u64,
+    /// 本侧文件的载入上限（字节）：打开时给定，重载同样守住。
+    /// 超过它直接 `OpenError::TooLarge`（PlainCompare 文本比较页只有整篇一条路）。
+    cap: u64,
     /// 只在测试里给定：不真读盘（见 [`FileManager::from_parts`]）。
     in_memory: bool,
 }
@@ -62,9 +65,20 @@ pub struct FileManager {
 impl FileManager {
     /// 打开：读、解码、切行、出事实。整篇读（PlainCompare 没有分块文件）。
     ///
+    /// 上限取文本比较页的单侧上限 [`pc_core::text_rules::TEXT_LOAD_MAX_BYTES`]（128 MB）；
+    /// 想要别的上限走 [`Self::open_with_cap`]（会话可按自己的设置给）。
+    ///
     /// 失败给结构化的 [`OpenError`]（编号 + 文案键 + 参数），界面按 `AppError::msg` 渲染。
     pub fn open(path: &str) -> Result<Self, OpenError> {
-        let o = crate::format::open_file_with_cap(path, u64::MAX)?;
+        Self::open_with_cap(path, pc_core::text_rules::TEXT_LOAD_MAX_BYTES)
+    }
+
+    /// 同 [`Self::open`]，但载入上限由调用方给（= 本会话的 `text.chunk_mb` 字节数）。
+    ///
+    /// 上限收在文件门面这一处：超过 `cap` 的文件在 `std::fs::metadata` 之后立刻
+    /// `TooLarge`，**不会**进 `std::fs::read`（130 MB 的文件不该先读进来再报错）。
+    pub fn open_with_cap(path: &str, cap: u64) -> Result<Self, OpenError> {
+        let o = crate::format::open_file_with_cap(path, cap)?;
         let meta = FileMeta {
             path: path.to_string(),
             plugin: o.plugin.to_string(),
@@ -82,6 +96,7 @@ impl FileManager {
             lines: Arc::new(o.lines),
             rev: 1,
             facts_rev: 1,
+            cap,
             in_memory: false,
         })
     }
@@ -103,6 +118,7 @@ impl FileManager {
             lines: Arc::new(lines),
             rev: 1,
             facts_rev: 1,
+            cap: pc_core::text_rules::TEXT_LOAD_MAX_BYTES,
             in_memory: true,
         }
     }
@@ -173,7 +189,8 @@ impl FileManager {
         let fresh = if self.in_memory {
             None
         } else {
-            Some(Self::open(&self.path)?)
+            // 重读守同一条上限：外部把文件换成超大后重载同样拒绝（不整篇读进来）。
+            Some(Self::open_with_cap(&self.path, self.cap)?)
         };
         let changed = match &fresh {
             Some(f) => f.facts != old_facts,
@@ -226,6 +243,17 @@ impl FileManager {
     /// - 整篇文件只有第 1 块：把 `content` 按打开时判定的编码编成字节 → 原子写；
     /// - 块号不是 1（分块写回）→ 明确报错（PlainCompare 未实现毛刺拼块）。
     pub fn write_blocks(&mut self, blocks: &[(u32, String)]) -> Result<Option<Written>, OpenError> {
+        self.write_blocks_with(blocks, false, None)
+    }
+
+    /// 保存写盘（带「编辑过程中是否保留备份」与写盘字节进度）：
+    /// 原文件先留 `<名>.pcbak_<纯数字>`，写成功后按策略删光/只留最早一份（见 `backup_policy`）。
+    pub fn write_blocks_with(
+        &mut self,
+        blocks: &[(u32, String)],
+        keep_backup: bool,
+        on_bytes: Option<&crate::SaveBytesSink>,
+    ) -> Result<Option<Written>, OpenError> {
         if blocks.is_empty() {
             return Ok(None);
         }
@@ -240,8 +268,17 @@ impl FileManager {
         let encoded = crate::text_load::encode(content, enc, self.facts.codepage)
             .map_err(OpenError::SaveUnsupported)?;
         if !self.in_memory {
-            crate::paths::atomic_write_bytes(Path::new(&self.path), &encoded)
-                .map_err(|e| OpenError::WriteFailed(pc_core::IoCause::new(&e)))?;
+            crate::backup_policy::write_with_backup_policy(
+                Path::new(&self.path),
+                &encoded,
+                keep_backup,
+                on_bytes,
+            )
+            .map_err(|e| OpenError::WriteFailed(pc_core::IoCause::new(&e)))?;
+        } else if let Some(cb) = on_bytes {
+            let n = encoded.len() as u64;
+            cb(0, n);
+            cb(n, n);
         }
         // 写进去的就是"现在这一版"：行表与事实一起换。
         let new_lines = Lines::split(content);

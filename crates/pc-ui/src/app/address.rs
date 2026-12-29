@@ -101,7 +101,10 @@ impl Shell {
         if let Some(p) = problem.filter(|p| {
             matches!(
                 p,
-                PathProblem::Empty | PathProblem::Missing | PathProblem::WrongKind
+                PathProblem::Empty
+                    | PathProblem::Missing
+                    | PathProblem::WrongKind
+                    | PathProblem::TooLarge
             )
         }) {
             self.show_prompt(
@@ -179,7 +182,10 @@ impl Shell {
         if let Some(p) = problem.filter(|p| {
             matches!(
                 p,
-                PathProblem::Empty | PathProblem::Missing | PathProblem::WrongKind
+                PathProblem::Empty
+                    | PathProblem::Missing
+                    | PathProblem::WrongKind
+                    | PathProblem::TooLarge
             )
         }) {
             // 路径框保持编辑态、文字不动（用户可以直接改）；焦点本来就在框里，

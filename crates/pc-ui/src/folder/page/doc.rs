@@ -35,6 +35,12 @@ pub(crate) enum PathProblem {
     /// 只提示、不阻断：探测是从宽的（老 GBK 文本也会有一两个坏字节），
     /// 真拦下来会让"我就要看这个文件"的用户卡死在这里没法往下走。
     NotText,
+    /// 文本比较一侧文件**超过单侧上限 128 MB**（`pc_core::text_rules::TEXT_LOAD_MAX_BYTES`）。
+    ///
+    /// PlainCompare 文本比较页只有整篇一条路（无分块），超限不读盘、不比，直接拒绝：
+    /// 打开前在这里拦（页面一句话），文件门面 `FileManager` 同守（重载/绕过界面）。
+    /// **阻断**——与 `NotText` 不同，它是真的打不开（卡死/占满内存），不是"看着不像"。
+    TooLarge,
 }
 
 impl PathProblem {
@@ -47,6 +53,7 @@ impl PathProblem {
                 _ => keys::CMP_PROBLEM_WANT_DIR,
             },
             Self::NotText => keys::CMP_PROBLEM_NOT_TEXT,
+            Self::TooLarge => keys::CMP_PROBLEM_TOO_LARGE,
         }
     }
 
@@ -57,6 +64,7 @@ impl PathProblem {
             Self::Missing => "missing",
             Self::WrongKind => "wrong_kind",
             Self::NotText => "not_text",
+            Self::TooLarge => "too_large",
         }
     }
 }
@@ -342,14 +350,26 @@ impl CompareDoc {
                 l = Some(PathProblem::WrongKind);
                 r = Some(PathProblem::WrongKind);
             } else if kind == ModuleKind::Text {
-                // 两侧都是文件，再问一句"能不能当文本"。
+                // 先看大小：PlainCompare 文本比较页只有整篇一条路，单侧超过上限（128 MB）
+                // 直接拒绝比较（不读盘、不建文本页）。上限与文件门面 `FileManager` 同源
+                // （`TEXT_LOAD_MAX_BYTES`），两边判出来必须是同一个结论；`== 上限`仍可比较。
+                let limit = pc_core::text_rules::TEXT_LOAD_MAX_BYTES;
+                let over = |path: &str| fs.size(path).is_some_and(|n| n > limit);
+                if over(left) {
+                    l = Some(PathProblem::TooLarge);
+                }
+                if over(right) {
+                    r = Some(PathProblem::TooLarge);
+                }
+                // 两侧都是文件，再问一句"能不能当文本"（已经超限的一侧不再探：
+                // 它缺的是一张票不是文本判定，别把 TooLarge 盖成 NotText）。
                 // 判据与启动落点同一份（`text_probe`）：启动时两个 .exe 会被送去
                 // 文件夹比较页，编辑窗里也必须给出同一句话，否则同一个选择
                 // 换个入口就得到两种结果。
-                if !text_probe(left) {
+                if l.is_none() && !text_probe(left) {
                     l = Some(PathProblem::NotText);
                 }
-                if !text_probe(right) {
+                if r.is_none() && !text_probe(right) {
                     r = Some(PathProblem::NotText);
                 }
             }
@@ -430,12 +450,18 @@ impl CompareDoc {
     /// 两侧都可用。**这是唯一的"能不能往下走"判据**，别在别处另写一套。
     ///
     /// `NotText` 不算拦路虎：它只是提醒"这文件看着不像文本"，用户可以坚持打开
-    /// （老编码文件、被误判的二进制都属于这一类）。
+    /// （老编码文件、被误判的二进制都属于这一类）；`TooLarge` 是拦路虎——超 128 MB
+    /// 的文本整篇载入不了，不打开。
     pub(crate) fn loaded(&self) -> bool {
         let blocks = |p: Option<PathProblem>| {
             matches!(
                 p,
-                Some(PathProblem::Empty | PathProblem::Missing | PathProblem::WrongKind)
+                Some(
+                    PathProblem::Empty
+                        | PathProblem::Missing
+                        | PathProblem::WrongKind
+                        | PathProblem::TooLarge
+                )
             )
         };
         !self.probing && !blocks(self.problem0) && !blocks(self.problem1)

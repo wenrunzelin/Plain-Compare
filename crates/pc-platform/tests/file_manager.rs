@@ -70,3 +70,37 @@ use pc_platform::file_manager::FileManager;
         let r3 = m.reload_as(1, pc_core::text::contract::ReloadReason::ExternalChange).unwrap();
         assert_eq!((r3.note.side, r3.note.reason), (1, pc_core::text::contract::ReloadReason::ExternalChange));
     }
+    /// 超限的文件在门面上直接 TooLarge（不读盘）：`open_with_cap` 单调验字节数/上限；
+    /// 重载也守同一条上限（外部把文件换大后同样拒读、旧快照还在）。
+    #[test]
+    fn open_and_reload_over_cap_are_too_large() {
+        let p = temp_file("overcap", "a\nbcd");
+        let path = p.to_str().unwrap();
+        // 5 字节文件：上限 4 → TooLarge；上限 5（正好）→ 放行。
+        match FileManager::open_with_cap(path, 4) {
+            Err(pc_platform::format::OpenError::TooLarge { bytes, limit }) => {
+                assert_eq!((bytes, limit), (5, 4));
+            }
+            other => panic!("expected TooLarge, got {:?}", other.err()),
+        }
+        assert!(FileManager::open_with_cap(path, 5).is_ok());
+
+        // 重载守打开时的上限：5 字节放行打开，写成 6 字节后重载 → TooLarge，旧快照不动。
+        let mut m = FileManager::open_with_cap(path, 5).unwrap();
+        std::fs::write(&p, "abcdef").unwrap();
+        let e = m.reload().unwrap_err();
+        assert!(matches!(
+            e,
+            pc_platform::format::OpenError::TooLarge { bytes: 6, limit: 5 }
+        ));
+        assert_eq!(m.lines().lines[0].text, "a", "拒读后旧快照还在");
+    }
+
+    /// 默认入口的上限就是 128 MB（文本比较页口径），不是 u64::MAX。
+    #[test]
+    fn default_open_cap_is_128mb() {
+        assert_eq!(pc_core::text_rules::TEXT_LOAD_MAX_BYTES, 128 * 1024 * 1024);
+        // 小文件照常走默认入口（不被误伤）。
+        let p = temp_file("defaultcap", "ok");
+        assert!(FileManager::open(p.to_str().unwrap()).is_ok());
+    }

@@ -418,7 +418,7 @@ pub fn run(opts: StartupOptions) -> RunOutcome {
             );
             // 页面数据按会话号对齐：栈已经在上面的循环里建好，这里只是挂上内容。
             shell.diag_save_confirm = diag_save_confirm;
-            shell.session.replace_docs(restored);
+            crate::session::controller::restore_docs(&mut shell, restored);
             // 剪贴板引用计数 = 开着的文件夹比较页数（启动恢复的会话也算）。
             let folder_docs = shell
                 .session.docs()

@@ -80,7 +80,7 @@ pc-app → pc-ui → pc-platform → pc-core
 `CompareDoc`/`FolderView` 字段 `pub(in crate::folder)`（session/text/foundation 编译期不可直读，
 只经文档页门面方法）。`session_shell.rs` 只留薄转发，`CompareDoc` 现场修改收进 `apply_open_*/apply_edit_update/set_*`。
 
-文本比较页只有**整篇一条路**（无分块/流式支线）；文件读写全部异步（见「文件操作一律异步」）。
+文本比较页只有**整篇一条路**（无分块/流式支线）；单侧超过 128 MB 直接拒绝比较（见「文本比较页 128 MB 上限」）；文件读写全部异步（见「文件操作一律异步」）。
 
 ## 错误码
 
@@ -176,6 +176,18 @@ pc-app → pc-ui → pc-platform → pc-core
 块大小同时决定地址粒度、扫描网格、驻留预算（128 → 单侧驻留 3 块 384 MB），放开要等下一版。
 「编辑改动占用的内存上限（`text.dirty_budget_mb`）」= 编辑时改过的行必须留在内存里（块被逐出后靠它把改动盖回去），
 占用随改动量涨、与文件大小无关；两侧池化共享，8..=1024 MB 默认 128，撞线提示保存（可继续编辑并在本次后自动保存）。
+
+**文本比较页 128 MB 上限（2026-12-30 定；PlainCompare 独有，V2 有分块没有这条限制）**：文本比较页只有整篇一条路，
+单侧文件**严格大于 128 MB**（`pc_core::text_rules::TEXT_LOAD_MAX_BYTES = DEFAULT_CHUNK_MB × 1 MiB`）直接拒绝比较，
+不读盘、不建文本页；正好等于 128 MB 仍可比较（`s195` 夹具）。两层同守同一条线：
+- 前置校验：`CompareDoc::problems_of`（仅 `ModuleKind::Text`）用 `FileSystem::size` 判，超限给 `PathProblem::TooLarge`
+  （dump tag `too_large`；文案键 `cmp.problem.too_large`，内嵌语言文件与顶层 `lang/` 同步）；`loaded()` 把 `TooLarge`
+  当拦路虎；超限的一侧不再被探成 `NotText`（不覆盖）；地址栏提交遇它弹提示不落盘；文本页 blocked 先显示硬阻断
+  （含 TooLarge）再显示 `NotText`。文件夹比较页不受此限（大文件哈希比较照常）。
+- 文件门面：`PageSession` 存 `load_cap`（`with_settings` 取 `text.chunk_mb` 字节数，`new()` 取默认常量），
+  `PageSession::open` 交 `FileManager::open_with_cap`；`FileManager` 记住 cap，`reload_as` 同守
+  （外部把文件换大后重载也是 `OpenError::TooLarge`，旧快照不动）；超限在 `std::fs::metadata` 之后立即返回，
+  不进 `std::fs::read`（`FileManager::open` 默认入口同取 128 MB，不再是 `u64::MAX`）。
 
 **TAB 宽度与差异段间距（2026-12-20 实现；2026-12-27 差异段间距固定 0）**：两项都是**显示层**口径，不改对齐/编辑/文件——
 `text.tab_width`（1..=16 默认 4，旧层 OPT-E-11）在全局 `TextSettings`（选项页「文本比较」一行，步进）与会话 `TextRules`
@@ -470,24 +482,32 @@ CommandContext    此刻能不能按   选中集 + 本侧     动态，随用户
 | 展开集 | 不动 | 补严格祖先，把结果摊给用户看 |
 | 谁用 | 对齐类：剪切 / 复制 / 粘贴 / 删除 / 重命名 | 同步类：复制到 X 侧 |
 
-**对齐类选中文件夹的现行口径（2026-12-23 搭档定）**：目录行仍可选中，表示"操作它下面
-**符合当前视图过滤器**的文件"；删除 / 剪切 / 复制 / 同步复制统一走
-`folder/ops/visible_targets::resolve`，只产出文件条目。**折叠只是展开态，不算过滤**：
-文件夹下被折叠/未展平的匹配文件同样纳入，按完整树快照（`doc.tree.root()`）+ `ViewFilter`
-遍历，不拿展平的 `doc.rows` 当候选；被过滤器隐藏的相同文件不算。不再把选中目录整棵递归
-交给执行层。删除或剪切成功后，候选目录链按深到浅用 `remove_dir` 清理（非空自然失败，
-不会误删仍含隐藏文件的目录）；解析后没有文件时提示「没有文件被选中」，不执行空操作。
-预演/确认/执行消费同一份文件清单 + 空目录候选（`DeleteArgs` / `PasteArgs` / `AlignJob`
-的 `prune_dirs`）。
+**对齐类选中文件夹的现行口径（2026-12-30 按实测修正；2026-12-23「隐藏的相同文件不动」仍有效）**：
+删除 / 剪切 / 复制 / 同步复制统一走 `folder/ops/visible_targets::resolve`。
+**折叠只是展开态，不算过滤**：按完整树快照（`doc.tree.root()`）+ `ViewFilter` 遍历，
+不拿展平的 `doc.rows` 当候选。选中的目录行分两种（**选中文件夹本身也是操作对象**）：
+
+- **内容全可见**（该目录下本侧存在的文件全部命中当前过滤器；空文件夹天然满足）→
+  产出**目录条目** `RowRef { rel, is_dir: true }`，整棵交给执行层：删除统计并删掉目录
+  本身与其中文件/子目录（空文件夹可删，不再提示「没有文件被选中」）；同步复制建出
+  目录并把「目录数」报进统计（空文件夹也复制）；剪切/复制进剪贴板以目录为单位；
+- **有文件被过滤器隐藏** → 不能整棵交付（会连隐藏文件一起删/搬），退回逐文件：只产出
+  命中过滤器的可见文件 + 目录清理候选链（`prune_dirs`），执行后按深到浅 `remove_dir`
+  清理真正变空的目录（非空自然失败，隐藏文件保住目录）；解析后没有任何条目才提示
+  「没有文件被选中」，不执行空操作。
+- 预演/确认/执行消费同一份目录/文件条目 + 空目录候选（`DeleteArgs` / `PasteArgs` /
+  `AlignJob` 的 `prune_dirs`）。
+- 判据：`visible_targets::tests`（空文件夹、无隐藏文件的目录、折叠 + 过滤器、嵌套目录条目）。
 
 **目标集只有一套模型，各入口不许各自再判一次**：不论选中行是点选、`Ctrl`/`Shift`、
-框选、`Ctrl+A` 还是算法落选（文件 / 目录行、折叠或展开），"这次操作对哪些文件动手"
-一律由 `visible_targets::resolve` 给出：**整树 ∩ 当前视图过滤器 → 展开选中目录 →
-只留操作侧存在的文件**（`overlaps_clip` 同属该模块，供粘贴落点判断用）。
-粘贴落点也不能另写一套"选中目录在不在剪贴板里"的判据——剪贴板存的是展开后的文件
-（目录不进剪贴板），复制目录后保持选中直接粘贴时，选中的是这些文件的**祖先目录**；
-`overlaps_clip` 必须同时认「等于某项 / 在剪贴板项之下 / 是剪贴板项的祖先目录」，
-否则会被当成"粘进自己"，文件落回原位全部 Blocked，确认框统计成 `新建文件 0 个`。
+框选、`Ctrl+A` 还是算法落选（文件 / 目录行、折叠或展开），"这次操作对哪些条目动手"
+一律由 `visible_targets::resolve` 给出：**整树 ∩ 当前视图过滤器 → 全可见的选中目录
+整棵成目录条目、其余展开成可见文件 → 只留操作侧存在的项**（`overlaps_clip` 同属该模块，
+供粘贴落点判断用）。剪贴板里可能是目录条目（全可见时）也可能是展开后的文件（有隐藏文件时）。
+粘贴落点也不能另写一套"选中目录在不在剪贴板里"的判据——复制目录后保持选中直接粘贴时，
+选中的是同一棵树 / 这些文件的**祖先目录**；`overlaps_clip` 必须同时认「等于某项 /
+在剪贴板项之下 / 是剪贴板项的祖先目录」，否则会被当成"粘进自己"，文件落回原位全部
+Blocked，确认框统计成 `新建文件 0 个`。
 
 **判据一句话**：这段代码里有"目录算不算"吗？有 → 业务层各留一份；没有 → 地基只准一份。
 别让地基认识 `SelectMode`，也别让业务选择去调 `select_all_side`。
@@ -1897,7 +1917,7 @@ rescan 分支）。重扫出来的节点若自己就是某个 `parents` 键（`p
 - 操作前提示：复制确认框 `overwritten > 0` 时红字（混合批次：整批不撤销、建议分批），清单分栏 `新增文件数（本可撤销）N：…` / `覆盖文件数（不可撤销）M：…`；粘贴确认框给一步撤销提示；删除确认框按 `has_unavailable` 与档位区分「可还原」/「含永久删除，整批不撤销」。
 - 撤销走同一条回填链：`undo_last_file_op` → `execute_undo` → `OpReport::from_undo` → `deliver_op_report` → 控制器 `AfterOp` 局部刷新（`affected` 记**条目自身 rel**；顶层条目只给父目录 `""` 会被 `refresh_scoped` 折成「没有要刷的」），不可行回退全量。成功/部分成功 `changed=true` 清记录；被计划拦下 `changed=false` 保留记录并弹原因。
 - 写槽与结果窗分派：撤销与复制/粘贴共用 `WriteSlot`；结果窗是独立模态窗口，只认 `Enter`/`Esc` 与不带 Ctrl/Alt 的按钮字母键（`C/Y/N/D/X`），不接收 `Ctrl+Z`；它开着时主窗被系统模态禁用、不接收任何快捷键。结果窗关闭（手动关，或 `ui.hide_result_dialogs = true` 时干净结果自动关）即随 `Drop` 归还票据，回到主窗按 `Ctrl+Z` 由三站分派到 `UndoFileOp`。
-- 判据：`file_undo::tests` 12 项、`folder::ops` 3 项、控制器单步槽 1 项，另有 3 项锁定「撤销是操作组第一项 / 撤销只在文件夹页第二站 / 结果窗按钮键不吃 Ctrl+Z」；真路径 `tools/criteria/file_undo_verify.py` 39 项；`cargo test --workspace` 1527 passed。
+- 判据：`file_undo::tests` 12 项、`folder::ops` 3 项、控制器单步槽 1 项，另有 3 项锁定「撤销是操作组第一项 / 撤销只在文件夹页第二站 / 结果窗按钮键不吃 Ctrl+Z」；真路径 `tools/criteria/file_undo_verify.py` 39 项；`cargo test --workspace` 1553 passed。
 
 ## 文本页：纯置缺 / 删行也算脏，保存必须删掉原行（2026-12-27）
 

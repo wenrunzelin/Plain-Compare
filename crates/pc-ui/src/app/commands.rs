@@ -646,7 +646,7 @@ mod tests {
             .collect();
         for want in [
             "text_reload",
-            "text_save",
+            "text_save_edited",
             "text_copy_to_right",
             "text_copy_to_left",
             "next_difference",
@@ -657,6 +657,11 @@ mod tests {
                 "文本页菜单里少了 {want}（现有 {text_items:?}）"
             );
         }
+        // 菜单里不再有「保存」一条：Ctrl+S 走鼠标落点所在栏，菜单项是「保存编辑过的文件」。
+        assert!(
+            !text_items.contains(&"text_save"),
+            "Ctrl+S 的保存命令不该再占菜单项（现有 {text_items:?}）"
+        );
 
         // 主页的空组没有意义（主页没有待接的骨架）。
         for (group, _) in t.menu_groups(MenuPage::Home) {

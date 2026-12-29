@@ -935,6 +935,8 @@ pub mod keys {
     /// 文本比较选了一个不像文本的文件（只提示，不拦）。
     pub const CMP_PROBLEM_NOT_TEXT: &str = "cmp.problem.not_text";
     pub const CMP_PROBLEM_WANT_FILE: &str = "cmp.problem.want_file";
+    /// 文本比较一侧文件超过单侧上限（128 MB）：直接拒绝比较（不读盘、不建文本页）。
+    pub const CMP_PROBLEM_TOO_LARGE: &str = "cmp.problem.too_large";
     pub const CMP_READY: &str = "cmp.ready";
     /// 地址栏每行的「浏览…」按钮。
     pub const CMP_BROWSE: &str = "cmp.browse";
@@ -1394,6 +1396,10 @@ pub mod keys {
     pub const CMD_TEXT_GOTO: &str = "cmd.text_goto";
     /// 保存这一侧的文件（复制改的是内存，落盘要靠它）。
     pub const CMD_TEXT_SAVE: &str = "cmd.text_save";
+    /// 保存冻结期间编码行居中显示的提示（与文件只读/读写状态用词区分）。
+    pub const TXT_VIEW_ONLY: &str = "txt.view_only";
+    /// 主菜单「文件 → 保存编辑过的文件」：两栏哪栏脏存哪栏（不占快捷键）。
+    pub const CMD_TEXT_SAVE_EDITED: &str = "cmd.text_save_edited";
     pub const CMD_TEXT_UNDO: &str = "cmd.text_undo";
     pub const CMD_TEXT_CUT: &str = "cmd.text_cut";
     pub const CMD_TEXT_COPY: &str = "cmd.text_copy";
@@ -1597,6 +1603,22 @@ pub mod keys {
     /// 切成可编辑之后的一句提示（改动记在内存里）。
     pub const TXT_EDITABLE_ON: &str = "txt.editable_on";
     /// 关掉带未保存改动的文本页前那一问（是=存完再关，否=直接关，取消=不关）。
+    /// 退出暂缓时记进日志的一行（正在保存，保存完成后退出）。
+    pub const TXT_QUIT_WAIT_SAVES: &str = "txt.quit_wait_saves";
+    /// 退出进度页标题：正在保存，保存完成后自动退出。
+    pub const TXT_QUIT_SAVE_TITLE: &str = "txt.quit_save.title";
+    /// 退出进度页说明。
+    pub const TXT_QUIT_SAVE_BODY: &str = "txt.quit_save.body";
+    /// 退出进度页：总字节未知时的不定态文字。
+    pub const TXT_QUIT_SAVE_UNKNOWN: &str = "txt.quit_save.unknown";
+    /// 退出脏页确认框标题。
+    pub const TXT_QUIT_DIRTY_TITLE: &str = "txt.quit_dirty.title";
+    /// 退出脏页确认框正文。
+    pub const TXT_QUIT_DIRTY_BODY: &str = "txt.quit_dirty.body";
+    /// 关脏页选了保存、但保存失败：不关会话（改动还在）。
+    pub const TXT_CLOSE_SAVE_FAILED: &str = "txt.close_save_failed";
+    /// 退出脏页选了保存、但保存失败：不退出软件（改动还在）。
+    pub const TXT_QUIT_SAVE_FAILED: &str = "txt.quit_save_failed";
     pub const TXT_DIRTY_CLOSE_TITLE: &str = "txt.dirty_close.title";
     pub const TXT_DIRTY_CLOSE_BODY: &str = "txt.dirty_close.body";
     /// 选项页里那一行（与对话框上的「不再提示」是同一个开关）。

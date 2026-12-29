@@ -194,33 +194,11 @@ impl Shell {
         if self.session.at_home() {
             return;
         }
-        if let Some(path) = self.dirty_text_path(cx) {
-            let id = self.session.active();
-            match self.diag_save_confirm {
-                // 诊断直答：是 = 先存再关（保存异步：写完再关），否 = 不存直接关。
-                Some(true) => {
-                    let _ = self.save_dirty_text_sides_then(
-                        crate::text::shell_state::AfterSave::CloseSession(id),
-                        cx,
-                    );
-                }
-                Some(false) => self.close_session_unguarded(id, cx),
-                None => {
-                    let req = pc_core::prompt::PromptRequest::confirm(
-                        keys::TXT_DIRTY_CLOSE_TITLE,
-                        keys::TXT_DIRTY_CLOSE_BODY,
-                    )
-                    .with_note(path);
-                    self.prompt_action = Some(crate::PromptAction::CloseDirty(id));
-                    self.show_prompt(req, cx);
-                }
-            }
-            return;
-        }
-        self.close_session_unguarded(self.session.active(), cx);
+        let id = self.session.active();
+        crate::session::controller::request_close_session(self, id, cx);
     }
 
-    /// 关会话（**不**过脏页闸门）。`close_active_session` 与提示回答之后走它。
+    /// 关会话（**不**过脏页闸门）。已确认保存/放弃与内部收尾走它。
     pub(crate) fn close_session_unguarded(
         &mut self,
         id: pc_core::command::SessionId,
@@ -229,12 +207,7 @@ impl Shell {
         if self.session.at_home() {
             return;
         }
-        let _ = id;
-        // **转给 `close_session`，不要自己再写一遍 pop + retain。**
-        //
-        // 两条路各写一份"关闭"的结果是：一边加了归档、另一边没有，而菜单里
-        // 「关闭会话」走的正是这一条——归档功能看着做了，实际永远不触发（踩过）。
-        self.close_session(id, cx);
+        self.close_session_now(id, cx);
     }
 
     /// 新建会话的规则起点：全局默认配置 → `SessionRules`。

@@ -331,6 +331,9 @@ pub struct TextSettings {
     /// 勾了「不再提示」就置 false，**与阈值分开存**：用户想的是"别每次都问我"，
     /// 不是"把阈值调大到我的文件之上"——后者会让下次更大的文件也不提示。
     pub huge_warn: bool,
+    /// 编辑过程中是否保留备份（`text.keep_backup`）：默认 false（保存成功后删备份、不留）；
+    /// true = 只保留一个（会话打开时的原始文件），多于一个时删除更新的。
+    pub keep_backup: bool,
 }
 
 impl Default for TextSettings {
@@ -365,6 +368,7 @@ impl Default for TextSettings {
             wrap_cols: 0,
             tab_width: crate::text_rules::DEFAULT_TAB_WIDTH,
             dirty_budget_mb: crate::text_rules::DEFAULT_DIRTY_BUDGET_MB,
+            keep_backup: crate::text_rules::DEFAULT_KEEP_BACKUP,
         }
     }
 }
@@ -1054,6 +1058,7 @@ impl Settings {
             ("text.ignore_eol", self.text.ignore_eol.to_string()),
             ("text.pair_min", self.text.pair_min.to_string()),
             ("text.huge_warn", self.text.huge_warn.to_string()),
+            ("text.keep_backup", self.text.keep_backup.to_string()),
             ("text.show_ws", self.text.show_ws.to_string()),
             ("text.wrap_cols", self.text.wrap_cols.to_string()),
             ("text.tab_width", self.text.tab_width.to_string()),
@@ -1509,10 +1514,10 @@ theme = ""
     #[test]
     fn flatten_covers_every_documented_key() {
         let flat = Settings::default().flatten();
-        // 48 项：format + ui×12（含 datetime_format / theme_autosave_on_apply）+ file_ops×3
-        // + diff×8 + text×16（含 chunk_mb / whole_load_mb / dirty_budget_mb / pair_min /
-        // tab_width；差异段间距已从配置移除）+ window×3 + session×2 + log×3。主题表 `themes` 不进 flatten（同 keymap）。
-        assert_eq!(flat.len(), 48, "登记项数变了就同步文档");
+        // 49 项：format + ui×12 + file_ops×3 + diff×8 + text×17（含 chunk_mb / whole_load_mb /
+        // dirty_budget_mb / pair_min / tab_width / keep_backup；差异段间距已从配置移除）
+        // + window×3 + session×2 + log×3。主题表 `themes` 不进 flatten（同 keymap）。
+        assert_eq!(flat.len(), 49, "登记项数变了就同步文档");
         for (k, _) in &flat {
             assert!(!k.is_empty());
         }

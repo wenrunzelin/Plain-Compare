@@ -291,18 +291,24 @@ impl Shell {
                     if let Some(view) = doc.text_view() {
                         AnyView::from(view).into_any_element()
                     } else {
-                        let blocked = [doc.problem0(), doc.problem1()]
-                            .into_iter()
-                            .flatten()
-                            .find(|p| {
-                                matches!(
-                                    p,
-                                    PathProblem::Missing
-                                        | PathProblem::WrongKind
-                                        | PathProblem::NotText
-                                )
-                            })
-                            .map(|p| self.i18n.t(p.key(doc.kind())).to_string());
+                        // 硬阻断（缺路径/类型不对/超 128 MB）优先于「看着不像文本」的提醒：
+                        // 一侧超限、另一侧不像文本时，要显示的是真正拦住打开的那一条。
+                        let pick = |want: fn(&PathProblem) -> bool| {
+                            [doc.problem0(), doc.problem1()]
+                                .into_iter()
+                                .flatten()
+                                .find(|p| want(p))
+                        };
+                        let blocked = pick(|p| {
+                            matches!(
+                                p,
+                                PathProblem::Missing
+                                    | PathProblem::WrongKind
+                                    | PathProblem::TooLarge
+                            )
+                        })
+                        .or_else(|| pick(|p| matches!(p, PathProblem::NotText)))
+                        .map(|p| self.i18n.t(p.key(doc.kind())).to_string());
                         div()
                             .flex_1()
                             .w_full()

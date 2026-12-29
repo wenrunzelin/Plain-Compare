@@ -457,6 +457,13 @@ pub const SPECS: &[OptionSpec] = &[
         kind: ValueKind::Bool,
         owner: OWNER_TEXT,
     },
+    // 编辑过程中是否保留备份：false = 保存成功后删除备份（不留任何备份）；
+    // true = 只保留一个（会话打开时的原始文件），多于一个时删除更新的备份。
+    OptionSpec {
+        key: "text.keep_backup",
+        kind: ValueKind::Bool,
+        owner: OWNER_TEXT,
+    },
     // 扩展名列表：多行编辑框里一行一个，落盘是分号分隔的规范形。
     // 上限 2000 字符够放三百来个扩展名；再长就该考虑"整名匹配"了。
     OptionSpec {
@@ -654,6 +661,7 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
                 "text.ignore_case" => settings.text.ignore_case = b,
                 "text.ignore_eol" => settings.text.ignore_eol = b,
                 "text.huge_warn" => settings.text.huge_warn = b,
+                "text.keep_backup" => settings.text.keep_backup = b,
                 "text.show_ws" => settings.text.show_ws = b,
                 _ => return Err(format!("no setter: {key}")),
             }

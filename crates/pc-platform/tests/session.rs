@@ -260,3 +260,74 @@ fn open_err_has_stable_code_key_and_args() {
     assert!(std::error::Error::source(&OpenError::WriteFailed(IoCause::other("x"))).is_some());
     assert!(std::error::Error::source(&OpenError::NotThisFormat).is_none());
 }
+
+/// 保存一侧后重建新对齐表：另一侧未保存编辑与脏标记必须保留（V2 修法移植：
+/// `Aligner::{export_side_edits, adopt_side_edits}`），随后保存另一侧内容正确。
+#[test]
+fn save_one_side_keeps_other_side_edits_and_dirty() {
+    let dir = tmp_dir("one_side_keeps");
+    let a = write_file(&dir, "a.txt", "k0\nk1\nk2\nk3\n");
+    let b = write_file(&dir, "b.txt", "k0\nk1\nk2\nk3\n");
+    let mut s = PageSession::new();
+    s.open(0, &a).unwrap();
+    s.open(1, &b).unwrap();
+    {
+        let al = s.aligner_mut().unwrap();
+        al.set_row(1, 0, "A1-edited").unwrap();
+        al.set_row(2, 1, "B2-edited").unwrap();
+        al.null_row(3, 1).unwrap();
+        al.mark_version();
+    }
+    assert!(!s.aligner().unwrap().get_edited_doc(0).is_empty() && !s.aligner().unwrap().get_edited_doc(1).is_empty());
+    let w = s.save(0).unwrap().expect("侧 0 有编辑要写");
+    assert!(w.bytes > 0);
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "k0\nA1-edited\nk2\nk3\n");
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "k0\nk1\nk2\nk3\n", "侧1未保存不动盘");
+    assert!(s.aligner().unwrap().get_edited_doc(0).is_empty(), "保存侧报净");
+    assert!(!s.aligner().unwrap().get_edited_doc(1).is_empty(), "另一侧未保存仍脏");
+    let v = s.aligner().unwrap().get_view(0, 10);
+    let bt: Vec<String> = v.rows.iter().filter_map(|r| r.b.as_ref().map(|c| c.text.clone())).collect();
+    assert!(bt.contains(&"B2-edited".to_string()), "另一侧编辑保留：{bt:?}");
+    assert!(!bt.contains(&"k3".to_string()), "另一侧置缺保留：{bt:?}");
+
+    let w2 = s.save(1).unwrap().expect("侧 1 仍有编辑要写");
+    assert!(w2.bytes > 0);
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "k0\nk1\nB2-edited\n");
+    assert!(s.aligner().unwrap().get_edited_doc(1).is_empty(), "侧 1 保存后报净");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+/// **PlainCompare 文本比较页上限（128 MB）**：单侧文件超过会话载入上限直接 `TooLarge`，
+/// 不装文件、不建对齐；`with_settings` 按 `text.chunk_mb` 换算（这里调到 1 MB，免造 128 MB 夹具）。
+#[test]
+fn open_over_load_cap_is_too_large() {
+    use pc_core::AppError;
+    let dir = tmp_dir("over_cap");
+    let small = write_file(&dir, "small.txt", "a\nb\n");
+    let big = dir.join("big.txt");
+    std::fs::write(&big, "x".repeat(1024 * 1024 + 1)).unwrap();
+    let big = big.to_str().unwrap().to_string();
+    let edge = dir.join("edge.txt");
+    std::fs::write(&edge, "x".repeat(1024 * 1024)).unwrap();
+    let edge = edge.to_str().unwrap().to_string();
+
+    let mut settings = pc_core::config::Settings::default();
+    settings.text.chunk_mb = 1; // 载入上限 = 1 MB（正常本版固定 128 MB）
+    let mut s = PageSession::with_settings(&settings);
+    let e = s.open(0, &big).unwrap_err();
+    assert_eq!(e.code(), "PC-E263");
+    assert_eq!(e.msg().key, "err.load.too_big");
+    assert_eq!(
+        e.msg().args,
+        vec![(1024 * 1024 + 1).to_string(), (1024 * 1024).to_string()]
+    );
+    assert!(s.file(0).is_err(), "超限不装文件");
+    s.open(1, &small).unwrap();
+    assert!(s.aligner().is_err(), "只有一侧就绪不建对齐表");
+
+    // 正好等于上限：放行（边界只拒严格大于）。
+    let mut s2 = PageSession::with_settings(&settings);
+    s2.open(0, &edge).unwrap();
+    assert!(s2.file(0).is_ok());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
