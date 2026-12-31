@@ -246,7 +246,6 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
     let mut diag_text_pair: Vec<(String, String)> = Vec::new();
     let mut diag_stream_all = false;
     let mut diag_chunk_bytes: Option<u64> = None;
-    let mut diag_huge_mb: Option<u64> = None;
     let mut diag_save_fail: Option<usize> = None;
     let mut diag_budget_mb: Option<u32> = None;
     let mut diag_budget_answer: Option<bool> = None;
@@ -991,15 +990,6 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
                         .map_err(|e| format!("--diag-save-fail 不是数字：{e}"))?,
                 );
             }
-            // 把"超过多大就默认只读"的门槛调成 N MB：`s90` 要在几百 KB 的夹具上
-            // 验"只读闸门"，而按真配置（128 MB）那夹具是可写的。
-            "--diag-text-huge-mb" => {
-                let v = it.next().ok_or("--diag-text-huge-mb 需要 MB 数")?;
-                diag_huge_mb = Some(
-                    v.parse::<u64>()
-                        .map_err(|e| format!("--diag-text-huge-mb 不是数字：{e}"))?,
-                );
-            }
             "--diag-text-paste" => {
                 let v = it.next().ok_or("--diag-text-paste 需要一段文本")?;
                 diag_paste = Some(v.to_string());
@@ -1534,7 +1524,6 @@ fn run(exe_dir: PathBuf, data_dir: PathBuf) -> Result<(), String> {
         force_stream: diag_stream_all,
         chunk_bytes: diag_chunk_bytes,
         resident: diag_resident,
-        huge_bytes: diag_huge_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
         avail_bytes: diag_avail_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
         force_readonly: diag_force_readonly,
         free_bytes: diag_free_mb.map(|mb| mb.saturating_mul(1024 * 1024)),

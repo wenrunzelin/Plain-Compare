@@ -402,11 +402,10 @@ impl Render for SessionEditWindow {
 
         // ---- 比较页（文本）----
         //
-        // 五组：编码（四选一）、超大文件阈值（只读固定 128）、对齐方式（二选一）、
-        // 行内差异粒度（三选一）、三项忽略（三个开关 + 一行说明）。
+        // 四组：编码（四选一）、对齐方式（二选一）、行内差异粒度（三选一）、
+        // 三项忽略（三个开关 + 一行说明）。
         //
-        // **不编联动**：项目旧栈这五组互相不牵连，谁也不能替谁改值。
-        // 阈值本版固定 128 MB、不可修改，夹在 core（`TextRules::clamp_huge`）。
+        // **不编联动**：项目旧栈这几组互相不牵连，谁也不能替谁改值。
         let text_page = {
             let mut col = div().w_full().flex().flex_col().gap(px(gap));
 
@@ -450,52 +449,6 @@ impl Render for SessionEditWindow {
                         label_w,
                     ))
                     .child(chips),
-            );
-
-            // 超大文件阈值：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。
-            // 只读展示数字，不给 ± 与输入格；`TextRules::clamp_huge` 固定回 128。
-            col = col.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(gap / 2.0))
-                    .child(field_label(
-                        self.i18n.t("cmp.text.huge").to_string(),
-                        theme,
-                        small,
-                        label_w,
-                    ))
-                    .child(
-                        div()
-                            .w(px(num_w))
-                            .flex()
-                            .justify_center()
-                            .text_size(px(small))
-                            .text_color(rgb(theme.color(Role::TextPrimary)))
-                            .child(format!("{}", pc_core::text_rules::HUGE_LIMIT_MB)),
-                    ),
-            );
-            // 上限是常量（`HUGE_LIMIT_MB`），数字从代码来——文案里写死一个 20，
-            // 哪天改常量就变成"界面说 20、程序按 30 办"。
-            col = col.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(small))
-                            .text_color(rgb(theme.color(Role::TextSecondary)))
-                            .child(self.i18n.t("cmp.text.huge.hint").to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(small))
-                            .text_color(rgb(theme.color(Role::TextSecondary)))
-                            .child(format!("{} MB", pc_core::text_rules::HUGE_LIMIT_MB)),
-                    ),
             );
 
             // 对齐方式
@@ -643,20 +596,14 @@ impl Render for SessionEditWindow {
                         .child(self.i18n.t("cmp.text.ignore.hint").to_string()),
                 );
 
-            // ---- 显示与打开口径（与「选项 → 文本比较」那三项同一套话）----
+            // ---- 显示与保存口径（与「选项 → 文本比较」同口径）----
             //
-            // 这三项是**这条会话**的口径，全局那一份只是新建会话时的起点
-            // （`TextRules::from_settings`）。放在最下面：上面五组决定"怎么比"，
-            // 这三项决定"看得见什么、什么时候问一句"。
+            // 这几项是**这条会话**的口径，全局那一份只是新建会话时的起点
+            // （`TextRules::from_settings`）。放在最下面：上面几组决定"怎么比"，
+            // 这几项决定"看得见什么、保存后留不留备份"。
             let show_ws_toggle = cx.listener(
                 |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
                     this.rules.text.show_ws = !this.rules.text.show_ws;
-                    cx.notify();
-                },
-            );
-            let huge_warn_toggle = cx.listener(
-                |this: &mut Self, _ev: &MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
-                    this.rules.text.huge_warn = !this.rules.text.huge_warn;
                     cx.notify();
                 },
             );
@@ -730,13 +677,6 @@ impl Render for SessionEditWindow {
                         .text_color(rgb(theme.color(Role::TextSecondary)))
                         .child(self.i18n.t("cmp.text.wrap.hint").to_string()),
                 )
-                .child(check_item(
-                    self.rules.text.huge_warn,
-                    self.i18n.t("opt.text.huge_warn").to_string(),
-                    theme,
-                    small,
-                    huge_warn_toggle,
-                ))
                 .child(check_item(
                     self.rules.text.keep_backup,
                     self.i18n.t("cmp.text.keep_backup").to_string(),

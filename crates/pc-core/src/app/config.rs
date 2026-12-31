@@ -269,21 +269,14 @@ impl Default for DiffSettings {
 pub struct TextSettings {
     /// 编码：`auto` / `utf8` / `utf16` / `ansi`。
     pub encoding: String,
-    /// 超大文件阈值（MB）：**本版固定 128，不可修改**；达到即**默认只读**。
-    ///
-    /// 它**不是**"能不能打开"的上限——那个由内存预算决定。这条只决定"默认给不给编辑"，
-    /// 以及"多大开始算超大文件"（地址形态、未补全提示、扫描进度都挂在它上面）。
-    pub huge_file_mb: u32,
     /// **一次性完整载入**的上限（MB）：已退役（2026-12-08 合并），恒等于 `chunk_mb`；
     /// 留着只为旧配置能解析，`clamp` 会拉回块大小并留痕。
-    ///
-    /// 与 `huge_file_mb` 是两件事：这条管**怎么读**（≤ 它一次读进来，比较一次给全、
-    /// 全文搜索可用），`huge_file_mb` 管**给不给编辑**（≥ 它默认只读）。
     pub whole_load_mb: u32,
     /// 每块读写的字节数（MB）：**唯一出处**，**本版固定 128，不可修改**（2026-12-20 搭档定）。
     ///
-    /// 代码不许再写死块大小——扫描网格、地址粒度、驻留预算都从这一项取。
-    /// 界面只读展示；配置文件/CLI 里的其它值会被 `clamp` 拉回 128 并留记录。
+    /// 本版文本比较只有整篇一条路：它同时是单侧文件上限（`TEXT_LOAD_MAX_BYTES`）的来源，
+    /// 单侧文件严格超过 128 MB 直接拒绝比较。界面只读展示；配置文件/CLI 里的其它值
+    /// 会被 `clamp` 拉回 128 并留记录。
     pub chunk_mb: u32,
     /// 对齐方式：`diff`（最小编辑脚本）/ `strict`（位置对齐）。
     pub align: String,
@@ -326,11 +319,6 @@ pub struct TextSettings {
     /// 单侧白白少用一半；池化后单侧能改到接近整个上限，总量仍然封顶
     /// （2026-11-21 与搭档定）。
     pub dirty_budget_mb: u32,
-    /// 打开大于 [`huge_file_mb`](Self::huge_file_mb) 的文件时，是否先弹一句警告。
-    ///
-    /// 勾了「不再提示」就置 false，**与阈值分开存**：用户想的是"别每次都问我"，
-    /// 不是"把阈值调大到我的文件之上"——后者会让下次更大的文件也不提示。
-    pub huge_warn: bool,
     /// 编辑过程中是否保留备份（`text.keep_backup`）：默认 false（保存成功后删备份、不留）；
     /// true = 只保留一个（会话打开时的原始文件），多于一个时删除更新的。
     pub keep_backup: bool,
@@ -340,8 +328,6 @@ impl Default for TextSettings {
     fn default() -> Self {
         Self {
             encoding: "auto".to_string(),
-            // 5 MB：只有真正的日志/导出文件才会撞上。
-            huge_file_mb: crate::text_rules::DEFAULT_HUGE_MB,
             // **整篇上限 ≡ 块大小**（2026-12-08 合并）：整篇就是一块。
             // 这里的出厂值必须与 `chunk_mb` 的出厂值一致，否则 `parse("")` 与
             // `Settings::default()` 会给出两份不同的表（`empty_file_parses_to_default` 盯这个）。
@@ -361,8 +347,6 @@ impl Default for TextSettings {
             exts: crate::text_rules::DEFAULT_TEXT_EXTS.to_string(),
             // 出厂就显示：空白差异是文本比较最难看出来的一类，先让人看见。
             show_ws: true,
-            // 出厂要提示：第一次遇到大文件的人不知道它会慢。
-            huge_warn: true,
             // 0 = 跟随窗口宽度。出厂不锁列数：各人的窗口大小、字号都不一样，
             // 锁死一个数必然有一半人遇到"右边一大片空白"或者"放不下"。
             wrap_cols: 0,
@@ -709,16 +693,10 @@ impl Settings {
             self.ui.language = d.ui.language.clone();
         }
 
-        // 文本比较的默认值：阈值夹到硬线内，三个枚举空就落默认，
+        // 文本比较的默认值：三个枚举空就落默认，
         // 扩展名列表过一遍规整（用户在 TOML 里怎么写都行，落盘统一成规范形）。
-        // 超大文件阈值与块大小：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。
-        // 上下界取同一个值 = 128：旧配置里的 5 / 64 拉回 128 并留一条记录。
-        rec.extend(clamp_u32(
-            "text.huge_file_mb",
-            &mut self.text.huge_file_mb,
-            crate::text_rules::DEFAULT_HUGE_MB,
-            crate::text_rules::HUGE_LIMIT_MB,
-        ));
+        // 块大小：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。
+        // 上下界取同一个值 = 128：旧配置里的旧值（64）拉回 128 并留一条记录。
         rec.extend(clamp_u32(
             "text.chunk_mb",
             &mut self.text.chunk_mb,
@@ -1045,7 +1023,6 @@ impl Settings {
                 self.diff.exclude_system_folders.to_string(),
             ),
             ("text.encoding", self.text.encoding.clone()),
-            ("text.huge_file_mb", self.text.huge_file_mb.to_string()),
             ("text.chunk_mb", self.text.chunk_mb.to_string()),
             ("text.whole_load_mb", self.text.whole_load_mb.to_string()),
             ("text.align", self.text.align.clone()),
@@ -1057,7 +1034,6 @@ impl Settings {
             ("text.ignore_case", self.text.ignore_case.to_string()),
             ("text.ignore_eol", self.text.ignore_eol.to_string()),
             ("text.pair_min", self.text.pair_min.to_string()),
-            ("text.huge_warn", self.text.huge_warn.to_string()),
             ("text.keep_backup", self.text.keep_backup.to_string()),
             ("text.show_ws", self.text.show_ws.to_string()),
             ("text.wrap_cols", self.text.wrap_cols.to_string()),
@@ -1172,18 +1148,20 @@ fn clamp_u32(key: &'static str, v: &mut u32, lo: u32, hi: u32) -> Option<ClampRe
 mod tests {
     use super::*;
 
-    /// **出厂值**：超大文件 128 MB、块 128 MB（2026-12-20 对齐；块此前为 64）。
-    ///
-    /// 128 是"提示线"（不是能不能打开的上限）；块大小是**唯一输入**：
-    /// 地址粒度、驻留预算、预取量都从它推；整篇上限 ≡ 块大小（≤128 MB 整篇比较，
-    /// >128 MB 按 128 MB 块读且默认只读）。
+    /// **出厂值**：块大小 128 MB（2026-12-20 固定；它同时是文本比较单侧文件上限的来源）。
     #[test]
-    fn factory_values_for_huge_and_chunk() {
+    fn factory_values_for_chunk() {
         let s = Settings::default();
-        assert_eq!(s.text.huge_file_mb, 128);
         assert_eq!(s.text.chunk_mb, 128);
         assert_eq!(s.text.chunk_mb, crate::text_rules::DEFAULT_CHUNK_MB);
-        assert_eq!(s.text.chunk_mb, s.text.huge_file_mb, "块大小与超大文件阈值同线");
+        // 已清理的两个旧键（超大文件阈值 / 打开大文件前提示）：旧配置里残留时解析忽略、不报错、
+        // 不产生夹取记录；写回时由 `option_spec::to_toml` 删掉（见那边测试）。
+        let old = parse(
+            "format = 3\n[text]\nhuge_file_mb = 5\nhuge_warn = false\nchunk_mb = 128\n",
+        )
+        .unwrap();
+        assert_eq!(old.settings.text.chunk_mb, 128);
+        assert!(old.clamps.is_empty(), "退役键不该触发夹取：{:?}", old.clamps);
     }
 
     /// TAB 显示宽度（1..=16 默认 4）：可调、越界被拒或被夹（差异段间距已从配置移除）。
@@ -1254,26 +1232,6 @@ mod tests {
             );
         }
     }
-
-    /// 超大文件阈值：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。
-    #[test]
-    fn huge_threshold_is_fixed_at_128_in_this_version() {
-        let mut s = Settings::default();
-        assert!(crate::option_spec::apply(&mut s, "text.huge_file_mb", "128").is_ok());
-        for v in ["0", "5", "32", "64", "129"] {
-            assert!(
-                crate::option_spec::apply(&mut s, "text.huge_file_mb", v).is_err(),
-                "{v} 不该被接受"
-            );
-        }
-        // 旧配置里的 5 → clamp 拉回 128 并留记录
-        s.text.huge_file_mb = 5;
-        let recs = s.clamp();
-        assert_eq!(s.text.huge_file_mb, 128);
-        assert!(recs.iter().any(|r| r.key == "text.huge_file_mb"));
-    }
-
-    use super::*;
 
     #[test]
     fn default_template_matches_struct_defaults() {
@@ -1514,10 +1472,11 @@ theme = ""
     #[test]
     fn flatten_covers_every_documented_key() {
         let flat = Settings::default().flatten();
-        // 49 项：format + ui×12 + file_ops×3 + diff×8 + text×17（含 chunk_mb / whole_load_mb /
-        // dirty_budget_mb / pair_min / tab_width / keep_backup；差异段间距已从配置移除）
-        // + window×3 + session×2 + log×3。主题表 `themes` 不进 flatten（同 keymap）。
-        assert_eq!(flat.len(), 49, "登记项数变了就同步文档");
+        // 47 项：format + ui×12 + file_ops×3 + diff×8 + text×15（含 chunk_mb / whole_load_mb /
+        // dirty_budget_mb / pair_min / tab_width / keep_backup；差异段间距、超大文件阈值、
+        // 打开大文件前提示已从配置移除）+ window×3 + session×2 + log×3。
+        // 主题表 `themes` 不进 flatten（同 keymap）。
+        assert_eq!(flat.len(), 47, "登记项数变了就同步文档");
         for (k, _) in &flat {
             assert!(!k.is_empty());
         }

@@ -250,19 +250,12 @@ mod tests {
         // 否则那张页就是死设置（用户改了、新会话还是出厂值）。
         let mut s = crate::Settings::default();
         s.text.encoding = "ansi".to_string();
-        // 阈值本版固定 128，不随配置走（旧值会被 clamp_huge 拉回 128）。
-        s.text.huge_file_mb = 7;
         s.text.align = "strict".to_string();
         s.text.inline = "char".to_string();
         s.text.ignore_case = true;
 
         let r = crate::SessionRules::from_settings(&s);
         assert_eq!(r.text.encoding, crate::Encoding::Ansi);
-        assert_eq!(
-            r.text.huge_file_mb,
-            crate::text_rules::HUGE_LIMIT_MB,
-            "本版固定 128，配置里的旧值不生效"
-        );
         assert_eq!(r.text.align, crate::TextAlign::Strict);
         assert_eq!(r.text.inline, crate::Inline::Char);
         assert!(r.text.ignore_case);
@@ -274,26 +267,33 @@ mod tests {
     fn a_partial_rules_object_still_loads() {
         // 只写了文本那一层（或者只有一两个字段）的规则对象，
         // 缺的部分必须落回默认值——否则整条记录读失败 = 用户历史全丢。
-        let r: crate::SessionRules = serde_json::from_str("{\"text\":{\"huge_file_mb\":9}}").unwrap();
-        assert_eq!(r.text.huge_file_mb, 9);
-        assert_eq!(r.text.encoding, crate::Encoding::Auto);
+        let r: crate::SessionRules =
+            serde_json::from_str("{\"text\":{\"encoding\":\"ansi\"}}").unwrap();
+        assert_eq!(r.text.encoding, crate::Encoding::Ansi);
+        // 已清理的旧键（超大文件阈值 / 打开大文件前提示）出现在旧记录里也要静默忽略。
+        let r: crate::SessionRules = serde_json::from_str(
+            "{\"text\":{\"huge_file_mb\":9,\"huge_warn\":false}}",
+        )
+        .unwrap();
+        assert_eq!(r.text, crate::TextRules::default());
         assert_eq!(r.compare_level, crate::SessionRules::default().compare_level);
         assert!(r.exclude_system_files, "文件夹那半边也要落到默认值");
     }
 
     #[test]
     fn normalize_also_tightens_the_text_layer() {
-        // 一条陈旧记录里可能躺着 `huge_file_mb = 999`。收窄走同一条路，
-        // 别只在界面里夹——命令行与导入旧配置也要落到同一个值。
+        // 陈旧记录里的显示口径越界也走同一条收窄路（命令行与导入旧配置同样落回合法值）。
         let dirty = crate::SessionRules {
             text: crate::TextRules {
-                huge_file_mb: 999,
+                wrap_cols: 999,
+                tab_width: 99,
                 ..crate::TextRules::default()
             },
             ..crate::SessionRules::default()
         }
         .normalize();
-        assert_eq!(dirty.text.huge_file_mb, crate::text_rules::HUGE_LIMIT_MB);
+        assert_eq!(dirty.text.wrap_cols, 400);
+        assert_eq!(dirty.text.tab_width, 16);
         // 忽略项不许被"顺手"改动：那是用户的判据。
         assert!(!dirty.text.ignore_case);
     }

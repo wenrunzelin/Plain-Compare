@@ -250,13 +250,6 @@ impl Shell {
                 (PromptAction::BudgetTooBig(side), _) => {
                     self.save_text_side_now(side, cx);
                 }
-                // 超大文件那一问：是 → 记下"这一场问过了"，再走一次保存（这次不再拦）；
-                // 否/取消 → 什么都不做，改动留着。
-                (PromptAction::HugeSave(side), R::Confirmed) => {
-                    self.text_shell.mark_huge_warned(side);
-                    self.save_text_side_now(side, cx);
-                }
-                (PromptAction::HugeSave(_), _) => {}
                 // 关闭脏页三选一：是 → 保存该会话脏侧，写完再关；否 → 明确放弃并关；取消 → 不关。
                 (PromptAction::CloseDirty(id), R::Confirmed) => {
                     if self.session.active() != id {

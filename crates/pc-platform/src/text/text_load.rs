@@ -185,10 +185,8 @@ impl pc_core::AppError for LoadError {
     }
 }
 
-/// 本版单文件上限。**不是"拒绝比较"**，是本版还没有分块流式（P10-S）。
-///
-/// 与 `TextRules::HUGE_LIMIT_MB`（20MB）取同一个数：超过它的文件连读进来
-/// 都要几百兆内存，初稿不做。
+/// 旧默认载入上限（20 MB），只留给没接配置的调用方/测试；文本比较页的真实单侧上限
+/// 是 `pc_core::text_rules::TEXT_LOAD_MAX_BYTES`（128 MB，超过直接拒绝比较）。
 pub const DEFAULT_MAX_BYTES: u64 = 20 * 1024 * 1024;
 
 /// 老名字，保留给"没接配置的调用方"（测试、命令行探针）。

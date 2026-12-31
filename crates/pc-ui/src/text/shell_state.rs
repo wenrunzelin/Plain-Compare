@@ -57,8 +57,6 @@ pub(crate) struct TextShellState {
     pub(in crate::text) text_view_sub: Option<Subscription>,
     /// 上次已经提示过的外部改动签名 `[(侧, mtime ns)]`（同一份改动不重复弹框）。
     pub(in crate::text) hb_seen: Option<Vec<(usize, u64)>>,
-    /// 超大文件**本次会话已经问过"要重写整个文件"**（按侧记）。
-    pub(in crate::text) huge_warned: [bool; 2],
 }
 
 impl TextShellState {
@@ -70,11 +68,6 @@ impl TextShellState {
     /// 撞线后用户选「继续编辑」：下一次超限直接自动保存（不再问）。
     pub(crate) fn arm_budget_when_declined(&mut self, side: usize) {
         self.budget_armed = Some(side);
-    }
-
-    /// 超大文件已问过「要重写整个文件」：本场不再问（按侧记）。
-    pub(crate) fn mark_huge_warned(&mut self, side: usize) {
-        self.huge_warned[side.min(1)] = true;
     }
 
     /// 文本页壳层是否有在途任务（打开/重载、保存、外部改动探测）。
@@ -95,7 +88,6 @@ impl Default for TextShellState {
             hb_gen: 0,
             text_view_sub: None,
             hb_seen: None,
-            huge_warned: [false; 2],
         }
     }
 }
@@ -110,7 +102,6 @@ mod tests {
         assert!(s.budget_armed.is_none() && !s.stale_ok_once);
         assert_eq!(s.hb_gen, 0);
         assert!(s.text_view_sub.is_none() && s.hb_seen.is_none());
-        assert_eq!(s.huge_warned, [false, false]);
         assert!(s.loading.is_none() && s.saves.is_empty() && !s.hb_checking);
     }
 }

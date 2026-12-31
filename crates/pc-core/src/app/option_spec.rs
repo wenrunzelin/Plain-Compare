@@ -342,25 +342,13 @@ pub const SPECS: &[OptionSpec] = &[
         kind: ValueKind::Choice(TEXT_ENCODING_VALUES),
         owner: OWNER_TEXT,
     },
-    // 超大文件阈值与块大小：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。
-    // 范围写成 128..=128：界面只读展示，CLI/导入传其它值直接报范围错，配置里的旧值
-    // 由 `clamp` 拉回 128 并留痕；下一版放开时改这里与 `TextRules::clamp_huge`。
-    OptionSpec {
-        key: "text.huge_file_mb",
-        kind: ValueKind::Int {
-            min: crate::text_rules::DEFAULT_HUGE_MB as i64,
-            max: crate::text_rules::HUGE_LIMIT_MB as i64,
-        },
-        owner: OWNER_TEXT,
-    },
     // 每块读写的 MB 数：**唯一出处**，本版固定 128（范围 128..=128，界面只读）。
+    // 它同时是文本比较单侧文件上限（`TEXT_LOAD_MAX_BYTES`）的来源——超过 128 MB 直接拒绝比较。
     //
     // 界面把它渲染成只读（`Widget::ReadOnly`）：它同时决定地址粒度（`X%-Y-Z` 的 Y）、
     // 扫描网格、驻留预算，改了说不清后果。但**规格上是可写的**——配置文件与命令行
     // 走同一条 `apply`，所以它是"配置里的可调值 + 界面上的只读展示"，
     // 不是写死的常量（写死就会出现"这里 5、那里 5、第三处忘了改"）。
-    // 一次性完整载入的上限（MB）：≤ 它一次读进内存（比较一次给全、全文搜索可用）；
-    // 比它大就走分块读。与 `huge_file_mb`（默认只读）是两件事。
     // 脏行临时区的上限（MB，两侧池化共享）。
     //
     // 它护的是"编辑过程中改过的行"：这些行必须留在游标里（块被驱逐后靠它把改动
@@ -384,7 +372,7 @@ pub const SPECS: &[OptionSpec] = &[
     OptionSpec {
         key: "text.chunk_mb",
         kind: ValueKind::Int {
-            // 本版固定 128（128..=128），见上方 huge_file_mb 的说明。
+            // 本版固定 128（128..=128）。
             min: crate::text_rules::DEFAULT_CHUNK_MB as i64,
             max: crate::text_rules::CHUNK_MAX_MB as i64,
         },
@@ -448,13 +436,6 @@ pub const SPECS: &[OptionSpec] = &[
     OptionSpec {
         key: "text.pair_min",
         kind: ValueKind::Int { min: 0, max: 1000 },
-        owner: OWNER_TEXT,
-    },
-    // 大文件警告的「不再提示」。**与阈值分开**：勾掉它只是不再问，
-    // 不是把阈值抬到用户那份文件之上（抬高会让更大的文件也不提示了）。
-    OptionSpec {
-        key: "text.huge_warn",
-        kind: ValueKind::Bool,
         owner: OWNER_TEXT,
     },
     // 编辑过程中是否保留备份：false = 保存成功后删除备份（不留任何备份）；
@@ -590,12 +571,6 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
             match key {
                 "diff.crc_sample_mb" => settings.diff.crc_sample_mb = n as u32,
                 "diff.tolerance_sec" => settings.diff.tolerance_sec = n as u32,
-                // 阈值再夹一次：规格里已经限了 1..=20，但命令行/导入也走这里，
-                // 多一道夹取不会出错，少一道就会出现"存得进、用不着"的值。
-                "text.huge_file_mb" => {
-                    settings.text.huge_file_mb =
-                        crate::text_rules::TextRules::clamp_huge(n as u32)
-                }
                 // 块大小：范围 1..=128 已在上面校验；这里写进设置，clamp 时再把
                 // whole_load_mb（已退役）拉回与它一致。
                 "text.chunk_mb" => settings.text.chunk_mb = n as u32,
@@ -660,7 +635,6 @@ pub fn apply(settings: &mut Settings, key: &str, raw: &str) -> Result<(), String
                 "text.ignore_whitespace" => settings.text.ignore_whitespace = b,
                 "text.ignore_case" => settings.text.ignore_case = b,
                 "text.ignore_eol" => settings.text.ignore_eol = b,
-                "text.huge_warn" => settings.text.huge_warn = b,
                 "text.keep_backup" => settings.text.keep_backup = b,
                 "text.show_ws" => settings.text.show_ws = b,
                 _ => return Err(format!("no setter: {key}")),
@@ -757,8 +731,8 @@ pub fn to_toml(settings: &Settings, template: &str) -> String {
         if skipping_themes {
             continue;
         }
-        // 已退役的配置项（差异段间距已从配置移除）：旧模板/旧配置里残留的行写回时删掉
-        //（解析本来也会忽略未知键）。
+        // 已退役/已清理的配置项（差异段间距、超大文件阈值、打开大文件前提示）：
+        // 旧模板/旧配置里残留的行写回时删掉（解析本来也会忽略未知键）。
         if !trimmed.starts_with('#') {
             if let Some(eq) = trimmed.find('=') {
                 let raw_key = trimmed[..eq].trim().trim_matches('"');
@@ -767,7 +741,10 @@ pub fn to_toml(settings: &Settings, template: &str) -> String {
                 } else {
                     format!("{section}.{raw_key}")
                 };
-                if full == "text.diff_gap" {
+                if matches!(
+                    full.as_str(),
+                    "text.diff_gap" | "text.huge_file_mb" | "text.huge_warn"
+                ) {
                     continue;
                 }
             }
@@ -1184,6 +1161,20 @@ mod tests {
             !still.iter().any(|k| k.starts_with("log.session_keep")),
             "{text}\n仍有: {still:?}"
         );
+    }
+
+    #[test]
+    fn retired_text_keys_are_dropped_on_write_back() {
+        // 三个已清理/已退役的文本键：旧模板里残留的行写回时删掉，读配置时忽略不报错。
+        let s = Settings::default();
+        let old = "[text]\ndiff_gap = 2\nhuge_file_mb = 5\nhuge_warn = false\nchunk_mb = 128\n";
+        let text = to_toml(&s, old);
+        assert!(!text.contains("diff_gap"), "{text}");
+        assert!(!text.contains("huge_file_mb"), "{text}");
+        assert!(!text.contains("huge_warn"), "{text}");
+        assert!(text.contains("chunk_mb = 128"), "{text}");
+        let parsed = crate::config::parse(&text).unwrap();
+        assert!(parsed.clamps.is_empty(), "{:?}", parsed.clamps);
     }
 
     /// F2-12：旧骨架里的 `format = 1` 写回时要换成当前版本；整行缺失时补一行顶层版本。

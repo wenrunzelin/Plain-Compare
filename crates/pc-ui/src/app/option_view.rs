@@ -325,23 +325,16 @@ pub const VIEWS: &[OptionView] = &[
         page: PAGE_TEXT,
         widget: Widget::Select,
     },
-    // 超大文件阈值：**本版固定 128 MB，不可修改**（只读展示；规格范围 128..=128）。
-    OptionView {
-        key: "text.huge_file_mb",
-        label_key: "opt.text.huge",
-        page: PAGE_TEXT,
-        widget: Widget::ReadOnly,
-    },
     // **块大小 = 一次载入多少**（2026-12-08 合并）：整篇就是"一块"，
-    // 所以"整篇上限"不再单独设一个量——文件 ≤ 一块走整篇，> 一块走分块。
+    // 所以"整篇上限"不再单独设一个量；本版整篇比较，单侧文件超过 128 MB 直接拒绝比较。
     //
     // 以前这两项分开（`whole_load_mb` 可调、`chunk_mb` 只读），结果是
-    // "能改的那项文本页不用"：用户调了没反应。现在只留这一项，且**可调**。
+    // "能改的那项文本页不用"：用户调了没反应。现在只留这一项（本版只读展示）。
     OptionView {
         key: "text.chunk_mb",
         label_key: "opt.text.chunk",
         page: PAGE_TEXT,
-        // 本版固定 128 MB，只读展示（与 huge_file_mb 同线）。
+        // 本版固定 128 MB，只读展示（文本比较单侧文件上限的来源）。
         widget: Widget::ReadOnly,
     },
     OptionView {
@@ -423,14 +416,6 @@ pub const VIEWS: &[OptionView] = &[
         page: PAGE_TEXT,
         widget: Widget::Stepper,
     },
-    // 大文件警告的开关。**要在选项页里能改回来**：对话框上那个「不再提示」
-    // 一旦勾了就再也见不到它，没有这一行用户就没法反悔。
-    OptionView {
-        key: "text.huge_warn",
-        label_key: "opt.text.huge_warn",
-        page: PAGE_TEXT,
-        widget: Widget::Checkbox,
-    },
     // 编辑过程中是否保留备份：不勾 = 保存成功后删除备份（不留）；勾 = 只保留一个
     //（会话打开时的原始文件），多于一个时删除更新的备份。
     OptionView {
@@ -458,7 +443,6 @@ pub fn view(key: &str) -> Option<&'static OptionView> {
 pub fn note_key(key: &str) -> Option<&'static str> {
     match key {
         "diff.crc_sample_mb" => Some("opt.note.crc_sample_mb"),
-        "text.huge_file_mb" => Some("opt.note.text_huge"),
         // 块大小兼"一次载入多少"：整篇就是一块，所以这一条注释要同时说清两件事。
         "text.chunk_mb" => Some("opt.note.text_chunk"),
         // 说明挂在最后一项上：三项忽略是一组，各挂一条会显得像三个不同的事。
@@ -722,19 +706,6 @@ mod tests {
     }
 
     #[test]
-    fn huge_note_quotes_the_hard_limit_from_code() {
-        // 说明里那个「20 MB」必须与 `HUGE_LIMIT_MB` 一致。
-        // 语言包里的数字是死的，常量是活的——这条测试把它们钉在一起：
-        // 改常量忘了改文案，它会红（否则界面一直在说老数）。
-        let (pack, _) = pc_core::lang::load("zh-CN", None);
-        let note = pack.t("opt.note.text_huge");
-        assert!(
-            note.contains(&pc_core::text_rules::HUGE_LIMIT_MB.to_string()),
-            "说明要和硬线一致：{note}"
-        );
-    }
-
-    #[test]
     fn level_choices_are_generated_from_the_registry() {
         let reg = pc_core::level_registry();
         let nums: Vec<String> = reg.levels().iter().map(|s| s.num.to_string()).collect();
@@ -890,6 +861,10 @@ mod tests {
         assert!(
             !text_keys.contains(&"text.diff_gap"),
             "差异段间距已从配置移除，不再出现在选项页"
+        );
+        assert!(
+            !text_keys.contains(&"text.huge_file_mb") && !text_keys.contains(&"text.huge_warn"),
+            "超大文件阈值 / 打开大文件前提示已清理，不再出现在选项页"
         );
         assert!(
             pending_of(PAGE_TEXT).is_empty(),

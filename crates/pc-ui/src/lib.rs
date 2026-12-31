@@ -172,8 +172,6 @@ pub(crate) enum PromptAction {
     BudgetSave(usize),
     /// 一次操作就超出宽容度：只能先保存（消息框，确认即存）。
     BudgetTooBig(usize),
-    /// 超大文件第一次保存：答「是」→ 照常保存（这一场不再问）；答「否」→ 不存。
-    HugeSave(usize),
     /// 有未保存改动时点「重新载入」：保存并重载 / 放弃并重载 / 取消。
     ReloadDirty,
     /// 心跳发现磁盘文件被外部改过：确认 → 重新载入这几侧（丢弃本页未保存改动）。

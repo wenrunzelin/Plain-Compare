@@ -1481,11 +1481,8 @@ pub mod keys {
     /// （不冒泡），页面根本收不到那两下。与其去改通用控件加回调（影响所有输入框），
     /// 不如在编辑态一直摆着——反正用户一进编辑就是想改这一行。
     pub const TXT_EDIT_HINT: &str = "txt.edit_hint";
-    /// 超大文件只读：标题与说明（**界面不出现"块"字**，见计划 §15.6）。
+    /// 只读文件打开/重载写进日志的一句（文件带只读属性，不能保存）。
     pub const TXT_READ_ONLY: &str = "txt.read_only";
-    pub const TXT_READ_ONLY_WHY: &str = "txt.read_only_why";
-    /// 超大文件：本版只读、未实现分块。
-    pub const TXT_HUGE_READONLY: &str = "txt.huge_readonly";
 
     // ---- 进入文本比较的三态（04-§5.3.0「先算后画」）----
     /// 预检中：一句说明（进度条自己画，数字由界面拼）。
@@ -1493,13 +1490,6 @@ pub mod keys {
     /// 字节完全相同：一句结论 + 一个关闭按钮。
     pub const TXT_IDENTICAL: &str = "txt.identical";
 
-    // ---- 大文件警告框（04-§10.2）----
-    pub const TXT_HUGE_TITLE: &str = "txt.huge.title";
-    pub const TXT_HUGE_BODY: &str = "txt.huge.body";
-    /// 两侧大小的**标签**（数字与单位由界面拼在后面，不进文案）。
-    pub const TXT_HUGE_LEFT: &str = "txt.huge.left";
-    pub const TXT_HUGE_RIGHT: &str = "txt.huge.right";
-    pub const TXT_HUGE_NO_MORE: &str = "txt.huge.no_more";
     pub const TXT_CONTINUE: &str = "txt.continue";
     /// 复制没选行 / 选的这一侧没内容时的说明（**不是静默失败**）。
     pub const TXT_PICK_ROWS: &str = "txt.pick_rows";
@@ -1572,8 +1562,6 @@ pub mod keys {
     pub const TXT_COPY_FAILED: &str = "txt.copy_failed";
     /// 保存前的「要覆盖磁盘上的文件」那一问（附注装路径，不拼进句子）。
     pub const TXT_SAVE_CONFIRM_TITLE: &str = "txt.save_confirm.title";
-    pub const TXT_HUGE_SAVE_TITLE: &str = "txt.huge_save.title";
-    pub const TXT_HUGE_SAVE_BODY: &str = "txt.huge_save.body";
     pub const TXT_SAVE_CONFIRM_BODY: &str = "txt.save_confirm.body";
     /// 打开之后文件被改过（别的程序 / 另一条会话存的）——覆盖前那一问。
     pub const TXT_STALE_TITLE: &str = "txt.stale.title";
@@ -1621,8 +1609,6 @@ pub mod keys {
     pub const TXT_QUIT_SAVE_FAILED: &str = "txt.quit_save_failed";
     pub const TXT_DIRTY_CLOSE_TITLE: &str = "txt.dirty_close.title";
     pub const TXT_DIRTY_CLOSE_BODY: &str = "txt.dirty_close.body";
-    /// 选项页里那一行（与对话框上的「不再提示」是同一个开关）。
-    pub const OPT_TEXT_HUGE_WARN: &str = "opt.text.huge_warn";
     /// 选项页那一行「显示空白字符」。
     pub const OPT_TEXT_SHOW_WS: &str = "opt.text.show_ws";
     /// 软换行每行最多几列（0 = 跟随窗口宽度）。

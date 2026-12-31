@@ -1,4 +1,4 @@
-//! 文本比较会话的规则（编码 / 超大文件 / 对齐 / 行内粒度 / 三项忽略）。
+//! 文本比较会话的规则（编码 / 对齐 / 行内粒度 / 三项忽略）。
 //!
 //! ## 为什么单独一个模块、却挂在 [`crate::SessionRules`] 里
 //!
@@ -12,26 +12,17 @@
 //!
 //! 每个"为什么是这个默认值"写在字段上方——那是被磨出来的，不是随手填的。
 
-/// 超大文件阈值的**软件硬线**（MB）。超过它一律按超大文件处理，用户不能越过。
-pub const HUGE_LIMIT_MB: u32 = 128;
-/// 超大文件的出厂阈值（MB）：**本版固定 128，不可修改**（2026-12-20 搭档定）。
-///
-/// 这条线是**默认策略**，不是"能不能打开"——能不能打开由内存预算（`pc_core::budget`）
-/// 与只读/可写分档决定。界面只读、配置/导入里的其它值都被夹回 128；
-/// 放开往上/往下调（含多系统/多芯片适配）等下一版。
 /// 配对相似度门槛的出厂值（0..=1000 的 Dice 分）。
 ///
 /// 300 = "共同词不到三分之一"就不配成"改过"。实测基准文件：
 /// 450 会把 40 对"一行换一行"拆成删+加（表长 40 行），300 只拆 22 对，段数一档不变。
 pub const DEFAULT_PAIR_MIN: u32 = crate::text::align::PAIR_MIN;
 
-pub const DEFAULT_HUGE_MB: u32 = 128;
 /// 块大小的**默认值**（MB）。真值在设置里（`text.chunk_mb`），这里只作出厂值。
 ///
-/// 出厂 128，与超大文件阈值（[`DEFAULT_HUGE_MB`]）对齐（2026-12-20 搭档定）：
-/// ≤ 128 MB 整篇一次载入、比较一次给全；> 128 MB 按 128 MB 块读且默认只读。
-/// 它同时决定地址粒度（`X%-Y-Z` 的 Y）、扫描网格、驻留预算，
 /// **本版固定 128 MB，不可修改**（界面只读、配置/导入里的其它值夹回 128）。
+/// 它是文本比较单侧文件上限 [`TEXT_LOAD_MAX_BYTES`] 的来源：单侧文件严格超过
+/// 128 MB 直接拒绝比较（PlainCompare 只有整篇一条路）。
 pub const DEFAULT_CHUNK_MB: u32 = 128;
 
 /// 文本比较页的单侧文件上限（字节）：**128 MB**（= 本版固定的块大小）。
@@ -46,18 +37,8 @@ pub const DEFAULT_CHUNK_MB: u32 = 128;
 /// 边界：**`== 128 MB` 仍可比较**（`s195` 的 128 MB 夹具），只有严格大于才拒绝。
 pub const TEXT_LOAD_MAX_BYTES: u64 = DEFAULT_CHUNK_MB as u64 * 1024 * 1024;
 
-/// **一次性完整载入**的上限（MB）：意愿值，默认 128。
-///
-/// 与 [`DEFAULT_HUGE_MB`] 是两件事，别并：
-///
-/// - 这一条管**怎么读**：≤ 它 → 一次读进内存，比较一次给全、全文搜索可用；
-/// - `huge_file_mb` 管**提示**：≥ 它 → 提醒保存会重写整个文件（不决定只读）。
-///
-/// 128 是**意愿上限**，不是每台机器都吃这个量：实际载入量 =
-/// `min(它, budget.available() × 1000 ÷ writable_permille)`（见
-/// `pc_core::budget::Budget::whole_load_cap`）。8 GB 空机算出来约 340 MB、
-/// 4 GB 空机约 68 MB——同一份配置在两种机器上给不同的实际量，
-/// 配置项才不会"只在小机器上出事"。
+/// **已退役**的整篇载入上限（MB）：恒等于 [`DEFAULT_CHUNK_MB`]，保留常量只为旧配置能解析
+/// 默认值（`text.whole_load_mb` 字段留着跟进旧配置，`clamp` 会拉回块大小并留痕）。
 pub const DEFAULT_WHOLE_LOAD_MB: u32 = 128;
 
 /// 脏行临时区的**出厂上限**（MB，两侧池化共享）。
@@ -292,9 +273,6 @@ impl Default for Inline {
 pub struct TextRules {
     /// 编码。默认自动检测。
     pub encoding: Encoding,
-    /// 超大文件阈值（MB）：**本版固定 128，不可修改**；达到即**默认只读** +
-    /// 超过它按 [`DEFAULT_CHUNK_MB`] 分块载入。旧记录里的旧值会被 `clamp_huge` 收回 128。
-    pub huge_file_mb: u32,
     /// 对齐方式。默认最小编辑脚本（diff）。
     pub align: TextAlign,
     /// 行内差异粒度。默认 token 级。
@@ -319,10 +297,6 @@ pub struct TextRules {
     ///
     /// 它只是"看不看得见"，不改任何判定；所以可以随会话走，也可以照全局默认来。
     pub show_ws: bool,
-    /// 打开超大文件之前先问一句：**开**。
-    ///
-    /// 关掉 = 直接按分块只读打开。这是**这条会话**的口径，不影响别的会话。
-    pub huge_warn: bool,
     /// TAB 显示宽度（1..=16，出厂 4）：只管显示（展开列数 / 软换行 / 反缩进单位）。
     pub tab_width: u32,
     /// 差异段之间的间距行数（本版固定 0，见 [`DEFAULT_DIFF_GAP`]）：段首上方留白的行数，
@@ -337,7 +311,6 @@ impl Default for TextRules {
     fn default() -> Self {
         Self {
             encoding: Encoding::default(),
-            huge_file_mb: DEFAULT_HUGE_MB,
             align: TextAlign::default(),
             inline: Inline::default(),
             // **空白 / 大小写**出厂全关，且不许自动打开：它们改变"内容是否相同"，
@@ -351,10 +324,9 @@ impl Default for TextRules {
             // 用户要严格时自己关掉这一项即可，选项一直都在。
             ignore_eol: true,
             pair_min: DEFAULT_PAIR_MIN,
-            // 软换行跟随窗口；空白可见；大文件先问——三项都取"最不容易误事"的那一档。
+            // 软换行跟随窗口；空白可见——取"最不容易误事"的那一档。
             wrap_cols: 0,
             show_ws: true,
-            huge_warn: true,
             tab_width: DEFAULT_TAB_WIDTH,
             diff_gap: DEFAULT_DIFF_GAP,
             keep_backup: DEFAULT_KEEP_BACKUP,
@@ -363,14 +335,6 @@ impl Default for TextRules {
 }
 
 impl TextRules {
-    /// 超大文件阈值：**本版固定 128 MB，不可修改**（2026-12-20 搭档定）。
-    ///
-    /// 无论传进来什么（旧配置里的 5、界面输入、导入），一律回到 [`DEFAULT_HUGE_MB`]；
-    /// 下一版放开多系统/多芯片适配时，只改这里与 `option_spec` 的范围。
-    pub fn clamp_huge(_v: u32) -> u32 {
-        DEFAULT_HUGE_MB
-    }
-
     /// 把脏行预算夹进 [`DIRTY_BUDGET_MIN_MB`]..=[`DIRTY_BUDGET_MAX_MB`]。
     pub fn clamp_dirty_budget(v: u32) -> u32 {
         v.clamp(DIRTY_BUDGET_MIN_MB, DIRTY_BUDGET_MAX_MB)
@@ -415,7 +379,6 @@ impl TextRules {
         };
         Self {
             encoding: enc,
-            huge_file_mb: t.huge_file_mb,
             align,
             inline,
             ignore_whitespace: t.ignore_whitespace,
@@ -425,7 +388,6 @@ impl TextRules {
             // 全局那三项只是**起点**：编辑会话窗里改的是这条会话自己那一份。
             wrap_cols: Self::clamp_wrap(t.wrap_cols),
             show_ws: t.show_ws,
-            huge_warn: t.huge_warn,
             tab_width: Self::clamp_tab_width(t.tab_width),
             diff_gap: Self::clamp_diff_gap(DEFAULT_DIFF_GAP),
             keep_backup: t.keep_backup,
@@ -437,7 +399,6 @@ impl TextRules {
     /// 读回来收窄一遍（陈旧记录里什么都可能有）。
     pub fn normalize(self) -> Self {
         Self {
-            huge_file_mb: Self::clamp_huge(self.huge_file_mb),
             wrap_cols: Self::clamp_wrap(self.wrap_cols),
             tab_width: Self::clamp_tab_width(self.tab_width),
             diff_gap: Self::clamp_diff_gap(self.diff_gap),
@@ -503,11 +464,10 @@ mod tests {
 
     #[test]
     fn defaults_match_the_design_table() {
-        // 03-§10.2 那张表：编码自动、阈值 5、对齐 diff、行内 token；
+        // 03-§10.2 那张表：编码自动、对齐 diff、行内 token；
         // 忽略：空白/大小写关，**行尾开**（2026-12-08 改，理由见 `Default` 那里）。
         let r = TextRules::default();
         assert_eq!(r.encoding, Encoding::Auto);
-        assert_eq!(r.huge_file_mb, DEFAULT_HUGE_MB);
         assert_eq!(r.align, TextAlign::Diff);
         assert_eq!(r.inline, Inline::Token);
         assert!(!r.ignore_whitespace);
@@ -558,36 +518,16 @@ mod tests {
         s.text.encoding = "ansi".to_string();
         s.text.align = "strict".to_string();
         s.text.inline = "off".to_string();
-        s.text.huge_file_mb = 999;
         s.text.ignore_eol = true;
         let r = TextRules::from_settings(&s);
         assert_eq!(r.encoding, Encoding::Ansi);
         assert_eq!(r.align, TextAlign::Strict);
         assert_eq!(r.inline, Inline::Off);
-        assert_eq!(
-            r.huge_file_mb,
-            crate::text_rules::HUGE_LIMIT_MB,
-            "配置里的越界值也要收窄到当前硬线"
-        );
         assert!(r.ignore_eol);
 
         // 不认识的值一律落默认，不 panic、不保留垃圾
         s.text.encoding = "utf-9".to_string();
         assert_eq!(TextRules::from_settings(&s).encoding, Encoding::Auto);
-    }
-
-    #[test]
-    fn huge_threshold_is_fixed_at_128_in_this_version() {
-        // 本版固定 128：旧配置的 5、界面/导入传进来的任何值都回到 128。
-        for v in [0, 5, 20, 21, 64, 128, 129, 9_999] {
-            assert_eq!(
-                TextRules::clamp_huge(v),
-                crate::text_rules::DEFAULT_HUGE_MB,
-                "{v} 应固定为 128"
-            );
-        }
-        assert_eq!(crate::text_rules::DEFAULT_HUGE_MB, 128);
-        assert_eq!(crate::text_rules::HUGE_LIMIT_MB, 128);
     }
 
     #[test]
@@ -617,22 +557,24 @@ mod tests {
     }
 
     #[test]
-    fn normalize_only_widens_the_threshold() {
-        let dirty = TextRules {
-            huge_file_mb: 999,
-            ..TextRules::default()
-        }
-        .normalize();
-        assert_eq!(dirty.huge_file_mb, crate::text_rules::HUGE_LIMIT_MB);
-        // 别的字段不能被"顺手改一下"：忽略项是用户的判据，不该由收窄逻辑动。
-        assert!(!dirty.ignore_whitespace);
+    fn retired_huge_fields_in_old_records_are_ignored() {
+        // 超大文件阈值 / 打开大文件前提示已从配置与会话规则清理：旧记录里残留的
+        // `huge_file_mb` / `huge_warn` 必须被静默忽略（不能读失败），其余字段照常生效。
+        let r: TextRules =
+            serde_json::from_str("{\"huge_file_mb\": 8, \"huge_warn\": false}").unwrap();
+        assert_eq!(r, TextRules::default());
+        let r: TextRules =
+            serde_json::from_str("{\"encoding\": \"ansi\", \"huge_file_mb\": 999}").unwrap();
+        assert_eq!(r.encoding, Encoding::Ansi);
+        // 收窄不会顺手改用户的判据。
+        let dirty = TextRules { wrap_cols: 999, ..TextRules::default() }.normalize();
+        assert_eq!(dirty.wrap_cols, 400);
     }
 
     #[test]
     fn round_trips_through_json() {
         let r = TextRules {
             encoding: Encoding::Ansi,
-            huge_file_mb: 12,
             align: TextAlign::Strict,
             inline: Inline::Off,
             ignore_whitespace: true,
@@ -643,7 +585,6 @@ mod tests {
             // 落盘丢了就等于每次打开会话都回到出厂值。
             wrap_cols: 120,
             show_ws: false,
-            huge_warn: false,
             keep_backup: true,
             tab_width: 8,
             diff_gap: 0,
@@ -662,8 +603,8 @@ mod tests {
         // 都必须读出默认值，而不是整条记录读失败（那会把用户历史全丢）。
         let r: TextRules = serde_json::from_str("{}").unwrap();
         assert_eq!(r, TextRules::default());
-        let r: TextRules = serde_json::from_str("{\"huge_file_mb\": 8}").unwrap();
-        assert_eq!(r.huge_file_mb, 8);
+        let r: TextRules = serde_json::from_str("{\"wrap_cols\": 120}").unwrap();
+        assert_eq!(r.wrap_cols, 120);
         assert_eq!(r.encoding, Encoding::Auto);
     }
 }
@@ -672,15 +613,12 @@ mod tests {
 mod chunk_default_tests {
     use super::*;
 
-    /// 出厂值必须**自洽**：块大小在范围内、整篇上限 ≡ 块大小，且与超大文件阈值对齐为 128。
-    ///
-    /// 2026-12-20 起块大小出厂 128：与 `huge_file_mb` 同一条线——≤128 MB 整篇比较（一次给全、
-    /// 全文搜索可用），>128 MB 按 128 MB 块读且默认只读。
+    /// 出厂值必须**自洽**：块大小在范围内、整篇上限 ≡ 块大小（块大小同时是单侧文件上限）。
     #[test]
     fn chunk_defaults_are_consistent() {
         let c = DEFAULT_CHUNK_MB;
         assert!((CHUNK_MIN_MB..=CHUNK_MAX_MB).contains(&c), "块默认值越界：{c}");
-        assert_eq!(c, DEFAULT_HUGE_MB, "块大小出厂值应与超大文件阈值同线");
+        assert_eq!(c, 128, "本版块大小固定 128 MB");
         // **不再有"整篇上限"这个独立量**（2026-12-08 合并）：整篇 = 一块。
         // 旧常量留着只为让旧配置能解析；出厂值必须与块大小一致。
         assert_eq!(

@@ -23,13 +23,6 @@ pub struct TextStreamDiag {
     pub chunk_bytes: Option<u64>,
     /// 覆盖驻留块数。`None` = 用默认的 3。
     pub resident: Option<usize>,
-    /// 覆盖"超过多大就默认只读"（字节）。`None` = 用配置里的 `text.huge_file_mb`。
-    ///
-    /// 为什么需要：`s90` 的那组"只读闸门"断言（保存被拒、字节与 mtime 不变）
-    /// 要求页面**确实**只读，而判据夹具只有几百 KB——按 `huge_file_mb`（128 MB）
-    /// 判它是可写的。造一个 128 MB 的夹具不值当，于是让判据把这个门槛调成 0。
-    /// 它改的是"门槛"，不是"只读这件事"：走的是同一条判断。
-    pub huge_bytes: Option<u64>,
     /// 覆盖"可用物理内存"（字节）。`None` = 问系统要（`mem::facts()`）。
     ///
     /// 判据要在**小机器档位**上验"预算降级"（8 GB 整篇、4 GB 只能分块），
@@ -49,7 +42,7 @@ pub struct TextStreamDiag {
     /// 走**用户按 Ctrl+S 那条路**保存哪一侧（`Some(n)`）。
     ///
     /// 与 `text_save` 的区别：那个直接调 `save_text_side_now`（不经过任何问句），
-    /// 这个走 `save_text_side`——覆盖确认、外部改动、超大文件提示都会真的弹出来。
+    /// 这个走 `save_text_side`——覆盖确认、外部改动都会真的弹出来。
     /// 判据用它验"提示出现过"，也让 `--diag-save-confirm allow|deny` 能当答案。
     pub text_save_ask: Option<usize>,
     /// 打开后**滚动到第几行**（判据验"滚动驱动加载"用）。
