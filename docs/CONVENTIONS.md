@@ -169,10 +169,16 @@ pc-app → pc-ui → pc-platform → pc-core
 `ui.datetime_format` 只作用于文件夹比较表「已修改」列；`file_ops.delete_mode` / `backup_before_copy` / `confirm_overwrite`
 分别由删除事务（`AlignTxn`→`DeleteMode`）、覆盖前备份（`safe_copy_file_with_backup`）、文本保存覆盖确认（`save_text_side`）消费。
 
-**本版固定的值（2026-12-20 定）**：文本比较的「超大文件阈值」与「块大小 / 一次载入」都**固定 128 MB、不可修改**——
-`DEFAULT_HUGE_MB = DEFAULT_CHUNK_MB = 128`；`option_spec` 范围均为 128..=128（CLI/导入传别的值报范围错），
-`TextRules::clamp_huge` 固定回 128，配置/旧记录里的旧值（5、64）在 `clamp` 拉回 128 并留 `ClampRecord`；
-选项页「文本比较」两行与文本会话编辑窗的阈值都是**只读展示**（`Widget::ReadOnly` / 纯数字格，无 ± 与输入格）。
+**本版固定的值（2026-12-20 定；2026-12-31 清理两个未接通功能）**：文本比较的「块大小 / 一次载入」**固定 128 MB、不可修改**——
+`DEFAULT_CHUNK_MB = 128`；`option_spec` 范围为 128..=128（CLI/导入传别的值报范围错），
+配置/旧记录里的旧值（64）在 `clamp` 拉回 128 并留 `ClampRecord`；选项页「文本比较」一行只读展示
+（`Widget::ReadOnly`，无 ± 与输入格）。块大小是文本比较单侧文件上限（`TEXT_LOAD_MAX_BYTES`）的来源。
+**已清理（2026-12-31 搭档定）**：`text.huge_file_mb`（超大文件阈值）/ `text.huge_warn`（打开大文件前先提示）
+与 `TextRules.huge_file_mb` / `huge_warn` 没有运行时消费者，整项删除——配置与旧会话记录里的残留键解析时忽略、
+`option_spec::to_toml` 写回时删掉（退役键名单：`text.diff_gap` / `text.huge_file_mb` / `text.huge_warn`）；
+选项页与会话编辑窗的对应行、`--diag-text-huge-mb`、`diag::TextStreamDiag::huge_bytes`、`PromptAction::HugeSave`、
+`TextShellState::huge_warned`、相关语言键（`opt.text.huge*` / `cmp.text.huge*` / `txt.huge*` / `txt.read_only_why`）
+一并删除；`txt.read_only` 改为只读属性文件的日志句（不再是「超大文件为只读」）。
 块大小同时决定地址粒度、扫描网格、驻留预算（128 → 单侧驻留 3 块 384 MB），放开要等下一版。
 「编辑改动占用的内存上限（`text.dirty_budget_mb`）」= 编辑时改过的行必须留在内存里（块被逐出后靠它把改动盖回去），
 占用随改动量涨、与文件大小无关；两侧池化共享，8..=1024 MB 默认 128，撞线提示保存（可继续编辑并在本次后自动保存）。
@@ -482,28 +488,33 @@ CommandContext    此刻能不能按   选中集 + 本侧     动态，随用户
 | 展开集 | 不动 | 补严格祖先，把结果摊给用户看 |
 | 谁用 | 对齐类：剪切 / 复制 / 粘贴 / 删除 / 重命名 | 同步类：复制到 X 侧 |
 
-**对齐类选中文件夹的现行口径（2026-12-30 按实测修正；2026-12-23「隐藏的相同文件不动」仍有效）**：
+**对齐类选中文件夹的现行口径（2026-12-31 改为「按子树递归拆解」；2026-12-23「隐藏的相同文件不动」仍有效）**：
 删除 / 剪切 / 复制 / 同步复制统一走 `folder/ops/visible_targets::resolve`。
 **折叠只是展开态，不算过滤**：按完整树快照（`doc.tree.root()`）+ `ViewFilter` 遍历，
-不拿展平的 `doc.rows` 当候选。选中的目录行分两种（**选中文件夹本身也是操作对象**）：
+不拿展平的 `doc.rows` 当候选。从每个选中的目录开始**逐层递归**（`collect_dir_subtree`）：
 
-- **内容全可见**（该目录下本侧存在的文件全部命中当前过滤器；空文件夹天然满足）→
-  产出**目录条目** `RowRef { rel, is_dir: true }`，整棵交给执行层：删除统计并删掉目录
-  本身与其中文件/子目录（空文件夹可删，不再提示「没有文件被选中」）；同步复制建出
-  目录并把「目录数」报进统计（空文件夹也复制）；剪切/复制进剪贴板以目录为单位；
-- **有文件被过滤器隐藏** → 不能整棵交付（会连隐藏文件一起删/搬），退回逐文件：只产出
-  命中过滤器的可见文件 + 目录清理候选链（`prune_dirs`），执行后按深到浅 `remove_dir`
-  清理真正变空的目录（非空自然失败，隐藏文件保住目录）；解析后没有任何条目才提示
-  「没有文件被选中」，不执行空操作。
+- 该层目录之下本侧存在的文件**全部命中当前过滤器**（含空文件夹）→ 产出**目录条目**
+  `RowRef { rel, is_dir: true }`，整棵交给执行层：删除统计并删掉目录本身与其中文件/子目录
+  （空文件夹可删，不再提示「没有文件被选中」）；同步复制建出目录并把「目录数」报进统计
+  （空文件夹也复制）；剪切/复制进剪贴板以目录为单位；子树不再展开、不进清理链；
+- 该层**有文件被过滤器隐藏** → 不能整棵交付（会连隐藏文件一起删/搬）：只产出本层命中过滤器的
+  可见文件（附目录清理候选链 `prune_dirs`，止于选中的目录），并**继续递归它的子目录**——
+  完全可见的子目录同样产出目录条目，部分可见的继续向下。父目录有隐藏文件不等于它里面完全
+  可见的子目录也被拆散（2026-12-31 实测：选中「5 音乐播放器」漏选其中的「0 音乐播放器」）；
+- 隐式子目录只在**本侧存在且 `passes_filter` 为真**时参与（被过滤器隐藏的目录不动）；
+  文件行的目录清理候选链执行后按深到浅 `remove_dir` 清理真正变空的目录（非空自然失败，
+  隐藏文件保住目录）；解析后没有任何条目才提示「没有文件被选中」，不执行空操作。
 - 预演/确认/执行消费同一份目录/文件条目 + 空目录候选（`DeleteArgs` / `PasteArgs` /
   `AlignJob` 的 `prune_dirs`）。
-- 判据：`visible_targets::tests`（空文件夹、无隐藏文件的目录、折叠 + 过滤器、嵌套目录条目）。
+- 判据：`visible_targets::tests`（空文件夹、无隐藏文件的目录、折叠 + 过滤器、嵌套目录条目、
+  隐藏父目录里的全可见子目录、逐层递归 + 孙目录、隐藏目录不参与）。
 
 **目标集只有一套模型，各入口不许各自再判一次**：不论选中行是点选、`Ctrl`/`Shift`、
 框选、`Ctrl+A` 还是算法落选（文件 / 目录行、折叠或展开），"这次操作对哪些条目动手"
-一律由 `visible_targets::resolve` 给出：**整树 ∩ 当前视图过滤器 → 全可见的选中目录
-整棵成目录条目、其余展开成可见文件 → 只留操作侧存在的项**（`overlaps_clip` 同属该模块，
-供粘贴落点判断用）。剪贴板里可能是目录条目（全可见时）也可能是展开后的文件（有隐藏文件时）。
+一律由 `visible_targets::resolve` 给出：**整树 ∩ 当前视图过滤器 → 选中目录按子树递归拆解
+（全可见层成目录条目、部分可见层出可见文件并继续下钻子目录）→ 只留操作侧存在的项**
+（`overlaps_clip` 同属该模块，供粘贴落点判断用）。剪贴板里可能是目录条目（全可见层）也可能
+是可见文件（部分可见层）。
 粘贴落点也不能另写一套"选中目录在不在剪贴板里"的判据——复制目录后保持选中直接粘贴时，
 选中的是同一棵树 / 这些文件的**祖先目录**；`overlaps_clip` 必须同时认「等于某项 /
 在剪贴板项之下 / 是剪贴板项的祖先目录」，否则会被当成"粘进自己"，文件落回原位全部
@@ -892,7 +903,7 @@ visited；深色主题保留亮语义色、行内底取该主题 h1-tint 并按�
 - 选项窗「关于」整页自绘（`options_window/about_page.rs`）：只读、无配置键、无「恢复本页默认值」；
   第一版**去掉「官方网站」**（暂无官网），下载地址指向 GitHub Releases；作者邮箱不公开（在群里找）。
 - 随包材料固定放 **exe 同级的 `resources/about/`**（安装后 `{app}\resources\about\`）：
-  `PlainCompare-Help-0.1.2-zh-CN.pdf`、`PlainCompare-TechManual-0.1.2-zh-CN.pdf`、
+  `PlainCompare-Help-0.1.5-zh-CN.pdf`、`PlainCompare-TechManual-0.1.5-zh-CN.pdf`、
   `PlainCompare-License.pdf`、
   `PlainCompare-ThirdPartyLicenses.pdf`、`donate-wechat.png`、`donate-alipay.png`（600×600 白底，
   **每笔 10 元定额收款码**；关于页说明写明「仅接受每笔 10 元定额小额捐赠」）。
@@ -907,7 +918,7 @@ visited；深色主题保留亮语义色、行内底取该主题 h1-tint 并按�
   关于页用 `env!` 读取，拼成一行 `版本 {0} · 构建日期 {1} · commit {2}`（`about.meta`）。
 - 安装器 `[Files]` 增 `resources\about\*` → `{app}\resources\about`；`[UninstallDelete]` 删 `resources\about` 与空的 `resources`。
   开发运行（`target/debug|release`）要把 `resources/about` 复制到 exe 旁才命中。
-- **许可类 PDF 不随版本变化（2026-12-23 定，2026-12-25 落地，0.1.2 起）**：`PlainCompare-License.pdf` 与 `PlainCompare-ThirdPartyLicenses.pdf` 文件名去掉版本号、正文去掉版本号与构建日期（源稿固定，仅在第三方组件新增或减少时重出：第三方清单由 `tools/generate_third_party_notices.py` 重新生成）；帮助手册与技术手册仍随版本更新（当前 `PlainCompare-Help-0.1.2-zh-CN.pdf`、`PlainCompare-TechManual-0.1.2-zh-CN.pdf`）。
+- **许可类 PDF 不随版本变化（2026-12-23 定，2026-12-25 落地，0.1.2 起）**：`PlainCompare-License.pdf` 与 `PlainCompare-ThirdPartyLicenses.pdf` 文件名去掉版本号、正文去掉版本号与构建日期（源稿固定，仅在第三方组件新增或减少时重出：第三方清单由 `tools/generate_third_party_notices.py` 重新生成）；帮助手册与技术手册仍随版本更新（当前 `PlainCompare-Help-0.1.5-zh-CN.pdf`、`PlainCompare-TechManual-0.1.5-zh-CN.pdf`）。
 
 ### 快捷键可改，冲突要当场看得见
 
